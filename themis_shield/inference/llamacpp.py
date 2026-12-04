@@ -51,9 +51,18 @@ ENGINE_EXTRA_NUMERIC = {
     "--moe-cache-mib": (0, 1_048_576),
     "--moe-tier-mib": (0, 1_048_576),
     "--moe-ring-mib": (1, 65_536),
+    # Speculative decoding with the model's own multi-token-prediction head (Qwen4 and later; llama.cpp b12969+).
+    # Exact at temperature 0: the target model verifies every drafted token. Measured 05/12/2026 on an 8 GB laptop
+    # GPU, Qwen4-35B-A3B: 2 drafted tokens 35.4 -> 51.5 tok/s decode (78% accepted); 3 drafted tokens 30 tok/s.
+    "--spec-draft-n-max": (1, 4),
 }
 ENGINE_EXTRA_CHOICES = {
     "--moe-miss-source": {"mmap", "ring", "tier"},
+    "--spec-type": {"draft-mtp"},
+}
+# A flag that is meaningless (or silently ignored) without its partner.
+ENGINE_EXTRA_REQUIRES = {
+    "--spec-draft-n-max": "--spec-type",
 }
 
 
@@ -83,6 +92,9 @@ def engine_extra_args(args: Sequence[str]) -> list[str]:
         else:
             raise ValueError("unsupported or protected engine argument")
         result += [flag, value]
+    for flag, partner in ENGINE_EXTRA_REQUIRES.items():
+        if flag in seen and partner not in seen:
+            raise ValueError("engine argument needs its partner flag")
     return result
 
 
