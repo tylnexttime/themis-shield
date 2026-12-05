@@ -75,6 +75,48 @@ nearly every real document has a logo: they are added as `ASK:file-parts-not-rea
 codes are fixed literals; sheet names, paths and other addresses stay out of the record. An adapted file is
 released as its de-identified **text package** (`doc-NNNN.txt`), never under its original extension.
 
+## Pictures: the design (06/12/2026; modes decided by Chris; not built yet)
+
+**A deployment chooses one picture policy** (`[pictures] mode`); an Operator can always be stricter for one job.
+Decided by Chris, 06/12/2026, in this order:
+
+| Mode | What happens to every picture | Operator |
+|---|---|---|
+| `assist` (**default**) | Quarantined locally; OCR plus a local vision model pre-vet each picture: sort it (no text and no person / text found / face, signature or ID-like) and pre-fill the redaction boxes | **goes through every picture**; the model only sorts and suggests, it never clears anything |
+| `review` | Quarantined locally and shown to the Operator, with no model pre-vetting | goes through every picture |
+| `block` | The picture never leaves the machine. The package marks where it was (`⟦IMG:3f2a⟧ picture withheld`), and the document's text still goes | none needed for the pictures |
+
+If the local vision model is not available, `assist` falls back to `review` (a person still clears every picture),
+never to releasing anything. With no Operator available (an unattended batch), pictures stay held.
+
+**What the Operator can decide for one picture** (in `assist` and `review`):
+1. **Clear:** it travels as it is (a logo, a chart with no people). Metadata is still stripped (below).
+2. **Redact:** it travels as a **new image** with boxes burnt into the pixels over each sensitive region. Each box
+   carries its placeholder token printed inside it (`⟦P:151df9⟧`), so the cloud model can still refer to "the name in
+   the box" and the answer restores like text. Boxes come from OCR's own line positions for text, and from the vision
+   model (or the Operator's mouse) for faces, signatures and photo IDs.
+3. **Replace with text:** the picture is replaced by its OCR text (de-identified like any text) and/or a short
+   description written by the local vision model ("a bar chart of monthly enrolments, 12 bars, no names"). For
+   screenshots of text, this is the most useful form.
+4. **Withhold:** as `block`, for this picture only.
+
+**Rules that hold in every mode:**
+- **Redaction is destructive, never an overlay.** A box drawn as a layer on top of the original can be removed; the
+  released image is re-rendered from pixels with the region replaced, then re-encoded.
+- **Metadata is always stripped** (EXIF, XMP, IPTC: GPS position, camera serial, author, thumbnails that still show
+  the unredacted picture). Before stripping, it is read as metadata surfaces, so detection sees it.
+- **The original never travels and is never left in plain files.** Quarantined originals are kept in the encrypted
+  local vault (the codebook's own SQLite, AES-GCM, as for text values), keyed by the picture's placeholder. A plain
+  "inputs" folder of sensitive pictures would be the biggest leak on the machine. Restoration on the way back swaps
+  tokens for values in text, and (once write-back exists) puts the original picture back into a returned file.
+- **The record stays value-free:** a picture appears in the vetting record by its sha256, size and decision, never its
+  content.
+- **Nothing is learned automatically.** "This logo was cleared before" can only come from the reviewed false-positive
+  catalogue (by the picture's hash, with review and expiry), never from an earlier job's decision.
+
+**Codebook:** one codebook, the existing encrypted SQLite vault. Text values and picture originals share it; a redacted
+picture's printed tokens resolve exactly like a text placeholder.
+
 ## Not yet (another day)
 
 - **Pictures as pictures:** faces, signatures, photographs of ID cards. Until then every picture is held for a person.
