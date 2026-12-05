@@ -21,18 +21,20 @@ __all__ = ["FormatError", "Extraction", "Limits", "Surface", "Unreadable", "DEFA
 
 
 def _adapters():
-    from . import delimited, office, opendocument, powerbi, sqlite_db, structured, text
+    from . import delimited, ocr, office, opendocument, powerbi, sqlite_db, structured, text
     return {
         "text": text.extract, "csv": delimited.extract, "tsv": delimited.extract,
         "json": structured.extract_json, "jsonl": structured.extract_jsonl, "xml": structured.extract_xml,
         "docx": office.extract_docx, "xlsx": office.extract_xlsx, "pptx": office.extract_pptx,
         "odt": opendocument.extract, "ods": opendocument.extract, "odp": opendocument.extract,
         "sqlite": sqlite_db.extract, "pbix": powerbi.extract, "pbit": powerbi.extract,
+        "pdf": ocr.extract_pdf, "image": ocr.extract_image,
     }
 
 
 SUPPORTED = ("text", "csv", "tsv", "json", "jsonl", "xml", "docx", "xlsx", "pptx", "odt", "ods", "odp", "sqlite",
-             "pbix", "pbit")
+             "pbix", "pbit", "pdf", "image")
+_ZIP_WITH_PICTURES = ("docx", "xlsx", "pptx", "odt", "ods", "odp", "pbix", "pbit")
 
 
 def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
@@ -45,6 +47,11 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
         raise FormatError("file-too-large")
     kind = detect_format(path)
     extraction = _adapters()[kind](path, limits)
+    if kind in _ZIP_WITH_PICTURES and any(u.reason == "image" for u in extraction.unreadable):
+        from .base import open_zip
+        from .ocr import ocr_embedded_images
+        with open_zip(path, limits) as archive:       # stage zero: text inside pictures is checked too
+            ocr_embedded_images(archive, extraction, limits)
     extraction.surfaces.insert(0, Surface("file name", path.name, "name"))
     extraction.check(limits)
     return extraction

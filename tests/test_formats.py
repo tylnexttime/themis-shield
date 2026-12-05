@@ -70,7 +70,8 @@ def test_extension_must_match_bytes(tmp_path):
         extract(q)
 
 
-@pytest.mark.parametrize("name,reason", [("x.gdoc", "google-shortcut-export-first"), ("x.pdf", "pdf-not-yet"),
+@pytest.mark.parametrize("name,reason", [("x.gdoc", "google-shortcut-export-first"),
+                                          ("x.pdf", "extension-mismatch"),          # not a PDF inside
                                           ("x.doc", "legacy-binary-office")])
 def test_refused_formats_say_why(tmp_path, name, reason):
     p = tmp_path / name
@@ -120,7 +121,9 @@ def test_docx_header_and_text_box_not_duplicated(tmp_path):
 
 def test_docx_with_image_is_held(tmp_path):
     e = extract(_docx(tmp_path / "i.docx", "<w:p/>", {"word/media/image1.png": b"\x89PNG"}))
-    assert not e.complete and e.unreadable[0].reason == "image" and "parts not read" in render(e)
+    # a broken picture is still held; a readable one is OCR'd and still held (the picture itself is not checked)
+    assert not e.complete and e.unreadable[0].reason in ("image-not-decodable", "picture-not-checked",
+                                                          "ocr-unavailable") and "parts not read" in render(e)
 
 
 # --------------------------------------------------------------------------------------------------------------- xlsx

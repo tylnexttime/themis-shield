@@ -35,6 +35,17 @@ tracer = [
     "torch>=2.2",
     "transformers>=5.2",
 ]
+# Stage-zero OCR for scanned PDFs and pictures (docs/FORMATS.md). Licences: rapidocr Apache-2.0 (PP-OCRv6 models
+# shipped in its wheel), onnxruntime MIT, pypdfium2 Apache-2.0/BSD, Pillow MIT-CMU. Without these, PDFs cannot be
+# read at all and pictures are held as "ocr-unavailable".
+ocr = [
+    "rapidocr==3.9.2",
+    "onnxruntime-directml==1.24.4; sys_platform == 'win32'",
+    "onnxruntime==1.24.4; sys_platform != 'win32'",
+    "pypdfium2>=4.30,<5",
+    "pillow>=10",
+    "numpy>=1.26",
+]
 dev = [
     "pytest>=8",
     "time-machine>=2.14",

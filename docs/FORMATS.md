@@ -1,7 +1,7 @@
 # File formats: adapters from files to addressed text surfaces
 
-Status: design and first implementation, 06/12/2026 (branch `feat/file-adapters`). Until now themis-shield took text
-only (pasted text and text attachments). This note says how files become text the gate can check, which formats are
+Status: implemented on branch `feat/file-adapters` (06/12/2026), wired into `themis vet` and `themis extract`; not
+yet in the chat path. Until now themis-shield took text only (pasted text and text attachments). This note says how files become text the gate can check, which formats are
 covered, and what is deliberately not.
 
 ## The idea in one paragraph
@@ -49,16 +49,40 @@ cell, slide or paragraph and return a de-identified file of the same type.
 | Power BI | `.pbix` `.pbit` | report layout (page and visual titles, text boxes, filters with their literal values), the Power Query (M) code, the model schema (`.pbit`), the report's metadata | The compressed data model (`DataModel`) is **unreadable**: a `.pbix` with data is held. A project folder (`.pbip`, TMDL) is plain text and reads as text files |
 | Google shortcuts | `.gdoc` `.gsheet` `.gslides` | nothing: these are pointers to a cloud file | Refused with "export the file first" (to docx, xlsx, pptx, ODF, PDF or CSV) |
 
+## Stage zero: OCR, before any check (`formats/ocr.py`)
+
+Scanned PDFs and pictures are read **before** markings, rules or finders run, so their text is checked like any other.
+
+- **Engine:** RapidOCR 3.9.2 with the PP-OCRv6 small models shipped inside its wheel (Apache-2.0), on ONNX Runtime
+  (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise). PDFs through pypdfium2
+  (Apache-2.0/BSD), not PyMuPDF (AGPL). Installed with the optional `ocr` extra; **no download at run time**: the
+  three model files are pinned by sha256 and OCR refuses to run if they differ (`themis extract --ocr-status`).
+- **PDF:** document properties; each page's own text layer; annotations (comments, notes, form values) and their
+  authors; a page with under 40 characters of text, or with pictures, is rendered at 200 dpi and OCR'd; embedded
+  files are held. An encrypted PDF is refused.
+- **Pictures:** standalone (png, jpg, gif, bmp, tiff, webp) and inside Word, Excel, PowerPoint, OpenDocument and Power
+  BI files: OCR'd, and their text becomes surfaces.
+- **The picture itself stays held** (`picture-not-checked`): OCR reads text, not faces, signatures or photographs.
+  Lines read with confidence under 0.75 are kept AND hold the file (`ocr-low-confidence`): a mis-read value cannot be
+  trusted to have been found. Without the extras, scanned pages and pictures are held as `ocr-unavailable`; nothing
+  is ever treated as empty. A picture that cannot be decoded is held (`image-not-decodable`), never a crash.
+
+## How a held part is handled (`themis vet`)
+
+Detection runs on everything that was read. Parts that were not read do not block the document outright, because
+nearly every real document has a logo: they are added as `ASK:file-parts-not-read:<reason>` so an Operator decides
+(for example "pictures: logo only"). A file that cannot be read at all is `BLOCK:file-not-read:<reason>`. Reason
+codes are fixed literals; sheet names, paths and other addresses stay out of the record. An adapted file is
+released as its de-identified **text package** (`doc-NNNN.txt`), never under its original extension.
+
 ## Not yet (another day)
 
-- **PDF.** A text layer needs a PDF parser (pypdf, BSD, is the licence-safe choice); scanned pages need OCR, which
-  brings OCR errors into detection. Until then a PDF is refused.
-- **Pictures** (and pictures inside documents). Photos of documents, screenshots, scanned IDs. OCR plus face and
-  signature questions; reported as unreadable parts until designed.
-- **Write-back.** v1 produces the de-identified text package; returning a de-identified file of the same type uses
-  the addresses and is the next step.
-- **Very large files.** v1 has hard limits; streaming and column-level decisions (decide once per CSV column) are the
-  way past them.
+- **Pictures as pictures:** faces, signatures, photographs of ID cards. Until then every picture is held for a person.
+- **Write-back:** returning a de-identified file of the same type (a clean .docx), from the addresses.
+- **A layout-faithful OCR tier** for tables and multi-column pages (a vision model; Qwen4 itself has a vision
+  projector).
+- **Very large files:** streaming, and column-level decisions (decide once per CSV or database column).
+- **Legacy binary Office** (.doc, .xls, .ppt, .xlsb): refused with a reason; convert to the XML formats first.
 
 ## How it is checked
 

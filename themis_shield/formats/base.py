@@ -129,12 +129,15 @@ EXTENSIONS = {
     ".odt": "odt", ".ods": "ods", ".odp": "odp",
     ".db": "sqlite", ".sqlite": "sqlite", ".sqlite3": "sqlite", ".db3": "sqlite",
     ".pbix": "pbix", ".pbit": "pbit",
+    ".pdf": "pdf",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".bmp": "image", ".tif": "image",
+    ".tiff": "image", ".webp": "image",
 }
 REFUSED = {
     ".gdoc": "google-shortcut-export-first", ".gsheet": "google-shortcut-export-first",
     ".gslides": "google-shortcut-export-first", ".gdraw": "google-shortcut-export-first",
     ".gform": "google-shortcut-export-first",
-    ".pdf": "pdf-not-yet", ".doc": "legacy-binary-office", ".xls": "legacy-binary-office",
+    ".doc": "legacy-binary-office", ".xls": "legacy-binary-office",
     ".ppt": "legacy-binary-office", ".xlsb": "binary-workbook",
 }
 _ZIP_FORMATS = {"docx", "xlsx", "pptx", "odt", "ods", "odp", "pbix", "pbit"}
@@ -161,6 +164,15 @@ def detect_format(path: Path) -> str:
     if kind == "sqlite":
         raise FormatError("extension-mismatch")
     is_zip = head.startswith(_ZIP)
+    if kind == "pdf":
+        if b"%PDF-" not in head[:1024]:
+            raise FormatError("extension-mismatch")
+        return kind
+    if kind == "image":
+        from .ocr import is_image
+        if not is_image(head):
+            raise FormatError("extension-mismatch")
+        return kind
     if kind in _ZIP_FORMATS:
         if not is_zip:
             raise FormatError("extension-mismatch")

@@ -326,21 +326,36 @@ def render_markdown(record: Mapping[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-def read_release(folder: Path) -> list[tuple[str, str | None]]:
-    """(relative path, text or None) for every file under the folder, sorted; None = not UTF-8 text."""
+def read_release(folder: Path) -> list[tuple]:
+    """(relative path, text or None, held parts) for every file under the folder, sorted.
+
+    Plain text files are read as before. Any other file goes through the file adapters (docs/FORMATS.md, OCR first):
+    its text package is checked like any document, and the reason codes of parts it could not read (pictures,
+    a Power BI data model, residue in a database) travel as the third element, so the document is held for an
+    Operator (ASK) even if detection finds nothing. text None = the file could not be read at all (BLOCK); the
+    third element then holds the fixed reason. Reason codes are fixed literals, never names or content.
+    """
+    from .formats import FormatError, extract, render
     folder = Path(folder)
     if not folder.is_dir():
         raise VettingError("release folder not found")
     result = []
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
         relative = path.relative_to(folder).as_posix()
-        text = None
+        text, parts = None, ()
         if path.suffix.lower() in TEXT_SUFFIXES:
             try:
                 text = path.read_bytes().decode("utf-8-sig")
             except UnicodeDecodeError:
-                text = None
-        result.append((relative, text))
+                text, parts = None, ("not-utf8-text",)
+        else:
+            try:
+                extraction = extract(path)
+                text = render(extraction)
+                parts = tuple(sorted({item.reason for item in extraction.unreadable}))
+            except FormatError as error:
+                text, parts = None, (str(error),)
+        result.append((relative, text, parts))
     if not result:
         raise VettingError("release folder is empty")
     return result
@@ -402,19 +417,23 @@ def vet_release(
     if out_dir.exists() and any(out_dir.iterdir()):
         raise VettingError("output folder must be new or empty")
     resolutions = dict(resolutions or {})
+    documents = [(item[0], item[1], tuple(item[2]) if len(item) > 2 else ()) for item in documents]
     hashes = [sha256_text(text) if text is not None else hashlib.sha256(b"").hexdigest() + ":unreadable"
-              for _, text in documents]
+              for _, text, _parts in documents]
     release_hash = release_sha256(hashes)
     conversation_id = f"vet-{release_hash[:16]}"
     vault = router.vault if codebook_vault is None else codebook_vault
     allocator = TokenAllocator(conversation_id, vault)
     outcomes, derived_texts, checks = [], {}, []
     unreadable = 0
-    for index, ((name, text), digest) in enumerate(zip(documents, hashes), 1):
+    for index, ((name, text, parts), digest) in enumerate(zip(documents, hashes), 1):
         if text is None:
             unreadable += 1
-            outcomes.append(DocumentOutcome(index, digest, 0, "BLOCK", ("BLOCK:not-utf8-text",)))
+            reason = parts[0] if parts else "not-utf8-text"
+            outcomes.append(DocumentOutcome(index, digest, 0, "BLOCK", (
+                "BLOCK:not-utf8-text" if reason == "not-utf8-text" else f"BLOCK:file-not-read:{reason}",)))
             continue
+        parts_hold = tuple(f"ASK:file-parts-not-read:{reason}" for reason in parts)
         outcome = DocumentOutcome(index, digest, len(text), "BLOCK")
         outcomes.append(outcome)
         # Markings first, as on the chat path (router_flow): a local-only marking never reaches a derived release,
@@ -462,6 +481,9 @@ def vet_release(
         outcome.reasons = tuple(reason.value for reason in swept.reasons)
         if marking_hold is not None:
             outcome.decision, outcome.reasons = "ASK", outcome.reasons + (marking_hold,)
+        if parts_hold and outcome.decision != "BLOCK":
+            # Parts the adapters could not read (pictures, a data model, database residue): a person decides.
+            outcome.decision, outcome.reasons = "ASK", outcome.reasons + parts_hold
         if outcome.decision == "ASK":
             resolution = resolutions.get(index)
             if resolution is not None and resolution["sha256"] == digest:
@@ -470,7 +492,10 @@ def vet_release(
                     continue
             else:
                 continue
-        derived_texts[index] = (Path(name).suffix.lower() or ".txt", derived)
+        suffix = Path(name).suffix.lower()
+        # An adapted file (docx, xlsx, pdf, ...) is released as its de-identified text package, never under its own
+        # extension: a .docx name on a text file would mislead.
+        derived_texts[index] = (suffix if suffix in TEXT_SUFFIXES else ".txt", derived)
     mapping = allocator.mapping()
     originals = tuple(mapping.values())
     leaked = []
@@ -518,7 +543,7 @@ def vet_release(
     )
     serialised = json.dumps(record, indent=1, ensure_ascii=False)
     markdown = render_markdown(record)
-    names = [name for name, _ in documents]
+    names = [item[0] for item in documents]
     assert_value_free(serialised + markdown, originals)
     (out_dir / "release").mkdir(parents=True, exist_ok=True)
     (out_dir / "local-only").mkdir(parents=True, exist_ok=True)
