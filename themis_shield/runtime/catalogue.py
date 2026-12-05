@@ -106,6 +106,8 @@ class ModelEntry:
             or len(self.variants) > 1
         ):
             raise ValueError("invalid catalogue variants")
+        if self.mode == "mmap" and self.variants:
+            raise ValueError("an mmap-only entry takes no load variants")
         for key in (
             "est_vram_gb", "est_ram_gb", "min_vram_gb", "expected_tok_s",
             "expected_prompt_tok_s", "expected_load_s",
