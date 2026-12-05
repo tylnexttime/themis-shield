@@ -1,0 +1,81 @@
+"""OpenDocument: text (odt), spreadsheet (ods), presentation (odp). Google Docs, Sheets and Slides export to these.
+
+content.xml (paragraphs, headings, table cells, frames, annotations with their authors, speaker notes),
+styles.xml (headers and footers), meta.xml (creator, initial creator, title, subject, keywords, user-defined fields).
+Pictures and embedded objects are reported unreadable.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .base import Extraction, Limits, open_zip, zip_xml
+
+TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+OFFICE = "{urn:oasis:names:tc:opendocument:xmlns:office:1.0}"
+DRAW = "{urn:oasis:names:tc:opendocument:xmlns:drawing:1.0}"
+PRES = "{urn:oasis:names:tc:opendocument:xmlns:presentation:1.0}"
+META = "{urn:oasis:names:tc:opendocument:xmlns:meta:1.0}"
+DC = "{http://purl.org/dc/elements/1.1/}"
+SVG = "{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}"
+
+
+def _text(element) -> str:
+    return "".join(element.itertext())
+
+
+def _walk(result: Extraction, root, where: str) -> None:
+    parents = {child: parent for parent in root.iter() for child in parent}
+    counter = 0
+    for node in root.iter():
+        if node.tag in (TEXT + "p", TEXT + "h"):
+            owner, kind, ctx = parents.get(node), "body", []
+            while owner is not None:
+                if owner.tag == OFFICE + "annotation":
+                    kind = "comment"
+                elif owner.tag == PRES + "notes":
+                    kind = "note"
+                elif owner.tag == TABLE + "table":
+                    ctx.append(f'table "{owner.get(TABLE + "name", "?")}"')
+                elif owner.tag == DRAW + "page":
+                    ctx.append(f'page "{owner.get(DRAW + "name", "?")}"')
+                elif owner.tag in (TEXT + "p", TEXT + "h"):
+                    kind = "skip"        # nested paragraph text is part of its parent's itertext
+                owner = parents.get(owner)
+            if kind == "skip":
+                continue
+            counter += 1
+            result.add(f"{where} {' '.join(reversed(ctx))} paragraph {counter}".replace("  ", " "), _text(node), kind)
+        elif node.tag == OFFICE + "annotation":
+            for creator in node.iter(DC + "creator"):
+                result.add(f"{where} annotation author", creator.text, "metadata")
+        elif node.tag in (SVG + "title", SVG + "desc"):
+            result.add(f"{where} drawing alt text", _text(node), "alt-text")
+        elif node.tag == TABLE + "table" and node.get(TABLE + "name"):
+            result.add(f"{where} sheet name", node.get(TABLE + "name"), "schema")
+
+
+def extract(path: Path, limits: Limits) -> Extraction:
+    kind = path.suffix.lower().lstrip(".")
+    result = Extraction(kind)
+    with open_zip(path, limits) as archive:
+        for part, where in (("content.xml", "content"), ("styles.xml", "headers and footers")):
+            root = zip_xml(archive, part)
+            if root is not None:
+                _walk(result, root, where)
+        meta = zip_xml(archive, "meta.xml")
+        if meta is not None:
+            for node in meta.iter():
+                tag = node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
+                if tag in ("creator", "initial-creator", "title", "subject", "description", "keyword"):
+                    result.add(f"document properties: {tag}", node.text, "metadata")
+                elif tag == "user-defined":
+                    result.add(f"custom property: {node.get(META + 'name')}", node.text, "metadata")
+        for name in archive.namelist():
+            if re.match(r"(Pictures|ObjectReplacements|Object \d+)/", name) and not name.endswith("/"):
+                result.hold(name, "image" if name.startswith("Pictures/") else "embedded-object")
+            elif name.startswith("Basic/") and not name.endswith("/"):
+                result.hold(name, "macro")
+    return result
