@@ -33,6 +33,12 @@ class LoadMode:
 
 
 def entries(entry):
+    # An entry whose own mode is mmap is mmap-only: never offered in full mode. Until 05/12/2026 this function always
+    # built a full-mode base, so a catalogue's "mode": "mmap" was accepted, validated and silently ignored: Qwen4 then
+    # ran with -lm none, which pins its CPU-side weights (13.4 GB of WDDM shared GPU memory, ~21 GB private) and its
+    # start-up exhausted Windows commit on a 32 GB laptop. A model whose engram must be read lazily needs mmap.
+    if entry.mode == "mmap":
+        return (replace(entry, variants=()),)
     full = replace(entry, mode="full", variants=())
     result = [full]
     for variant in entry.variants:
