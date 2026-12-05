@@ -41,6 +41,15 @@ NUMERIC_ARGS = {
     "-c": (256, 1_048_576),
 }
 CACHE_ARGS = {"-ctk", "-ctv"}
+# Fixed memory bounds for every owned server; not configurable. By default llama-server keeps a host-RAM cache of
+# earlier prompts' processed state of up to 8 GiB (--cache-ram). A gate gains nothing from it (every document is new),
+# it grows with every document, and it keeps earlier documents' state in memory for no purpose. Context checkpoints
+# are what lets sliding-window and hybrid models reuse the shared system prompt across documents: with 2 the reuse
+# was lost (requests 30-50% slower); with 8 it is kept in full. Measured 05/12/2026 over 24 finder requests
+# (memflags.py): Gemma 26B 7.5 -> 8.8 GB private (default: 12.4), Qwen4 7.4 -> 8.3 GB (default: 9.6), same speed and
+# system-prefix reuse. (The larger 21 GB servers seen that day were full mode, -lm none, pinning CPU-side weights:
+# see runtime/modes.py entries().)
+SERVER_MEMORY_ARGS = ("--cache-ram", "0", "--ctx-checkpoints", "8")
 CACHE_TYPES = {"f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl"}
 
 
@@ -211,6 +220,7 @@ class LlamaCppTarget(OpenAILocalTarget):
             "-fa", "on",
             *(("-lm", "none") if self.mode == "full" else ()),
             "--reasoning", "off",
+            *SERVER_MEMORY_ARGS,
             "-np", "1", *self._tuning, *self._extra,
             "--host", "127.0.0.1", "--port", str(port),
             "--log-verbosity", "0",
