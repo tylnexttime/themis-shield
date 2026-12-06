@@ -10,6 +10,7 @@
     themis tripwire   cloud trip-wire results (v0.3): review, list, stats
     themis operator   Operator review statistics: how held points were settled, per hold reason
     themis vet        vet a data release: de-identify a folder and write a value-free vetting record
+    themis extract    show what the gate reads from a file (docx, xlsx, pptx, pdf, csv, json, sqlite, pbix, ...)
     themis --version  print the version
 
 Run `themis <command> --help` for a command's options.
@@ -37,7 +38,7 @@ def _profiles(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
-    commands = ("serve", "hooks", "register", "runtime", "profiles", "kmr", "fpc", "tripwire", "operator", "vet")
+    commands = ("serve", "hooks", "register", "runtime", "profiles", "kmr", "fpc", "tripwire", "operator", "vet", "extract")
     if arguments and arguments[0] in ("--version", "-V"):
         from . import __version__
         print(f"themis-shield {__version__}")
@@ -59,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     if command == "runtime":
         from .runtime.__main__ import main as runtime
         return int(runtime(rest))
+    if command == "extract":
+        from .formats.cli import main as extract_main
+        return int(extract_main(rest))
     if command == "vet":
         from .vetting import main as vet
         return int(vet(rest))

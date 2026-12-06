@@ -204,7 +204,13 @@ def test_read_release_marks_non_text_files_unreadable(tmp_path):
     (tmp_path / "rel" / "sub" / "a.txt").write_text(CLEAN, encoding="utf-8")
     (tmp_path / "rel" / "b.csv").write_bytes(b"\xff\xfe\x00bad")
     (tmp_path / "rel" / "c.png").write_bytes(b"\x89PNG")
-    assert read_release(tmp_path / "rel") == [("b.csv", None), ("c.png", None), ("sub/a.txt", CLEAN)]
+    # 06/12/2026: files beyond plain text go through the file adapters. Bad UTF-8 in a text file is still unread
+    # (BLOCK); a broken picture is now read as a picture the adapters could not decode: its (empty) package is
+    # checked and the part travels as a hold reason, so the document goes to an Operator, never released silently.
+    released = read_release(tmp_path / "rel")
+    assert released[0] == ("b.csv", None, ("not-utf8-text",))
+    assert released[1][0] == "c.png" and released[1][2] == ("image-not-decodable",)
+    assert released[2] == ("sub/a.txt", CLEAN, ())
     with pytest.raises(VettingError):
         read_release(tmp_path / "missing")
 
@@ -270,3 +276,44 @@ def test_a_sensitive_statement_is_held_for_ask_and_substituted_when_released(tmp
     vet_release(h.router, [("a.txt", text)], RELEASE, tmp_path / "b" / "out", resolutions=resolution, now=NOW)
     derived = (tmp_path / "b" / "out" / "release" / "doc-0001.txt").read_text(encoding="utf-8")
     assert "hip replacement" not in derived and "Ravi" not in derived
+
+
+# ---------------------------------------------------------------------------------- files through the adapters (06/12)
+def _docx_bytes(paragraph: str, picture: bytes | None = None, creator: str = "") -> bytes:
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/'
+                                        f'2006/main"><w:body><w:p><w:r><w:t>{paragraph}</w:t></w:r></w:p></w:body>'
+                                        "</w:document>")
+        z.writestr("docProps/core.xml", '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/'
+                                        '2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                                        f"<dc:creator>{creator}</dc:creator></cp:coreProperties>")
+        if picture is not None:
+            z.writestr("word/media/image1.png", picture)
+    return out.getvalue()
+
+
+def test_a_word_file_with_a_picture_goes_to_a_person_never_released(tmp_path):
+    rel = tmp_path / "rel"
+    rel.mkdir()
+    (rel / "minutes.docx").write_bytes(_docx_bytes(CLEAN, picture=b"\x89PNG broken"))
+    docs = read_release(rel)
+    _, _, record = run(tmp_path, docs=docs)
+    item = by_index(record)[1]
+    assert item["decision"] == "ASK"
+    assert any(reason.startswith("ASK:file-parts-not-read:") for reason in item["reasons"])
+
+
+def test_a_word_files_author_is_found_and_substituted(tmp_path):
+    rel = tmp_path / "rel"
+    rel.mkdir()
+    (rel / "memo.docx").write_bytes(_docx_bytes(CLEAN, creator="Mara Lindahl"))
+    h, out, record = run(tmp_path, docs=read_release(rel))
+    assert by_index(record)[1]["decision"] == "RELEASE"
+    released = list((out / "release").glob("doc-*"))
+    assert [p.suffix for p in released] == [".txt"]            # the text package, never a fake .docx
+    text = released[0].read_text(encoding="utf-8")
+    assert "Mara Lindahl" not in text and "[document properties: creator] (metadata)" in text and "⟦P:" in text

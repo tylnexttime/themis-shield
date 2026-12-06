@@ -1,0 +1,134 @@
+# File formats: adapters from files to addressed text surfaces
+
+Status: implemented on branch `feat/file-adapters` (06/12/2026), wired into `themis vet` and `themis extract`; not
+yet in the chat path. Until now themis-shield took text only (pasted text and text attachments). This note says how files become text the gate can check, which formats are
+covered, and what is deliberately not.
+
+## The idea in one paragraph
+
+The gate already runs every stage per textual surface. A file adapter therefore does one thing: it turns a file into
+an ordered list of **surfaces**, each a piece of text with an **address** (`sheet "Staff"!B7`, `slide 3 notes`,
+`table people, row 12, column email`, `document comments, comment 2`), plus a list of **parts it could not read**.
+The surfaces are rendered into one text package, each under its address header, and that package goes through the
+existing pipeline unchanged: markings, rules, PII-Tracer, both finders, policy, substitution, vault, approval. Detection
+is not duplicated per format. The address is kept so a later version can write placeholders back into the same
+cell, slide or paragraph and return a de-identified file of the same type.
+
+## Rules every adapter keeps
+
+1. **Read everything a person could leave personal data in, not only the body.** Comments, tracked changes, headers
+   and footers, speaker notes, alt text, hidden sheets and rows, cell comments, defined names, formulas, document
+   properties (author, last modified by, company, title), custom properties, table and column names. A body-only
+   extractor would release a document whose only personal data is its author.
+2. **Fail closed on what cannot be read.** An embedded object, an image, an encrypted part, a Power BI data model, a
+   part over a size limit or a part in an unknown format is reported as **unreadable** with its address and reason.
+   The gate must hold a file with any unreadable part (never release it as if the part were empty). Images are
+   unreadable until the picture work is done (see "Not yet").
+3. **Untrusted input.** Files come from anywhere. Limits on file size, zip entry count, total uncompressed size and
+   compression ratio (zip bombs); XML parts with a DOCTYPE or ENTITY declaration are refused (entity expansion,
+   external entities), so no XML library feature can reach the network or the disk; SQLite is opened read-only and
+   immutable (`mode=ro&immutable=1`), never written, never `ATTACH`ed; no macro, formula or query is executed.
+4. **Standard library only.** `zipfile`, `xml.etree`, `csv`, `json`, `sqlite3`. No new dependency, no licence
+   question (a well-known PDF library is AGPL, which does not fit Apache-2.0).
+5. **The format is decided from the bytes, not the name.** The extension must agree with the file's signature (a zip
+   with the right content types, an SQLite header); a mismatch is refused, not guessed.
+
+## Formats
+
+| Family | Extensions | Read from | Notes |
+|---|---|---|---|
+| Text | `.txt` `.md` `.log` `.ini` `.cfg` `.conf` `.env` | the text | UTF-8, UTF-16 with BOM, then cp1252; a NUL byte means binary: refused |
+| Delimited | `.csv` `.tsv` | rows as `column: value` under the header | Each cell keeps its column name, which the column-aware detectors use |
+| Structured text | `.json` `.jsonl` `.ndjson` `.geojson` | every string and number with its JSON path | Keys are surfaces too (`{"jane.doe@x": ...}`) |
+| | `.yaml` `.yml` `.toml` `.xml` | the text (YAML/TOML); XML element text and attributes with their path | No YAML/TOML parser in the standard library: read as text, which the detectors already handle (config genre) |
+| Word | `.docx` `.docm` `.dotx` | body, tables, headers, footers, footnotes, endnotes, comments, tracked insertions and deletions, text boxes, alt text, core and app and custom properties | Macros (`vbaProject.bin`) reported unreadable |
+| Excel | `.xlsx` `.xlsm` `.xltx` | every sheet including hidden and very hidden, cell values (shared and inline strings), formulas, cell comments and threaded comments, sheet names, defined names, properties | Hidden state is part of the address |
+| PowerPoint | `.pptx` `.pptm` `.potx` | slide text, tables, speaker notes, comments, alt text, slide titles, properties | Media reported unreadable |
+| OpenDocument | `.odt` `.ods` `.odp` | content, annotations, meta | Google Docs, Sheets and Slides export to these and to the Office formats |
+| SQLite | `.db` `.sqlite` `.sqlite3` and any file with the SQLite header | schema (table and column names), every text and number cell with table, row and column; full-text-search shadow tables flagged as copies; BLOB columns reported (an embedding vector can be partly inverted to text) | Free pages, `-wal` and `-journal` files can hold deleted rows: reported as a residue risk, never read as content |
+| Power BI | `.pbix` `.pbit` | report layout (page and visual titles, text boxes, filters with their literal values), the Power Query (M) code, the model schema (`.pbit`), the report's metadata | The compressed data model (`DataModel`) is **unreadable**: a `.pbix` with data is held. A project folder (`.pbip`, TMDL) is plain text and reads as text files |
+| Google shortcuts | `.gdoc` `.gsheet` `.gslides` | nothing: these are pointers to a cloud file | Refused with "export the file first" (to docx, xlsx, pptx, ODF, PDF or CSV) |
+
+## Stage zero: OCR, before any check (`formats/ocr.py`)
+
+Scanned PDFs and pictures are read **before** markings, rules or finders run, so their text is checked like any other.
+
+- **Engine:** RapidOCR 3.9.2 with the PP-OCRv6 small models shipped inside its wheel (Apache-2.0), on ONNX Runtime
+  (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise). PDFs through pypdfium2
+  (Apache-2.0/BSD), not PyMuPDF (AGPL). Installed with the optional `ocr` extra; **no download at run time**: the
+  three model files are pinned by sha256 and OCR refuses to run if they differ (`themis extract --ocr-status`).
+- **PDF:** document properties; each page's own text layer; annotations (comments, notes, form values) and their
+  authors; a page with under 40 characters of text, or with pictures, is rendered at 200 dpi and OCR'd; embedded
+  files are held. An encrypted PDF is refused.
+- **Pictures:** standalone (png, jpg, gif, bmp, tiff, webp) and inside Word, Excel, PowerPoint, OpenDocument and Power
+  BI files: OCR'd, and their text becomes surfaces.
+- **The picture itself stays held** (`picture-not-checked`): OCR reads text, not faces, signatures or photographs.
+  Lines read with confidence under 0.75 are kept AND hold the file (`ocr-low-confidence`): a mis-read value cannot be
+  trusted to have been found. Without the extras, scanned pages and pictures are held as `ocr-unavailable`; nothing
+  is ever treated as empty. A picture that cannot be decoded is held (`image-not-decodable`), never a crash.
+
+## How a held part is handled (`themis vet`)
+
+Detection runs on everything that was read. Parts that were not read do not block the document outright, because
+nearly every real document has a logo: they are added as `ASK:file-parts-not-read:<reason>` so an Operator decides
+(for example "pictures: logo only"). A file that cannot be read at all is `BLOCK:file-not-read:<reason>`. Reason
+codes are fixed literals; sheet names, paths and other addresses stay out of the record. An adapted file is
+released as its de-identified **text package** (`doc-NNNN.txt`), never under its original extension.
+
+## Pictures: the design (06/12/2026; modes decided by Chris; not built yet)
+
+**A deployment chooses one picture policy** (`[pictures] mode`); an Operator can always be stricter for one job.
+Decided by Chris, 06/12/2026, in this order:
+
+| Mode | What happens to every picture | Operator |
+|---|---|---|
+| `assist` (**default**) | Quarantined locally; OCR plus a local vision model pre-vet each picture: sort it (no text and no person / text found / face, signature or ID-like) and pre-fill the redaction boxes | **goes through every picture**; the model only sorts and suggests, it never clears anything |
+| `review` | Quarantined locally and shown to the Operator, with no model pre-vetting | goes through every picture |
+| `block` | The picture never leaves the machine. The package marks where it was (`⟦IMG:3f2a⟧ picture withheld`), and the document's text still goes | none needed for the pictures |
+
+If the local vision model is not available, `assist` falls back to `review` (a person still clears every picture),
+never to releasing anything. With no Operator available (an unattended batch), pictures stay held.
+
+**What the Operator can decide for one picture** (in `assist` and `review`):
+1. **Clear:** it travels as it is (a logo, a chart with no people). Metadata is still stripped (below).
+2. **Redact:** it travels as a **new image** with boxes burnt into the pixels over each sensitive region. Each box
+   carries its placeholder token printed inside it (`⟦P:151df9⟧`), so the cloud model can still refer to "the name in
+   the box" and the answer restores like text. Boxes come from OCR's own line positions for text, and from the vision
+   model (or the Operator's mouse) for faces, signatures and photo IDs.
+3. **Replace with text:** the picture is replaced by its OCR text (de-identified like any text) and/or a short
+   description written by the local vision model ("a bar chart of monthly enrolments, 12 bars, no names"). For
+   screenshots of text, this is the most useful form.
+4. **Withhold:** as `block`, for this picture only.
+
+**Rules that hold in every mode:**
+- **Redaction is destructive, never an overlay.** A box drawn as a layer on top of the original can be removed; the
+  released image is re-rendered from pixels with the region replaced, then re-encoded.
+- **Metadata is always stripped** (EXIF, XMP, IPTC: GPS position, camera serial, author, thumbnails that still show
+  the unredacted picture). Before stripping, it is read as metadata surfaces, so detection sees it.
+- **The original never travels and is never left in plain files.** Quarantined originals are kept in the encrypted
+  local vault (the codebook's own SQLite, AES-GCM, as for text values), keyed by the picture's placeholder. A plain
+  "inputs" folder of sensitive pictures would be the biggest leak on the machine. Restoration on the way back swaps
+  tokens for values in text, and (once write-back exists) puts the original picture back into a returned file.
+- **The record stays value-free:** a picture appears in the vetting record by its sha256, size and decision, never its
+  content.
+- **Nothing is learned automatically.** "This logo was cleared before" can only come from the reviewed false-positive
+  catalogue (by the picture's hash, with review and expiry), never from an earlier job's decision.
+
+**Codebook:** one codebook, the existing encrypted SQLite vault. Text values and picture originals share it; a redacted
+picture's printed tokens resolve exactly like a text placeholder.
+
+## Not yet (another day)
+
+- **Pictures as pictures:** faces, signatures, photographs of ID cards. Until then every picture is held for a person.
+- **Write-back:** returning a de-identified file of the same type (a clean .docx), from the addresses.
+- **A layout-faithful OCR tier** for tables and multi-column pages (a vision model; Qwen4 itself has a vision
+  projector).
+- **Very large files:** streaming, and column-level decisions (decide once per CSV or database column).
+- **Legacy binary Office** (.doc, .xls, .ppt, .xlsb): refused with a reason; convert to the XML formats first.
+
+## How it is checked
+
+Each family gets tests that build the file from scratch in the test (no binary fixtures in the repository), including
+**the documents a body-only reader would release**: personal data only in a comment, only in the author property, only
+on a hidden sheet, only in speaker notes, only in a deleted SQLite row, only in a Power BI filter value. Before any
+format is claimed in a release it gets its own evaluation set, as every split has.
