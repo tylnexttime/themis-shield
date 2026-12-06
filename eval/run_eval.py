@@ -825,7 +825,7 @@ def main(argv=None) -> int:
     ap.add_argument("--institution-profile", default=DEFAULT_PROFILE)
     ap.add_argument("--finder-context", default=DEFAULT_CONTEXT)
     ap.add_argument("--rule-packs", default=DEFAULT_RULE_PACKS)
-    ap.add_argument("--prompt", default="v2", help="finder prompt version (v1 or v2)")
+    ap.add_argument("--prompt", default="v2", help="finder prompt version (v1, v2 or v3)")
     ap.add_argument("--do-not-flag-from", default=None,
                     help="take finder_do_not_flag from this institution profile instead (baseline reproduction)")
     ap.add_argument("--max-tokens", type=int, default=8192)

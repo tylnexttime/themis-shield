@@ -77,7 +77,7 @@ GENERIC_DO_NOT_FLAG = (
 )
 # Where the text comes from, as one noun phrase. Configurable with [detection] finder_context.
 DEFAULT_FINDER_CONTEXT = "an organisation"
-PROMPT_VERSIONS = ("v1", "v2")
+PROMPT_VERSIONS = ("v1", "v2", "v3")
 DEFAULT_PROMPT_VERSION = "v2"
 _finder_context = DEFAULT_FINDER_CONTEXT
 _prompt_version = DEFAULT_PROMPT_VERSION
@@ -282,6 +282,70 @@ that and list everything as usual.
 case. Never fix, shorten, translate or reformat a value.
 - List each distinct value once. Return JSON only."""
 
+# ----------------------------------------------------------------------------------------------------------------------
+# Prompt v3 (development, 06/12/2026): v2 plus two paragraphs and more examples, written after split S showed both
+# finders missing one indirect statement about a person named only by role in a third of short notes (developed on
+# the split S-dev twin; split S and S-L are held out). Same labels and schema as v2.
+# ----------------------------------------------------------------------------------------------------------------------
+V3_EXTRA_GUIDE = {
+    "HEALTH": (
+        ("is back on light duties after the fall", "has the clinic every second Tuesday morning"),
+        ("the clinic shares our car park",),
+    ),
+    "DISABILITY": (
+        ("gets the rostered seat at the counter", "needs the meeting papers a day early in large print",
+         "has the hearing loop on whenever he chairs"),
+        ("the hearing loop in the boardroom has been repaired", "large-print copies are at reception"),
+    ),
+    "RELIGION": (
+        ("asked to leave before sunset on Fridays", "keeps a prayer mat in her locker",
+         "won't use the shared fridge during the fast"),
+        ("the prayer room is open to everyone", "the cafe closes early on Good Friday"),
+    ),
+    "UNION": (
+        ("is the staff delegate in the enterprise bargaining", "speaks for the crew at the consultative "
+         "committee about pay", "is going to the branch meeting on Thursday night"),
+        ("bargaining for the new agreement starts in March", "the consultative committee meets monthly"),
+    ),
+}
+
+V3_SECTION = """PEOPLE WITHOUT NAMES
+A statement about a person counts even when the person is not named. Someone identified by role, shift, position, \
+relation ("the new storeperson", "the Tuesday cleaner", "her partner") is a private person to everyone in the \
+workplace. List the statement about them, with the label of the fact it reveals. Do not list the role or relation \
+words on their own: they are not a name.
+
+ARRANGEMENTS THAT REVEAL A FACT
+An arrangement made for one person often reveals a sensitive fact without naming it: a changed seat, desk, entrance, \
+route or roster, captions, large print, hearing or vision equipment, extra breaks (DISABILITY or HEALTH); time, food \
+or a room kept for prayer, a holy day, a fast or sundown (RELIGION); being the staff representative, delegate or \
+contact for bargaining, an enterprise agreement, a pay campaign or a branch meeting (UNION). List such a statement. \
+The same arrangement offered to everyone, or a facility that simply exists, is about no one: do not list it.
+
+"""
+
+
+def _v3_guide() -> str:
+    lines = []
+    for label, (examples, lookalikes) in V2_SENSITIVE_GUIDE.items():
+        extra, extra_not = V3_EXTRA_GUIDE.get(label, ((), ()))
+        listed = ", ".join(f'"{item}"' for item in examples + extra)
+        refused = ", ".join(f'"{item}"' for item in lookalikes + extra_not)
+        lines.append(f"- {label}: {listed}. Not: {refused}.")
+    return "\n".join(lines)
+
+
+def v3_system_prompt() -> str:
+    """The fixed v3 system message: v2's, with the v3 section before DO NOT LIST and the longer example list."""
+    base = V2_SYSTEM.replace("DO NOT LIST\n", V3_SECTION + "DO NOT LIST\n", 1)
+    return base.format(
+        context=_finder_context,
+        labels="\n".join(f"- {key}: {value}." for key, value in V2_LABELS.items()),
+        guide=_v3_guide(),
+        dnf="; ".join(do_not_flag_items()),
+    )
+
+
 V2_USER = """Document:
 <<<
 {text}
@@ -329,11 +393,11 @@ V2_SCHEMA = _schema(V2_LABELS)
 
 
 def labels_for(version: str | None = None) -> dict[str, str]:
-    return V2_LABELS if (version or _prompt_version) == "v2" else LABELS
+    return V2_LABELS if (version or _prompt_version) in ("v2", "v3") else LABELS
 
 
 def schema_for(version: str | None = None) -> dict:
-    return V2_SCHEMA if (version or _prompt_version) == "v2" else SCHEMA
+    return V2_SCHEMA if (version or _prompt_version) in ("v2", "v3") else SCHEMA
 
 
 def v2_system_prompt() -> str:
@@ -348,9 +412,9 @@ def v2_system_prompt() -> str:
 
 def render_messages(text: str, version: str | None = None) -> list[dict[str, str]]:
     version = version or _prompt_version
-    if version == "v2":
+    if version in ("v2", "v3"):
         return [
-            {"role": "system", "content": v2_system_prompt()},
+            {"role": "system", "content": v2_system_prompt() if version == "v2" else v3_system_prompt()},
             {"role": "user", "content": V2_USER.format(text=text)},
         ]
     if version != "v1":
