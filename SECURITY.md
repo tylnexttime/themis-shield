@@ -86,6 +86,9 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   least 0.5, which a role-only note rarely gives it. Asking the thorough finder's model again sentence by sentence
   (the opt-in typed tier's Q-I) recovered 19 of 110 on the experimental Qwen4-pair build, not enough to recommend it. A person named only by a role is still
   identifiable inside a workplace. Do not send such notes through the gate expecting the statement to be caught.
+  It is not a short-note limit only: the same statements rewritten into 400 to 750 word documents, with other named
+  people and ordinary content around them, were covered *less* often by this build (of 365 statements, 43 found only
+  in the short form against 9 only in the long form); union, religion and health lost most.
 - **Markings written with look-alike letters.** Marking detection reads the
   text and its NFKC form. NFKC does not fold letters from other scripts, so a
   marking that uses one (a Cyrillic Е inside `RESTRICTED`) is not recognised:
