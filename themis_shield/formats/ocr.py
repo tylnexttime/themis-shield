@@ -2,7 +2,7 @@
 pictures embedded in Office, OpenDocument and Power BI files.
 
 Engine: RapidOCR 3.x with the PP-OCRv6 models shipped in its wheel (Apache-2.0), on ONNX Runtime (MIT), DirectML on
-Windows when available. PDFs through pypdfium2 (Apache-2.0 / BSD). All optional: without them, scanned pages and
+Windows when available (THEMIS_OCR_DEVICE=cpu keeps it on the CPU). PDFs through pypdfium2 (Apache-2.0 / BSD). All optional: without them, scanned pages and
 pictures are held as "ocr-unavailable", never treated as empty. Nothing is downloaded at run time: the model files are
 pinned by sha256 (MODEL_SHA256) and the engine refuses to start if they differ.
 
@@ -42,6 +42,16 @@ _SIGNATURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"II*\x00", b"MM\x00
 
 _engine = None
 _engine_lock = threading.Lock()
+# THEMIS_OCR_DEVICE=cpu keeps OCR off the GPU (DirectML picks a GPU adapter itself, which may be the one a local model
+# server is using). Any other value, or unset, means "auto": DirectML when onnxruntime offers it, else the CPU.
+OCR_DEVICE_ENV = "THEMIS_OCR_DEVICE"
+
+
+def use_gpu(providers) -> bool:
+    """Whether the engine may use DirectML, given onnxruntime's providers and THEMIS_OCR_DEVICE."""
+    if os.environ.get(OCR_DEVICE_ENV, "").strip().lower() == "cpu":
+        return False
+    return "DmlExecutionProvider" in providers
 
 
 def _model_paths() -> dict[str, Path]:
@@ -82,7 +92,7 @@ def _get_engine():
                       "Cls.model_path": str(paths["cls"]), "Global.text_score": 0.3,
                       "EngineConfig.onnxruntime.intra_op_num_threads": 4,
                       "EngineConfig.onnxruntime.inter_op_num_threads": 1}
-            if "DmlExecutionProvider" in onnxruntime.get_available_providers():
+            if use_gpu(onnxruntime.get_available_providers()):
                 params["EngineConfig.onnxruntime.use_dml"] = True
             _engine = RapidOCR(params=params)
         return _engine

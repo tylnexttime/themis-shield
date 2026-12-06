@@ -265,3 +265,15 @@ def test_zip_bomb_ratio_refused(tmp_path):
     _docx(p, "<w:p/>", {"word/big.xml": "a" * (3 * 1024 * 1024)})
     with pytest.raises(FormatError, match="zip-ratio"):
         extract(p, Limits(max_ratio=10))
+
+
+def test_ocr_device_cpu_keeps_ocr_off_directml(monkeypatch):
+    from themis_shield.formats import ocr
+    providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
+    monkeypatch.delenv(ocr.OCR_DEVICE_ENV, raising=False)
+    assert ocr.use_gpu(providers) is True
+    assert ocr.use_gpu(["CPUExecutionProvider"]) is False
+    monkeypatch.setenv(ocr.OCR_DEVICE_ENV, " CPU ")
+    assert ocr.use_gpu(providers) is False
+    monkeypatch.setenv(ocr.OCR_DEVICE_ENV, "auto")
+    assert ocr.use_gpu(providers) is True

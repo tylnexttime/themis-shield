@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "comment": "OPT-IN, NOT THE DEFAULT. The Qwen4 finder pair measured on internal synthetic split S (December 2026): Qwen4-35B-A3B in the fast-finder slot, Gemma 4 26B-A4B in the thorough slot, both in mmap mode on llama.cpp b12994 or later (Qwen4 needs b12969+). The role ids keep their old names; only the models behind them change. Select it with [runtime] catalogue = \"qwen4-pair\", put the b12994 engine at <engines_dir>/engine-b12994/llama-server.exe ([runtime] engines_dir), and add [detection] finder_prompt = \"v3\" to use finder prompt v3.1, which was measured with this pair only. Needs about 32 GB of free disk for Qwen4's two files (20.5 GB model, 11.5 GB engram) and about 7.2 GB of GPU memory at a 16K context. Without this profile the shipped default (Gemma E4B + Gemma 26B, prompt v2) runs unchanged. See README 'Choosing the finder pair'.",
+  "models": [
+    {
+      "comment": "Thorough slot: the shipped 26B weights, but on the b12994 engine and in mmap mode (full mode on the older engine grew to 21.5 GB private memory beside Qwen4 and exhausted Windows commit on a 32 GB laptop; mmap peaks at about 8.2 GB).",
+      "id": "gemma4-26b-a4b",
+      "display_name": "Gemma 4 26B-A4B UD-IQ3_XXS (b12994, mmap)",
+      "file": "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf",
+      "args": ["-ngl", "99", "-ncmoe", "18", "-c", "16384"],
+      "variants": [],
+      "mode": "mmap",
+      "engine_path": "engine-b12994/llama-server.exe",
+      "est_vram_gb": 6.8,
+      "min_vram_gb": 6.8,
+      "est_ram_gb": 9.0
+    },
+    {
+      "comment": "Fast slot: Qwen4-35B-A3B UD-IQ4_XS behind the gemma4-e4b role id. mmap only: the 11.5 GB engram shard is read lazily (full mode would need about 32 GB of RAM). 32 of 40 expert layers in system RAM. Optional, faster decoding with the model's own MTP head: add \"engine_args\": [\"--spec-type\", \"draft-mtp\", \"--spec-draft-n-max\", \"2\"] (exact at temperature 0; VRAM peak 7.2 GB). The split S figures were measured without it.",
+      "id": "gemma4-e4b",
+      "display_name": "Qwen4-35B-A3B UD-IQ4_XS (fast finder slot)",
+      "file": "qwen4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+      "args": ["-ngl", "99", "-ncmoe", "32", "-c", "16384"],
+      "mode": "mmap",
+      "variants": [],
+      "est_vram_gb": 6.6,
+      "min_vram_gb": 6.6,
+      "est_ram_gb": 10.0,
+      "expected_tok_s": 35.4,
+      "expected_prompt_tok_s": 375.0,
+      "expected_load_s": 10.0,
+      "engine_path": "engine-b12994/llama-server.exe",
+      "roles": ["finder-fast", "answer"]
+    }
+  ]
+}
