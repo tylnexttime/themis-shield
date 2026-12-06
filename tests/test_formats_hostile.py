@@ -325,3 +325,57 @@ def test_odf_mimetype_is_bounded_before_it_is_read(tmp_path):
         z.writestr("content.xml", "<x/>")
     with pytest.raises(FormatError, match="extension-mismatch"):
         extract(path)
+
+
+# ---------------------------------------------------------------------------------- memory bounds (07/12/2026)
+# A run of the pre-fix hidden-column test reached 67.6 GB of commit on the shared laptop. These limits keep any one
+# file's extraction bounded; they are tested with small limits here, and measured at the defaults under a 2 GB job
+# memory cap (C:/dev/themis-work/candidate-0.6/tools/jobcap.py).
+def test_a_part_over_the_parsed_limit_is_refused_before_it_is_parsed(tmp_path):
+    rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 200))
+    path = _xlsx(tmp_path / "big.xlsx", f"<worksheet {S}><sheetData>{rows}</sheetData></worksheet>")
+    assert extract(path).surfaces                                  # fine at the default limit
+    with pytest.raises(FormatError, match="part-too-large"):
+        extract(path, Limits(max_parsed_bytes=2_000))
+
+
+def test_a_text_file_over_the_parsed_limit_is_refused(tmp_path):
+    for name in ("a.txt", "a.csv", "a.json", "a.xml"):
+        path = tmp_path / name
+        path.write_text('{"a": "' + "x" * 5_000 + '"}' if name.endswith("json") else
+                        "<a>" + "x" * 5_000 + "</a>" if name.endswith("xml") else "x" * 5_000, encoding="utf-8")
+        assert extract(path).surfaces
+        with pytest.raises(FormatError, match="text-too-large"):
+            extract(path, Limits(max_parsed_bytes=1_000))
+
+
+def test_text_and_surface_totals_stop_extraction_early(tmp_path, monkeypatch):
+    from themis_shield.formats import base
+    path = tmp_path / "rows.csv"
+    path.write_text("name\n" + "".join(f"Person {i}\n" for i in range(10_000)), encoding="utf-8")
+    added = []
+    original = base.Extraction.add
+
+    def counting(self, *args, **kwargs):
+        added.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(base.Extraction, "add", counting)
+    with pytest.raises(FormatError, match="too-many-surfaces"):
+        extract(path, Limits(max_surfaces=100))
+    assert len(added) <= 102                       # stopped at the limit, not after reading all 10,000 rows
+    added.clear()
+    with pytest.raises(FormatError, match="too-much-text"):
+        extract(path, Limits(max_text_chars=500))
+    assert len(added) < 100
+
+
+def test_power_bi_query_over_the_parsed_limit_is_held(tmp_path):
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("Formulas/Section1.m", "let Source = 1 in Source " * 200)
+    blob = struct.pack("<II", 0, len(inner.getvalue())) + inner.getvalue()
+    path = _zip(tmp_path / "q.pbit", {"DataMashup": blob})
+    assert "Power Query" in _texts(extract(path))
+    result = extract(path, Limits(max_parsed_bytes=1_000))
+    assert any(u.reason == "unreadable-query-package" for u in result.unreadable)

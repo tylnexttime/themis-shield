@@ -27,7 +27,7 @@ _SKIP = {"[Content_Types].xml", "Version", "SecurityBindings"}
 
 
 def _json_part(archive: zipfile.ZipFile, name: str):
-    text = decode_text(archive.read(name)).strip()
+    text = decode_text(archive.read_parsed(name)).strip()
     try:
         return json.loads(text)
     except ValueError:
@@ -69,7 +69,8 @@ def _mashup(blob: bytes, result: Extraction, limits: Limits) -> None:
         with open_zip(io.BytesIO(inner), limits) as package:   # the same count, size and ratio checks as the outer zip
             for info in package.infolist():
                 if info.filename.endswith(".m"):
-                    result.add(f"Power Query {info.filename}", decode_text(package.read(info)), "query")
+                    result.add(f"Power Query {info.filename}", decode_text(package.read_parsed(info.filename)),
+                               "query")
         rest = blob[8 + size:]
         if rest.strip(b"\x00"):
             result.hold("DataMashup permissions and metadata", "binary-metadata")

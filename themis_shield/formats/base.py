@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import re
 import zipfile
 from xml.parsers import expat
@@ -19,10 +20,16 @@ class Limits:
     max_file_bytes: int = 512 * 1024 * 1024
     max_zip_entries: int = 20_000
     max_zip_total_bytes: int = 1024 * 1024 * 1024      # uncompressed, all members
-    max_member_bytes: int = 256 * 1024 * 1024          # uncompressed, one member
+    max_member_bytes: int = 256 * 1024 * 1024          # uncompressed, one member (a held picture or video may be big)
     max_ratio: int = 200                                # uncompressed / compressed, members over 1 MB
-    max_surfaces: int = 2_000_000
-    max_text_chars: int = 200 * 1024 * 1024
+    # Anything parsed or decoded whole (an XML or JSON part, a text, CSV, JSON or XML file). Measured 07/12/2026 under a
+    # job memory cap: ElementTree plus the surfaces cost about 18 times the XML size (16 MB -> 320 MB peak commit,
+    # 32 MB -> 594 MB, 64 MB -> 1,145 MB), so 32 MB keeps one file well under 1 GB. A sheet part of 32 MB is about
+    # 300,000 rows; larger is refused (fail closed), never parsed.
+    max_parsed_bytes: int = 32 * 1024 * 1024
+    # Checked on every add, so extraction stops as soon as a file crosses them, not after it has built everything.
+    max_surfaces: int = 1_000_000
+    max_text_chars: int = 64 * 1024 * 1024
     max_cells: int = 5_000_000
     max_image_pixels: int = 50_000_000                  # one picture, or one PDF page as rendered for OCR
     max_pdf_pages: int = 2_000
@@ -45,11 +52,16 @@ class Unreadable:
     reason: str       # fixed code: image, embedded-object, macro, data-model, encrypted, over-limit, residue, ...
 
 
+# The limits of the extraction in progress (set by formats.extract), so Extraction.add can stop a file early.
+ACTIVE_LIMITS: contextvars.ContextVar = contextvars.ContextVar("themis_format_limits", default=None)
+
+
 @dataclass
 class Extraction:
     format: str
     surfaces: list[Surface] = field(default_factory=list)
     unreadable: list[Unreadable] = field(default_factory=list)
+    chars: int = 0
 
     def add(self, address: str, text, kind: str = "body") -> None:
         if text is None:
@@ -57,6 +69,12 @@ class Extraction:
         text = str(text)
         if text.strip():
             self.surfaces.append(Surface(address, text, kind))
+            self.chars += len(text)
+            limits = ACTIVE_LIMITS.get() or DEFAULT_LIMITS
+            if len(self.surfaces) > limits.max_surfaces:
+                raise FormatError("too-many-surfaces")
+            if self.chars > limits.max_text_chars:
+                raise FormatError("too-much-text")
 
     def hold(self, address: str, reason: str) -> None:
         self.unreadable.append(Unreadable(address, reason))
@@ -80,6 +98,13 @@ class TrackingZip(zipfile.ZipFile):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.read_names: set[str] = set()
+        self.limits: Limits = DEFAULT_LIMITS
+
+    def read_parsed(self, name: str) -> bytes:
+        """A member that will be parsed or decoded whole: refused over Limits.max_parsed_bytes (see Limits)."""
+        if self.getinfo(name).file_size > self.limits.max_parsed_bytes:
+            raise FormatError("part-too-large")
+        return self.read(name)
 
     def read(self, name, pwd=None):
         data = super().read(name, pwd)
@@ -87,7 +112,7 @@ class TrackingZip(zipfile.ZipFile):
         return data
 
 
-def open_zip(path, limits: Limits) -> zipfile.ZipFile:
+def open_zip(path, limits: Limits) -> zipfile.ZipFile:  # noqa: C901
     """Open an untrusted zip (a path or a file object) after checking every member's declared size, its ratio, the
     entry count and the total. CPython's reader never returns more than a member's declared size (a lying header
     ends in a CRC error, which extract() turns into a refusal), so checking the declared sizes bounds the reading."""
@@ -109,6 +134,7 @@ def open_zip(path, limits: Limits) -> zipfile.ZipFile:
         total += info.file_size
         if total > limits.max_zip_total_bytes:
             raise FormatError("zip-too-large")
+    archive.limits = limits
     return archive
 
 
@@ -148,7 +174,7 @@ def parse_xml(data: bytes) -> ET.Element:
 
 def zip_xml(archive: zipfile.ZipFile, name: str) -> ET.Element | None:
     try:
-        return parse_xml(archive.read(name))
+        return parse_xml(_read_parsed(archive, name))
     except KeyError:
         return None
 
@@ -236,9 +262,23 @@ def detect_format(path: Path) -> str:
     return kind
 
 
+def _read_parsed(archive, name: str) -> bytes:
+    if isinstance(archive, TrackingZip):
+        return archive.read_parsed(name)
+    if archive.getinfo(name).file_size > DEFAULT_LIMITS.max_parsed_bytes:
+        raise FormatError("part-too-large")
+    return archive.read(name)
+
+
+def read_bytes_parsed(path: Path, limits: Limits) -> bytes:
+    """A file that will be parsed or decoded whole: refused over Limits.max_parsed_bytes."""
+    if path.stat().st_size > limits.max_parsed_bytes:
+        raise FormatError("text-too-large")
+    return path.read_bytes()
+
+
 def read_text(path: Path, limits: Limits) -> str:
-    data = path.read_bytes()
-    return decode_text(data)
+    return decode_text(read_bytes_parsed(path, limits))
 
 
 def _bomless_utf16(data: bytes) -> str | None:
@@ -340,6 +380,6 @@ def read_other_parts(archive: zipfile.ZipFile, result: Extraction, done, held) -
         if name in done or held.search(name) or STRUCTURAL_PARTS.search(name):
             continue
         if _XMLISH.search(name):
-            result.add(f"part {name}", _part_text(archive.read(name)), "other")
+            result.add(f"part {name}", _part_text(_read_parsed(archive, name)), "other")
         else:
             result.hold(name, "unknown-part")

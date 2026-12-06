@@ -45,6 +45,8 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
     size = path.stat().st_size
     if size > limits.max_file_bytes:
         raise FormatError("file-too-large")
+    from .base import ACTIVE_LIMITS
+    token = ACTIVE_LIMITS.set(limits)
     try:
         kind = detect_format(path)
         extraction = _adapters()[kind](path, limits)
@@ -60,6 +62,8 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
         # must not pass either: whatever an adapter did not expect is a refusal with a fixed reason. Examples: a zip
         # member whose real size differs from its header (CRC error), a corrupt database page, a recursion limit.
         raise FormatError("adapter-error") from None
+    finally:
+        ACTIVE_LIMITS.reset(token)
     extraction.surfaces.insert(0, Surface("file name", path.name, "name"))
     extraction.check(limits)
     return extraction

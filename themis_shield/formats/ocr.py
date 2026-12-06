@@ -147,6 +147,9 @@ def extract_image(path: Path, limits: Limits) -> Extraction:
     if reason:
         result.hold("picture", reason)
         return result
+    if path.stat().st_size > limits.max_member_bytes:
+        result.hold("picture", "image-too-large")
+        return result
     try:
         add_ocr(result, "picture", ocr_image(path.read_bytes(), limits.max_image_pixels))
     except PictureTooLarge:

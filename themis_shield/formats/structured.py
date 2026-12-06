@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .base import Extraction, FormatError, Limits, parse_xml, read_text
+from .base import Extraction, FormatError, Limits, parse_xml, read_bytes_parsed, read_text
 
 MAX_DEPTH = 64
 MAX_NESTED_JSON = 4
@@ -82,7 +82,7 @@ def extract_jsonl(path: Path, limits: Limits) -> Extraction:
 
 def extract_xml(path: Path, limits: Limits) -> Extraction:
     result = Extraction("xml")
-    root = parse_xml(path.read_bytes())
+    root = parse_xml(read_bytes_parsed(path, limits))
     walk_xml(result, root, "/" + _local(root.tag))
     return result
 
