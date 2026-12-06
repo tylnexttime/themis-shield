@@ -4,6 +4,16 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## Unreleased
 
+### Finder prompt v3 (development, not the default; 06/12/2026)
+
+- **`[detection] finder_prompt = "v3"` is EXPERIMENTAL and not evaluated on held-out data yet.** It is v2 plus two
+  sections ("PEOPLE WITHOUT NAMES": a statement about someone identified by role or relation is listed with the label
+  of the fact it reveals, never the role words alone; "ARRANGEMENTS THAT REVEAL A FACT": adjustments, times kept free,
+  representative roles) and more invented examples with look-alikes. Written after split S (internal, synthetic)
+  showed both finders missing one indirect sensitive statement about a person in about four in ten short notes when
+  the person is named only by role. Developed on a readable twin set only; the held-out result and its pre-registered
+  bar decide whether it is ever recommended. v2 stays the default; do not switch a real gate to v3 on this entry.
+
 ### Evaluation: split H run on 0.5.0 (14/11/2026)
 
 - **0.5.0 fails its frozen rule on split H** ([results](eval/RESULTS-v0.7.md); plan
