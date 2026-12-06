@@ -185,6 +185,11 @@ themis-shield builds that idea into a complete, open, auditable round trip that 
 
 Read this section before you rely on anything above.
 
+- **One indirect sensitive statement in a short note is often missed.** On 547 short synthetic notes whose only
+  personal content is one indirectly worded statement (health, disability, religion, union and the like), the default
+  build released the statement in clear in 37% of notes where the person is named only by role, and 19% where the
+  person is named once; disability was the worst category (35 of 50). See SECURITY.md, "Known limits".
+
 - **It is not cleared for real personal data.** themis-shield refuses to start unless `[gate] synthetic_only = true`.
   That is a switch you set deliberately, not a detector. Everything published here was measured on synthetic text
   written by language models: Claude models wrote every split, a Qwen model wrote half of split D, and a DeepSeek

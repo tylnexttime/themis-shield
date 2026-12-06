@@ -65,6 +65,27 @@ Out of scope:
 Behaviour that is known and documented, so that nobody relies on the opposite. See also the README's
 "What it does not do yet".
 
+- **A single indirect sensitive statement is often released in clear.** This is a boundary of the system, not a
+  control that failed. When a short text's only personal content is one sensitive statement written indirectly (a
+  treatment, an adjustment, a court date, a prayer time, a union role, without the category's usual word), the
+  default build often lets it through unchanged. Measured on 06/12/2026 on split S, an internal synthetic set of 547
+  short workplace notes (40 to 120 words; each positive holds exactly one such statement and nothing else personal),
+  with release 0.5.0's default build:
+
+  | the person is | notes | released with the statement in clear |
+  |---|---|---|
+  | named only by role or relation ("the new storeperson") | 227 | 85 (37%) |
+  | named once | 160 | 30 (19%) |
+
+  By category, across both: disability 35 of 50, union 24 of 50, religion 16 of 50, health 14 of 50, ethnicity 10 of
+  48, family violence 6 of 46, criminal 5 of 50, sexuality 5 of 43. The worst category is the one to read, not the
+  mean. The 160 negatives (the same topics, no individual) were held 12 times.
+  Why nothing else catches these: both finders miss the same statements far more often than chance would predict
+  (1.6 to 2.6 times what independent finders would; "two finders" here does not mean two independent witnesses).
+  The empty-finder hold fires only when the PII-Tracer found something or the document sensitivity score is at
+  least 0.5, which a role-only note rarely gives it. Asking the thorough finder's model again sentence by sentence
+  (the opt-in typed tier's Q-I) recovered 19 of 110 on the experimental Qwen4-pair build, not enough to recommend it. A person named only by a role is still
+  identifiable inside a workplace. Do not send such notes through the gate expecting the statement to be caught.
 - **Markings written with look-alike letters.** Marking detection reads the
   text and its NFKC form. NFKC does not fold letters from other scripts, so a
   marking that uses one (a Cyrillic Е inside `RESTRICTED`) is not recognised:
