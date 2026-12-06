@@ -219,7 +219,9 @@ def detect_format(path: Path) -> str:
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
             if kind in _ODF_MIME:
-                if "mimetype" not in names or archive.read("mimetype").strip() != _ODF_MIME[kind]:
+                # Read before any zip limit is checked, so bounded here: the real member is under 50 bytes.
+                if ("mimetype" not in names or archive.getinfo("mimetype").file_size > 256
+                        or archive.read("mimetype").strip() != _ODF_MIME[kind]):
                     raise FormatError("extension-mismatch")
             elif kind in _OOXML_MAIN:
                 if "[Content_Types].xml" not in names or _OOXML_MAIN[kind] not in names:

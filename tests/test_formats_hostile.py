@@ -315,3 +315,13 @@ def test_vet_never_reads_through_a_junction_out_of_the_release_folder(tmp_path):
     items = read_release(release)
     assert all(text is None or "Mara" not in text for _, text, _ in items)
     assert ("linked/secret.txt", None, ("link-outside-release",)) in items or len(items) == 1
+
+
+def test_odf_mimetype_is_bounded_before_it_is_read(tmp_path):
+    # detect_format reads the mimetype member before open_zip's limits run: a huge one must not be read.
+    path = tmp_path / "bomb.odt"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("mimetype", b"application/vnd.oasis.opendocument.text" + b" " * (4 * 1024 * 1024))
+        z.writestr("content.xml", "<x/>")
+    with pytest.raises(FormatError, match="extension-mismatch"):
+        extract(path)
