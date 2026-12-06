@@ -102,6 +102,29 @@ def test_v2_prompt_shares_no_8_gram_with_any_evaluation_case():
     assert not shared, sorted(" ".join(gram) for gram in shared)[:5]
 
 
+def test_v3_is_v2_plus_its_section_with_a_stable_prefix_and_no_evaluation_text():
+    case_grams = set()
+    for path in sorted(CASES.glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                case_grams |= _ngrams(json.loads(line)["text"])
+    llm_finder.configure_finder(prompt_version="v3")
+    first = llm_finder.render_messages("Alpha document text.")
+    second = llm_finder.render_messages("Another, longer document entirely.")
+    assert first[0] == second[0] and first[0]["content"] == llm_finder.v3_system_prompt()
+    v3 = llm_finder.v3_system_prompt()
+    assert "PEOPLE WITHOUT NAMES" in v3 and "ARRANGEMENTS THAT REVEAL A FACT" in v3
+    for examples, lookalikes in llm_finder.V2_SENSITIVE_GUIDE.values():  # every v2 example is still there
+        assert all(f'"{item}"' in v3 for item in examples + lookalikes)
+    words = set(re.findall(r"[\w-]+", v3.lower()))
+    for term in SECTOR_TERMS:
+        assert (term not in words) if " " not in term else (term not in v3.lower()), term
+    shared = _ngrams(v3) & case_grams
+    assert not shared, sorted(" ".join(gram) for gram in shared)[:5]
+    assert llm_finder.labels_for("v3") == llm_finder.V2_LABELS and llm_finder.schema_for("v3") == llm_finder.V2_SCHEMA
+    llm_finder.configure_finder(prompt_version="v2")
+
+
 def test_v2_labels_are_native_labels_and_the_schema_matches():
     assert set(llm_finder.V2_LABELS) <= {label.value for label in Label}
     assert llm_finder.V2_SCHEMA["schema"]["properties"]["entities"]["items"]["properties"]["label"]["enum"] == list(
