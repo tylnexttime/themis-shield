@@ -269,8 +269,9 @@ already confirmed, not new ones.
 ## Operator review, point by point
 
 Every document ends in one of three states, and ASK is only a waypoint on the way there: **stopped** (a local-only
-marking, an Operator refusal or an Operator stop), **de-identified and released**, or **released as-is** (nothing
-personal or sensitive was found). Each job reports its `end_state` in the register views (`null` while it is open).
+marking, an Operator refusal or an Operator stop), **de-identified and released**, or **released as-is** (the
+detectors found nothing to replace; that is not proof the text holds nothing personal, see SECURITY.md, Known limits).
+Each job reports its `end_state` in the register views (`null` while it is open).
 
 **What the Operator sees.** For a held job, the Operator console shows the de-identified text (each content surface's
 substituted text, joined by blank lines) with each hold trigger highlighted and numbered, and beside each a one-line

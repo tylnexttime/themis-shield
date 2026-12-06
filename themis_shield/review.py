@@ -1,7 +1,8 @@
 """Operator review of a held job, point by point (where each hold came from, and the Operator's verdict on it).
 
 Three end states, and ASK is only a waypoint: every document ends STOPPED (a local-only marking, an Operator refusal or
-an Operator stop), DE-IDENTIFIED AND RELEASED, or RELEASED AS-IS (nothing personal or sensitive was found).
+an Operator stop), DE-IDENTIFIED AND RELEASED, or RELEASED AS-IS (the detectors found nothing to replace; that is not
+proof the text holds nothing personal: see SECURITY.md, Known limits).
 
 How it fits the request path:
 

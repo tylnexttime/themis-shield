@@ -44,7 +44,7 @@ Every job ends in one of three states. ASK is only a stop on the way.
 |---|---|
 | **Stopped** | Nothing more is sent: a local-only marking, an Operator refusal, or "Stop the document". |
 | **De-identified and released** | The package went to the cloud with placeholders; the answer came back with the originals restored on this machine. |
-| **Released as-is** | Nothing personal or sensitive was found, so nothing needed replacing. |
+| **Released as-is** | The detectors found nothing to replace. This is not proof that the text holds nothing personal: a sensitive fact that is only implied (an adjustment, a time kept free, a representative role) is often missed. See SECURITY.md, "Known limits". |
 
 ## Settling a point
 
