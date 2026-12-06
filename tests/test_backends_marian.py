@@ -356,6 +356,23 @@ def test_engine_extra_args_allow_list():
             engine_extra_args(bad)
 
 
+def test_engine_extra_args_mtp_speculation():
+    assert engine_extra_args(["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]) == [
+        "--spec-type", "draft-mtp", "--spec-draft-n-max", "2",
+    ]
+    assert engine_extra_args(["--spec-type", "draft-mtp"])  # llama.cpp's own default depth
+    for bad in (
+        ["--spec-draft-n-max", "2"],                                   # depth without the draft type
+        ["--spec-type", "draft-simple"],                               # needs a second model file
+        ["--spec-type", "ngram-cache"], ["--spec-type", "draft-mtp,ngram-simple"],
+        ["--spec-type", "draft-mtp", "--spec-draft-n-max", "0"],
+        ["--spec-type", "draft-mtp", "--spec-draft-n-max", "5"],
+        ["--spec-draft-model", "x.gguf"], ["--spec-draft-hf", "a/b"], ["-md", "x.gguf"],
+    ):
+        with pytest.raises(ValueError):
+            engine_extra_args(bad)
+
+
 def test_catalogue_engine_and_planner_rules():
     base = BUILTINS[0]
     ok = replace(base, engine_path="patched/llama-server", engine_args=("--moe-cache-mib", "100"))

@@ -41,6 +41,15 @@ NUMERIC_ARGS = {
     "-c": (256, 1_048_576),
 }
 CACHE_ARGS = {"-ctk", "-ctv"}
+# Fixed memory bounds for every owned server; not configurable. By default llama-server keeps a host-RAM cache of
+# earlier prompts' processed state of up to 8 GiB (--cache-ram). A gate gains nothing from it (every document is new),
+# it grows with every document, and it keeps earlier documents' state in memory for no purpose. Context checkpoints
+# are what lets sliding-window and hybrid models reuse the shared system prompt across documents: with 2 the reuse
+# was lost (requests 30-50% slower); with 8 it is kept in full. Measured 05/12/2026 over 24 finder requests
+# (memflags.py): Gemma 26B 7.5 -> 8.8 GB private (default: 12.4), Qwen4 7.4 -> 8.3 GB (default: 9.6), same speed and
+# system-prefix reuse. (The larger 21 GB servers seen that day were full mode, -lm none, pinning CPU-side weights:
+# see runtime/modes.py entries().)
+SERVER_MEMORY_ARGS = ("--cache-ram", "0", "--ctx-checkpoints", "8")
 CACHE_TYPES = {"f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl"}
 
 
@@ -51,9 +60,18 @@ ENGINE_EXTRA_NUMERIC = {
     "--moe-cache-mib": (0, 1_048_576),
     "--moe-tier-mib": (0, 1_048_576),
     "--moe-ring-mib": (1, 65_536),
+    # Speculative decoding with the model's own multi-token-prediction head (Qwen4 and later; llama.cpp b12969+).
+    # Exact at temperature 0: the target model verifies every drafted token. Measured 05/12/2026 on an 8 GB laptop
+    # GPU, Qwen4-35B-A3B: 2 drafted tokens 35.4 -> 51.5 tok/s decode (78% accepted); 3 drafted tokens 30 tok/s.
+    "--spec-draft-n-max": (1, 4),
 }
 ENGINE_EXTRA_CHOICES = {
     "--moe-miss-source": {"mmap", "ring", "tier"},
+    "--spec-type": {"draft-mtp"},
+}
+# A flag that is meaningless (or silently ignored) without its partner.
+ENGINE_EXTRA_REQUIRES = {
+    "--spec-draft-n-max": "--spec-type",
 }
 
 
@@ -83,6 +101,9 @@ def engine_extra_args(args: Sequence[str]) -> list[str]:
         else:
             raise ValueError("unsupported or protected engine argument")
         result += [flag, value]
+    for flag, partner in ENGINE_EXTRA_REQUIRES.items():
+        if flag in seen and partner not in seen:
+            raise ValueError("engine argument needs its partner flag")
     return result
 
 
@@ -199,6 +220,7 @@ class LlamaCppTarget(OpenAILocalTarget):
             "-fa", "on",
             *(("-lm", "none") if self.mode == "full" else ()),
             "--reasoning", "off",
+            *SERVER_MEMORY_ARGS,
             "-np", "1", *self._tuning, *self._extra,
             "--host", "127.0.0.1", "--port", str(port),
             "--log-verbosity", "0",
