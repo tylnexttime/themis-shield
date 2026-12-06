@@ -54,6 +54,8 @@ Out of scope:
   (`eval/RESULTS.md`): missed quasi-identifiers, the known released leaks,
   look-alikes held for review. New, reproducible miss patterns are still
   welcome as ordinary issues with synthetic examples;
+- indirectly worded sensitive statements released in clear, as described under
+  "Known limits" below (a documented boundary, not a vulnerability);
 - someone with access to the user's account or files (the register's
   append-only triggers stop application bugs, not a local administrator);
 - the skeleton modules listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
@@ -65,30 +67,43 @@ Out of scope:
 Behaviour that is known and documented, so that nobody relies on the opposite. See also the README's
 "What it does not do yet".
 
-- **A single indirect sensitive statement is often released in clear.** This is a boundary of the system, not a
-  control that failed. When a short text's only personal content is one sensitive statement written indirectly (a
-  treatment, an adjustment, a court date, a prayer time, a union role, without the category's usual word), the
-  default build often lets it through unchanged. Measured on 06/12/2026 on split S, an internal synthetic set of 547
-  short workplace notes (40 to 120 words; each positive holds exactly one such statement and nothing else personal),
-  with release 0.5.0's default build:
+- **An indirectly worded sensitive statement about a person is often released in clear.** This is a boundary of the
+  system, not a control that failed. A statement that reveals health, disability, religion, union membership and the
+  like without the category's usual word (an adjustment made for someone, a court date, keeping Friday sundown free,
+  being the staff representative in bargaining) is often not found by either local finder, and the document is then
+  released with the statement unchanged. Measured on 06/12/2026 with release 0.5.0's default build (rule packs
+  core, au and intl, generic finder context) on split S, an internal synthetic set of 547 short workplace notes
+  (40 to 120 words; each positive holds exactly one such statement and nothing else personal). A statement counts as
+  caught only if a finding with a sensitive label touches it; a name or role substituted inside it does not count.
 
   | the person is | notes | released with the statement in clear |
   |---|---|---|
-  | named only by role or relation ("the new storeperson") | 227 | 85 (37%) |
-  | named once | 160 | 30 (19%) |
+  | named only by role or relation ("the new storeperson") | 227 | 98 (43%) |
+  | named once | 160 | 43 (27%) |
 
-  By category, across both: disability 35 of 50, union 24 of 50, religion 16 of 50, health 14 of 50, ethnicity 10 of
-  48, family violence 6 of 46, criminal 5 of 50, sexuality 5 of 43. The worst category is the one to read, not the
-  mean. The 160 negatives (the same topics, no individual) were held 12 times.
-  Why nothing else catches these: both finders miss the same statements far more often than chance would predict
-  (1.6 to 2.6 times what independent finders would; "two finders" here does not mean two independent witnesses).
-  The empty-finder hold fires only when the PII-Tracer found something or the document sensitivity score is at
-  least 0.5, which a role-only note rarely gives it. Asking the thorough finder's model again sentence by sentence
-  (the opt-in typed tier's Q-I) recovered 19 of 110 on the experimental Qwen4-pair build, not enough to recommend it. A person named only by a role is still
-  identifiable inside a workplace. Do not send such notes through the gate expecting the statement to be caught.
-  It is not a short-note limit only: the same statements rewritten into 400 to 750 word documents, with other named
-  people and ordinary content around them, were covered *less* often by this build (of 365 statements, 43 found only
-  in the short form against 9 only in the long form); union, religion and health lost most.
+  By category, both together: disability 35 of 50, union 28 of 50, religion 25 of 50, health 19 of 50, ethnicity 14
+  of 48, family violence 8 of 46, criminal 7 of 50, sexuality 5 of 43. Read the worst category, not the mean. About
+  half of the statements are open to an innocent reading (rated "arguable" by an independent model), so part of the
+  rate depends on where one draws the line; counting only the statements it rated "clear", 37 of 199 were released in
+  clear (19%), against 85 of 159 "arguable" ones. Of 160 notes on
+  the same topics about no individual, 12 were held.
+
+  **It is not a short-note limit.** The same statements rewritten into 400 to 750 word documents, with other named
+  people and ordinary content around them, were released in clear more often by this build: 99 of 213 role-only and
+  55 of 152 named (union 37 of 50, disability 33 of 40).
+
+  **Why nothing else catches them.** The two finders miss the same statements together far more often than
+  independent finders would (measured on the experimental Qwen4 + Gemma pair: 1.6 to 2.6 times), so two finders are not
+  two independent witnesses on this shape. The empty-finder hold fires only when both finders return nothing AND the
+  PII-Tracer found something or the document sensitivity score is at least 0.5; a note whose only personal content is
+  the statement rarely meets that. The opt-in typed tier's Q-I asks only about sentences no finding touched, so it
+  never asks about a statement's sentence once a name or role in it was found; on the experimental build it recovered
+  19 of 110, not enough to recommend it.
+
+  **Not tested:** first-person disclosures, facts spread over several turns of a conversation, tables and forms, and
+  deliberate rewording to evade the finders (the gate is no control against a user who wants to get a statement
+  through). **What to do:** keep free text about colleagues, students or clients on a local-only path; do not rely on
+  the gate to catch a sensitive fact that is implied rather than stated.
 - **Markings written with look-alike letters.** Marking detection reads the
   text and its NFKC form. NFKC does not fold letters from other scripts, so a
   marking that uses one (a Cyrillic Е inside `RESTRICTED`) is not recognised:
