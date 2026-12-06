@@ -45,13 +45,21 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
     size = path.stat().st_size
     if size > limits.max_file_bytes:
         raise FormatError("file-too-large")
-    kind = detect_format(path)
-    extraction = _adapters()[kind](path, limits)
-    if kind in _ZIP_WITH_PICTURES and any(u.reason == "image" for u in extraction.unreadable):
-        from .base import open_zip
-        from .ocr import ocr_embedded_images
-        with open_zip(path, limits) as archive:       # stage zero: text inside pictures is checked too
-            ocr_embedded_images(archive, extraction, limits)
+    try:
+        kind = detect_format(path)
+        extraction = _adapters()[kind](path, limits)
+        if kind in _ZIP_WITH_PICTURES and any(u.reason == "image" for u in extraction.unreadable):
+            from .base import open_zip
+            from .ocr import ocr_embedded_images
+            with open_zip(path, limits) as archive:       # stage zero: text inside pictures is checked too
+                ocr_embedded_images(archive, extraction, limits)
+    except FormatError:
+        raise
+    except Exception:
+        # A hostile or broken file must not crash the caller (one bad file would stop a whole vetting run), and
+        # must not pass either: whatever an adapter did not expect is a refusal with a fixed reason. Examples: a zip
+        # member whose real size differs from its header (CRC error), a corrupt database page, a recursion limit.
+        raise FormatError("adapter-error") from None
     extraction.surfaces.insert(0, Surface("file name", path.name, "name"))
     extraction.check(limits)
     return extraction

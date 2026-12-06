@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import os
 import re
 import threading
@@ -98,12 +99,21 @@ def _get_engine():
         return _engine
 
 
-def ocr_image(image) -> list[tuple[str, float]]:
-    """(line text, score) in reading order: top to bottom, then left to right."""
+class PictureTooLarge(Exception):
+    pass
+
+
+def ocr_image(image, max_pixels: int | None = None) -> list[tuple[str, float]]:
+    """(line text, score) in reading order: top to bottom, then left to right.
+
+    ``max_pixels`` is checked from the header, before the picture is decoded (a small file can declare a huge
+    picture: a decompression bomb)."""
     import numpy as np
     from PIL import Image
     if isinstance(image, (bytes, bytearray)):
         image = Image.open(io.BytesIO(image))
+    if max_pixels is not None and image.width * image.height > max_pixels:
+        raise PictureTooLarge
     image = image.convert("RGB")
     result = _get_engine()(np.asarray(image))
     if result is None or getattr(result, "txts", None) is None:
@@ -138,7 +148,10 @@ def extract_image(path: Path, limits: Limits) -> Extraction:
         result.hold("picture", reason)
         return result
     try:
-        add_ocr(result, "picture", ocr_image(path.read_bytes()))
+        add_ocr(result, "picture", ocr_image(path.read_bytes(), limits.max_image_pixels))
+    except PictureTooLarge:
+        result.hold("picture", "image-too-large")
+        return result
     except Exception:              # an undecodable or hostile picture is held, never a crash
         result.hold("picture", "image-not-decodable")
         return result
@@ -163,8 +176,10 @@ def ocr_embedded_images(archive, result: Extraction, limits: Limits) -> None:
             item.reason = "image-not-decodable"
             continue
         try:
-            add_ocr(result, item.address, ocr_image(data))
+            add_ocr(result, item.address, ocr_image(data, limits.max_image_pixels))
             item.reason = "picture-not-checked"
+        except PictureTooLarge:
+            item.reason = "image-too-large"
         except Exception:
             item.reason = "image-not-decodable"
 
@@ -185,8 +200,15 @@ def extract_pdf(path: Path, limits: Limits) -> Extraction:
         for key, value in (pdf.get_metadata_dict() or {}).items():
             if key not in ("CreationDate", "ModDate") and value:
                 result.add(f"document properties: {key}", value, "metadata")
+        if raw.FPDF_GetFormType(pdf.raw) in (raw.FORMTYPE_XFA_FULL, raw.FORMTYPE_XFA_FOREGROUND):
+            # An XFA form keeps its fields and data in an XML stream PDFium does not lay out here: the pages show a
+            # placeholder, so the form's content would never be seen.
+            result.hold("XFA form data", "xfa-form")
         ocr_reason = available()
-        for index in range(len(pdf)):
+        pages = len(pdf)
+        if pages > limits.max_pdf_pages:
+            result.hold(f"pages {limits.max_pdf_pages + 1} to {pages}", "over-limit")
+        for index in range(min(pages, limits.max_pdf_pages)):
             page = pdf[index]
             number = index + 1
             textpage = page.get_textpage()
@@ -202,8 +224,14 @@ def extract_pdf(path: Path, limits: Limits) -> Extraction:
                                 ocr_reason)
                 else:
                     where = f"page {number}" + (" (scanned)" if needs_ocr else f" ({images} pictures)")
+                    width, height = page.get_size()
+                    scale = min(RENDER_DPI / 72, math.sqrt(limits.max_image_pixels / max(width * height, 1.0)))
+                    if scale < 1.0:                    # below 72 dpi the OCR would only guess: hold, do not render
+                        result.hold(where, "page-too-large")
+                        page.close()
+                        continue
                     try:
-                        bitmap = page.render(scale=RENDER_DPI / 72)
+                        bitmap = page.render(scale=scale)
                         try:
                             add_ocr(result, f"page {number}" + (" (scanned)" if needs_ocr else " pictures"),
                                     ocr_image(bitmap.to_pil()))

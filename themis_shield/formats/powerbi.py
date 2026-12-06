@@ -66,14 +66,12 @@ def _mashup(blob: bytes, result: Extraction, limits: Limits) -> None:
         inner = blob[8:8 + size]
         if size > limits.max_member_bytes or len(inner) != size:
             raise ValueError
-        with zipfile.ZipFile(io.BytesIO(inner)) as package:
+        with open_zip(io.BytesIO(inner), limits) as package:   # the same count, size and ratio checks as the outer zip
             for info in package.infolist():
-                if info.file_size > limits.max_member_bytes:
-                    raise ValueError
                 if info.filename.endswith(".m"):
                     result.add(f"Power Query {info.filename}", decode_text(package.read(info)), "query")
         rest = blob[8 + size:]
         if rest.strip(b"\x00"):
             result.hold("DataMashup permissions and metadata", "binary-metadata")
-    except (struct.error, ValueError, zipfile.BadZipFile):
+    except (struct.error, ValueError, zipfile.BadZipFile, FormatError):
         result.hold("DataMashup", "unreadable-query-package")

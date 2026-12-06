@@ -13,7 +13,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from .base import Extraction, Limits, open_zip, zip_xml
+from .base import Extraction, Limits, open_zip, read_other_parts, zip_xml
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -153,6 +153,7 @@ def extract_docx(path: Path, limits: Limits) -> Extraction:
                 result.add("people (comment authors)", person.get(W15 + "author"), "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
+        read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
 
 
@@ -185,16 +186,17 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
             if root is None:
                 result.hold(label, "sheet-missing")
                 continue
-            hidden_cols = {i for col in root.iter(S + "col") if col.get("hidden") in ("1", "true")
-                           for i in range(int(col.get("min", 0)), int(col.get("max", 0)) + 1)}
+            hidden_cols = [(_int(col.get("min")), _int(col.get("max"))) for col in root.iter(S + "col")
+                           if col.get("hidden") in ("1", "true")]
             header: dict[str, str] = {}
+            over = False
             for row in root.iter(S + "row"):
                 row_hidden = row.get("hidden") in ("1", "true")
                 parts = []
                 for c in row.iter(S + "c"):
                     cells += 1
                     if cells > limits.max_cells:
-                        result.hold(label, "over-limit")
+                        over = True
                         break
                     col, number = _cell_ref(c.get("r"))
                     value = _cell_value(c, shared)
@@ -206,11 +208,15 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
                     if number == 1:
                         header[col] = value
                     tag = header.get(col, col)
-                    hidden = row_hidden or _col_index(col) in hidden_cols
+                    index = _col_index(col)
+                    hidden = row_hidden or any(low <= index <= high for low, high in hidden_cols)
                     parts.append(f"{c.get('r')} {tag}: {value}" + (" (hidden)" if hidden else ""))
                 if parts:
                     result.add(f"{label}!row {row.get('r')}", " | ".join(parts),
                                "hidden" if state != "visible" or row_hidden else "body")
+                if over:
+                    result.hold(f"{label} from row {row.get('r')}", "over-limit")
+                    break
             for rid, target in _rels(archive, part).items():
                 if "comments" in target and target in archive.namelist():
                     _xlsx_comments(archive, target, label, result)
@@ -227,7 +233,15 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
                         result.add("people (comment authors)", person.get("displayName"), "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
+        read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
+
+
+def _int(value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _col_index(col: str) -> int:
@@ -314,4 +328,5 @@ def extract_pptx(path: Path, limits: Limits) -> Extraction:
                                 result.add(f"slide {number} comment author", names[cm.get("authorId")], "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
+        read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import zipfile
+from xml.parsers import expat
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -23,6 +24,8 @@ class Limits:
     max_surfaces: int = 2_000_000
     max_text_chars: int = 200 * 1024 * 1024
     max_cells: int = 5_000_000
+    max_image_pixels: int = 50_000_000                  # one picture, or one PDF page as rendered for OCR
+    max_pdf_pages: int = 2_000
 
 
 DEFAULT_LIMITS = Limits()
@@ -33,7 +36,7 @@ class Surface:
     address: str      # where the text lives: 'sheet "Staff"!row 7', 'slide 3 notes', 'document properties: creator'
     text: str
     kind: str = "body"  # body | name | metadata | comment | revision | header | footer | note | hidden | formula
-    #                     | schema | alt-text | copy | query
+    #                     | schema | alt-text | copy | query | ocr | other (a package part no adapter reads itself)
 
 
 @dataclass
@@ -71,10 +74,26 @@ class Extraction:
 
 
 # ---------------------------------------------------------------------------------------------------------------- zip
-def open_zip(path: Path, limits: Limits) -> zipfile.ZipFile:
+class TrackingZip(zipfile.ZipFile):
+    """A ZipFile that remembers which members were read, so read_other_parts() can find the ones nobody read."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.read_names: set[str] = set()
+
+    def read(self, name, pwd=None):
+        data = super().read(name, pwd)
+        self.read_names.add(name.filename if isinstance(name, zipfile.ZipInfo) else name)
+        return data
+
+
+def open_zip(path, limits: Limits) -> zipfile.ZipFile:
+    """Open an untrusted zip (a path or a file object) after checking every member's declared size, its ratio, the
+    entry count and the total. CPython's reader never returns more than a member's declared size (a lying header
+    ends in a CRC error, which extract() turns into a refusal), so checking the declared sizes bounds the reading."""
     try:
-        archive = zipfile.ZipFile(path)
-    except (zipfile.BadZipFile, OSError):
+        archive = TrackingZip(path)
+    except (zipfile.BadZipFile, OSError, ValueError):
         raise FormatError("bad-zip") from None
     infos = archive.infolist()
     if len(infos) > limits.max_zip_entries:
@@ -96,10 +115,31 @@ def open_zip(path: Path, limits: Limits) -> zipfile.ZipFile:
 _DECL = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
 
 
+class _Declared(Exception):
+    pass
+
+
+def _refuse(*_args) -> None:
+    raise _Declared
+
+
 def parse_xml(data: bytes) -> ET.Element:
-    """Parse untrusted XML. Any DOCTYPE or ENTITY declaration is refused, so no entity can expand or resolve."""
+    """Parse untrusted XML. Any DOCTYPE or ENTITY declaration is refused, so no entity can expand or resolve.
+
+    The byte pattern alone is not enough: a UTF-16 document spells "<!DOCTYPE" with NULs between the letters. So expat
+    itself reads the document first with handlers that stop at any declaration, whatever the encoding."""
     if _DECL.search(data):
         raise FormatError("xml-declarations")
+    checker = expat.ParserCreate()
+    checker.StartDoctypeDeclHandler = _refuse
+    checker.EntityDeclHandler = _refuse
+    checker.UnparsedEntityDeclHandler = _refuse
+    try:
+        checker.Parse(data, True)
+    except _Declared:
+        raise FormatError("xml-declarations") from None
+    except (expat.ExpatError, ValueError, LookupError):
+        raise FormatError("bad-xml") from None
     try:
         return ET.fromstring(data)
     except ET.ParseError:
@@ -241,3 +281,63 @@ def render(extraction: Extraction) -> str:
         lines.append("=== parts not read (the file is held) ===")
         lines.extend(f"- {item.address}: {item.reason}" for item in extraction.unreadable)
     return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------------------------------- parts no adapter reads
+# Parts that hold no free text by their schema (formatting, themes, fonts, calculation order, view state), or a
+# rendering of text read elsewhere. Everything else in a package that the format's adapter does not read itself is read
+# here as plain text, so no part is silently skipped: a pivot cache (a full copy of the source rows, even after the
+# source sheet is deleted), chart caches, external-link caches, Word document variables, custom XML (often bound to
+# content controls), slide layouts, data connections.
+STRUCTURAL_PARTS = re.compile(
+    r"(^|/)(\[Content_Types\]\.xml|styles\.xml|stylesWithEffects\.xml|fontTable\.xml|webSettings\.xml|"
+    r"calcChain\.xml|presProps\.xml|viewProps\.xml|tableStyles\.xml|manifest\.(xml|rdf)|mimetype)$"
+    r"|(^|/)theme/[^/]*$|(^|/)fonts/[^/]*\.(odttf|ttf|otf|fntdata)$|^Configurations2/"
+    r"|^(docProps/thumbnail\.[a-z]+|Thumbnails/thumbnail\.png)$",
+    re.IGNORECASE,
+)
+_RELS = re.compile(r"(^|/)_rels/[^/]*\.rels$")
+_XMLISH = re.compile(r"\.(xml|vml|rels)$", re.IGNORECASE)
+_NOT_TEXT_ATTR = re.compile(
+    r"^(rId\d+|\{?[0-9A-Fa-f-]{32,38}\}?|[-+]?[\d.,%]+|true|false|https?://schemas\..*|urn:.*|[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?)$")
+
+
+def _part_text(data: bytes) -> str:
+    """Element text and the attribute values that can carry text (pivot caches keep values in attributes)."""
+    try:
+        root = parse_xml(data)
+    except FormatError:
+        # Legacy VML drawings are not well-formed XML; take the text between the tags rather than skip the part.
+        return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", decode_text(data))).strip()
+    lines = []
+    for element in root.iter():
+        for value in element.attrib.values():
+            value = value.strip()
+            if len(value) > 1 and re.search(r"[^\W\d_]", value) and not _NOT_TEXT_ATTR.match(value):
+                lines.append(value)
+        for text in (element.text, element.tail):
+            if text and text.strip():
+                lines.append(text.strip())
+    return "\n".join(lines)
+
+
+def read_other_parts(archive: zipfile.ZipFile, result: Extraction, done, held) -> None:
+    """Read every member that the adapter did not read (``done``), did not hold (``held``, a regex) and that is not
+    structural. Relationship files contribute only their external targets (a mailto: or file: link names people and
+    paths). A part that is neither XML nor structural is held as "unknown-part"."""
+    done = set(done)
+    for name in archive.namelist():
+        if name.endswith("/"):
+            continue
+        if _RELS.search(name):             # read even when the adapter used it to find parts: it skips externals
+            root = zip_xml(archive, name)
+            for rel in root.iter() if root is not None else ():
+                if rel.get("TargetMode") == "External" and rel.get("Target"):
+                    result.add(f"{name} external link", rel.get("Target"), "metadata")
+            continue
+        if name in done or held.search(name) or STRUCTURAL_PARTS.search(name):
+            continue
+        if _XMLISH.search(name):
+            result.add(f"part {name}", _part_text(archive.read(name)), "other")
+        else:
+            result.hold(name, "unknown-part")

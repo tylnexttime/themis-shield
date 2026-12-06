@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .base import Extraction, FormatError, Limits
 
+MAX_VALUE_BYTES = 64 * 1024 * 1024
 _FTS_SHADOW = re.compile(r"^(?P<base>.+)_(content|data|idx|docsize|config|segments|segdir|stat|docsize)$")
 
 
@@ -39,6 +40,10 @@ def extract(path: Path, limits: Limits) -> Extraction:
         raise FormatError("bad-sqlite") from None
     try:
         con.execute("PRAGMA query_only = 1")
+        # A generated column is computed when its row is read; a crafted one (zeroblob(999999999)) would allocate
+        # about 1 GB per row. Cap any one value, and treat the schema as untrusted (no unsafe functions in it).
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
+        con.execute("PRAGMA trusted_schema = OFF")
         try:
             objects = con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall()
         except sqlite3.DatabaseError:
@@ -52,8 +57,7 @@ def extract(path: Path, limits: Limits) -> Extraction:
                                                       re.I)}
         cells = 0
         for kind, name, _table, sql in objects:
-            if name.startswith("sqlite_"):
-                continue
+            # sqlite_sequence and sqlite_stat* are read like any table (stat4 samples are copies of index keys).
             if kind in ("view", "trigger"):
                 result.add(f"{kind} {name} definition", sql, "query")
                 continue
@@ -77,25 +81,33 @@ def extract(path: Path, limits: Limits) -> Extraction:
             except sqlite3.DatabaseError:
                 result.hold(f"table {name}", "unreadable-table")
                 continue
-            for number, row in enumerate(rows, start=1):
-                parts = []
-                for column, value in zip(columns, row):
-                    cells += 1
-                    if isinstance(value, bytes):
-                        blob_bytes[column] = blob_bytes.get(column, 0) + len(value)
-                    elif isinstance(value, str) and value.strip():
-                        parts.append(f"{column}: {value}")
-                    elif isinstance(value, int) and not isinstance(value, bool):
-                        parts.append(f"{column}: {value}")
-                    elif isinstance(value, float) and value.is_integer():
-                        parts.append(f"{column}: {int(value)}")
-                if cells > limits.max_cells:
-                    result.hold(f"table {name} from row {number}", "over-limit")
-                    break
-                if parts:
-                    result.add(f"table {name} row {number}", " | ".join(parts), "copy" if is_copy else "body")
+            try:
+                cells = _read_rows(result, rows, name, columns, is_copy, cells, blob_bytes, limits)
+            except sqlite3.DatabaseError:           # a corrupt page or an over-long value part-way through
+                result.hold(f"table {name}", "unreadable-table")
             for column, size in blob_bytes.items():
                 result.hold(f"table {name} column {column} ({size} bytes of BLOB)", "blob")
     finally:
         con.close()
     return result
+
+
+def _read_rows(result, rows, name, columns, is_copy, cells, blob_bytes, limits) -> int:
+    for number, row in enumerate(rows, start=1):
+        parts = []
+        for column, value in zip(columns, row):
+            cells += 1
+            if isinstance(value, bytes):
+                blob_bytes[column] = blob_bytes.get(column, 0) + len(value)
+            elif isinstance(value, str) and value.strip():
+                parts.append(f"{column}: {value}")
+            elif isinstance(value, int) and not isinstance(value, bool):
+                parts.append(f"{column}: {value}")
+            elif isinstance(value, float) and value.is_integer():
+                parts.append(f"{column}: {int(value)}")
+        if cells > limits.max_cells:
+            result.hold(f"table {name} from row {number}", "over-limit")
+            break
+        if parts:
+            result.add(f"table {name} row {number}", " | ".join(parts), "copy" if is_copy else "body")
+    return cells

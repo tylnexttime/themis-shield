@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .base import Extraction, Limits, open_zip, zip_xml
+from .base import Extraction, Limits, open_zip, read_other_parts, zip_xml
 
 TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
@@ -51,6 +51,9 @@ def _walk(result: Extraction, root, where: str) -> None:
         elif node.tag == OFFICE + "annotation":
             for creator in node.iter(DC + "creator"):
                 result.add(f"{where} annotation author", creator.text, "metadata")
+        elif node.tag == OFFICE + "change-info":     # tracked changes: who made them
+            for creator in node.iter(DC + "creator"):
+                result.add(f"{where} tracked change author", creator.text, "metadata")
         elif node.tag in (SVG + "title", SVG + "desc"):
             result.add(f"{where} drawing alt text", _text(node), "alt-text")
         elif node.tag == TABLE + "table" and node.get(TABLE + "name"):
@@ -74,8 +77,11 @@ def extract(path: Path, limits: Limits) -> Extraction:
                 elif tag == "user-defined":
                     result.add(f"custom property: {node.get(META + 'name')}", node.text, "metadata")
         for name in archive.namelist():
-            if re.match(r"(Pictures|ObjectReplacements|Object \d+)/", name) and not name.endswith("/"):
-                result.hold(name, "image" if name.startswith("Pictures/") else "embedded-object")
-            elif name.startswith("Basic/") and not name.endswith("/"):
-                result.hold(name, "macro")
+            if _HELD.match(name) and not name.endswith("/"):
+                result.hold(name, "macro" if name.startswith("Basic/") else
+                            "image" if name.startswith("Pictures/") else "embedded-object")
+        read_other_parts(archive, result, archive.read_names, _HELD)
     return result
+
+
+_HELD = re.compile(r"(Pictures|ObjectReplacements|Object \d+|Basic)/")

@@ -60,6 +60,8 @@ def extract_json(path: Path, limits: Limits) -> Extraction:
         data = json.loads(read_text(path, limits))
     except ValueError:
         raise FormatError("bad-json") from None
+    except RecursionError:              # nested deeper than the parser's stack: refused, not a crash
+        raise FormatError("too-deep") from None
     walk_json(result, data, "$")
     return result
 
@@ -73,6 +75,8 @@ def extract_jsonl(path: Path, limits: Limits) -> Extraction:
             walk_json(result, json.loads(line), f"line {number}")
         except ValueError:
             result.add(f"line {number} (not JSON)", line)
+        except RecursionError:
+            result.hold(f"line {number}", "too-deep")
     return result
 
 
@@ -83,7 +87,10 @@ def extract_xml(path: Path, limits: Limits) -> Extraction:
     return result
 
 
-def walk_xml(result: Extraction, element, path: str, kind: str = "body") -> None:
+def walk_xml(result: Extraction, element, path: str, kind: str = "body", depth: int = 0) -> None:
+    if depth > MAX_DEPTH:
+        result.hold(path, "too-deep")
+        return
     for name, value in element.attrib.items():
         result.add(f"{path}/@{_local(name)}", value, kind)
     if element.text and element.text.strip():
@@ -92,7 +99,7 @@ def walk_xml(result: Extraction, element, path: str, kind: str = "body") -> None
     for child in element:
         tag = _local(child.tag) if isinstance(child.tag, str) else "node"
         counts[tag] = counts.get(tag, 0) + 1
-        walk_xml(result, child, f"{path}/{tag}[{counts[tag]}]", kind)
+        walk_xml(result, child, f"{path}/{tag}[{counts[tag]}]", kind, depth + 1)
         if child.tail and child.tail.strip():
             result.add(f"{path}/{tag}[{counts[tag]}] tail", child.tail.strip(), kind)
 

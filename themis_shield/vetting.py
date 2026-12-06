@@ -340,9 +340,15 @@ def read_release(folder: Path) -> list[tuple]:
     if not folder.is_dir():
         raise VettingError("release folder not found")
     result = []
+    root = folder.resolve()
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
         relative = path.relative_to(folder).as_posix()
         text, parts = None, ()
+        inside = path.resolve().is_relative_to(root)
+        if path.is_symlink() or not inside:
+            # A link (symlink or junction) can point anywhere: ~/.ssh, another person's folder. Never followed.
+            result.append((relative, None, ("link",) if inside else ("link-outside-release",)))
+            continue
         if path.suffix.lower() in TEXT_SUFFIXES:
             try:
                 text = path.read_bytes().decode("utf-8-sig")
