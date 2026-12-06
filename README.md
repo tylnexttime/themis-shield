@@ -193,6 +193,14 @@ Read this section before you rely on anything above.
   named once; disability was the worst category (35 of 50). The same statements inside longer documents were missed
   more often, not less. Keep free text about people on a local-only path. See SECURITY.md, "Known limits".
 
+- **Files (new in 0.6, `themis vet` and `themis extract` only) are not evaluated on any split.** The file adapters
+  read Word, Excel, PowerPoint, OpenDocument, CSV, JSON, XML, SQLite, Power BI, PDF and pictures, and every part
+  they cannot read holds the file for a person; they are covered by tests on files built from invented values, not by
+  a measured test set. The chat path still takes text only. Every picture is held (OCR reads text, not faces or
+  signatures). Not read, and so not checked: earlier revisions kept inside a PDF (an edit saved as an incremental
+  update leaves the old text in the file), and thumbnails of the first page that Office and OpenDocument files may
+  carry. See [docs/FORMATS.md](docs/FORMATS.md).
+
 - **It is not cleared for real personal data.** themis-shield refuses to start unless `[gate] synthetic_only = true`.
   That is a switch you set deliberately, not a detector. Everything published here was measured on synthetic text
   written by language models: Claude models wrote every split, a Qwen model wrote half of split D, and a DeepSeek
@@ -367,9 +375,17 @@ git clone https://github.com/tylnexttime/themis-shield
 cd themis-shield
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,tracer]"   # tracer = PII-Tracer (torch, transformers)
+.\.venv\Scripts\python.exe -m pip install -e ".[ocr]"          # optional: PDFs and text inside pictures
 .\.venv\Scripts\python.exe -m pytest                             # offline test suite, about a minute
 .\.venv\Scripts\themis.exe --version
 ```
+
+The `ocr` extra (RapidOCR 3.9.2 with the PP-OCRv6 models in its wheel, ONNX Runtime, pypdfium2, Pillow; all
+Apache-2.0, MIT or BSD) is needed to read PDFs at all and to read text inside pictures; without it, a PDF is refused
+and a picture is held as `ocr-unavailable`. Nothing is downloaded at run time: the model files are pinned by sha256
+(`themis extract --ocr-status` shows them). On Windows it installs the DirectML build of ONNX Runtime, which uses the
+GPU when one is there; set `THEMIS_OCR_DEVICE=cpu` to keep OCR on the CPU (for example while a finder model holds the
+GPU). About 160 MB of disk (measured on Windows, numpy included).
 
 The suite skips the live cloud test. To run it, put `ANTHROPIC_API_KEY` in your environment and run
 `pytest tests/test_cloud_live.py --run-cloud`. It makes real API calls on your account with three invented documents,
@@ -406,6 +422,17 @@ safetensors). Read the folder's Python files before first use, and record the re
 `[detection] tracer_artefact_manifest_id`. To keep the files elsewhere, point a runtime settings file at your own
 folders.
 
+**Optional: the Qwen4 finder pair** (not the default; see [Choosing the finder pair](#choosing-the-finder-pair-gemma-default-or-qwen4-opt-in)).
+It needs llama.cpp **b12994** (Qwen4 needs b12969 or later) as an alternative engine, about **32 GB** more disk and
+about **7.2 GB** of GPU memory:
+
+- From [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), the two **UD-IQ4_XS** files,
+  into `models\qwen4\`: `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` (20,516,282,464 bytes, the model) and
+  `-00002-of-00002.gguf` (11,520,258,240 bytes, the per-layer embedding). Keep them together; the second is read
+  lazily (mmap mode). Check both against the sha256 Hugging Face lists for them.
+- llama.cpp **b12994** (CUDA build) from the llama.cpp releases, unpacked so that
+  `<engines_dir>\engine-b12994\llama-server.exe` exists, with `[runtime] engines_dir` set to that folder.
+
 **3. Configure a synthetic rehearsal.**
 
 ```powershell
@@ -441,7 +468,8 @@ If startup is refused, the line `Themis startup refused [CODE]: …` says why: a
 protector, the token, the port. `--skip-model-check` starts without local models, but every request that needs them
 is then blocked.
 
-Other entry points: `themis profiles` (shipped and external profiles), `themis runtime status` (models, back ends,
+Other entry points: `themis extract FILE` (what the gate reads from a file: `--summary` for counts only),
+`themis profiles` (shipped and external profiles), `themis runtime status` (models, back ends,
 memory), `themis register --help` (job register), `themis hooks` (lists the hook events), and `themis vet`, which
 de-identifies a whole folder (a data release) and writes a **vetting record** for the people who sign it off: what
 was found, by type and count, what was held and why, the method's measured baseline, and the parts a person
@@ -690,6 +718,27 @@ the crashed run and its fix, the label mapping, and the per-label tables are in
 themis-shield runs local models through [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`, which
 it starts, supervises and stops itself: loopback only, allow-listed arguments, one model resident at a time. Two
 optional back ends extend that.
+
+### Choosing the finder pair: Gemma (default) or Qwen4 (opt-in)
+
+| | Default | Opt-in |
+|---|---|---|
+| Fast finder | Gemma 4 E4B Q4_K_M | Qwen4-35B-A3B UD-IQ4_XS (mmap, 32 of 40 expert layers in system RAM) |
+| Thorough finder | Gemma 4 26B-A4B UD-IQ3_XXS | the same Gemma 26B, in mmap mode on llama.cpp b12994 |
+| Engine | your `llama-server` (we used b11760) | b12994 under `[runtime] engines_dir` |
+| Finder prompt | `v2` | `v3` (the v3.1 text) recommended with this pair only |
+| Setting | none | `[runtime] catalogue = "qwen4-pair"`, `engines_dir`, `[detection] finder_prompt = "v3"` |
+
+The default is the pair every published split result was measured on. The Qwen4 pair with prompt v3.1 is the
+candidate for the indirect-statement limit (SECURITY.md, "Known limits"): on held-out split S (internal, synthetic) it
+released 30 of 387 such statements in clear, against 128 with prompt v2 on the same pair and 141 with the 0.5.0
+default build, held none of 160 notes about no one, and stayed within its bar on split H. Prompt v3.1 on the
+default Gemma pair is **not** recommended: it held 32 of 160 notes about no one (bar 16). These are one internal
+synthetic set whose held-out notes share their author model with the development notes; they are a reason to try
+the pair, not a guarantee. The profile file explains every value
+(`themis_shield/profiles/catalogue/qwen4-pair.json`); its role ids keep their Gemma names, only the models behind them
+change. To speed Qwen4 up, its `engine_args` can enable the model's own multi-token-prediction head
+(`--spec-type draft-mtp --spec-draft-n-max 2`: 35 to 51 tokens/s on our laptop; exact at temperature 0).
 
 ### Marian: measured launch settings for llama.cpp
 

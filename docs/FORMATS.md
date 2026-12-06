@@ -1,7 +1,8 @@
 # File formats: adapters from files to addressed text surfaces
 
-Status: implemented on branch `feat/file-adapters` (06/12/2026), wired into `themis vet` and `themis extract`; not
-yet in the chat path. Until now themis-shield took text only (pasted text and text attachments). This note says how files become text the gate can check, which formats are
+Status: in candidate 0.6 (branch `candidate/0.6`, 07/12/2026; built on `feat/file-adapters` 06/12/2026, reviewed
+for hostile files 07/12/2026), wired into `themis vet` and `themis extract`; not yet in the chat path; not evaluated
+on any test split. Until now themis-shield took text only (pasted text and text attachments). This note says how files become text the gate can check, which formats are
 covered, and what is deliberately not.
 
 ## The idea in one paragraph
@@ -24,13 +25,35 @@ cell, slide or paragraph and return a de-identified file of the same type.
    part over a size limit or a part in an unknown format is reported as **unreadable** with its address and reason.
    The gate must hold a file with any unreadable part (never release it as if the part were empty). Images are
    unreadable until the picture work is done (see "Not yet").
-3. **Untrusted input.** Files come from anywhere. Limits on file size, zip entry count, total uncompressed size and
-   compression ratio (zip bombs); XML parts with a DOCTYPE or ENTITY declaration are refused (entity expansion,
-   external entities), so no XML library feature can reach the network or the disk; SQLite is opened read-only and
-   immutable (`mode=ro&immutable=1`), never written, never `ATTACH`ed; no macro, formula or query is executed.
+3. **Untrusted input.** Files come from anywhere. The limits (`formats.Limits`, defaults in brackets):
+
+   | What | Limit | When it is exceeded |
+   |---|---|---|
+   | File size | 512 MB | refused (`file-too-large`) |
+   | Zip members, total uncompressed, one member, ratio (members over 1 MB) | 20,000; 1 GB; 256 MB; 200 to 1 | refused (`zip-*`); inside a Power BI query package: that part held |
+   | A zip member longer than its header says | CPython never reads past the declared size; the CRC check fails | refused (`adapter-error`) |
+   | XML DOCTYPE or ENTITY declaration, in any encoding | checked by expat itself, not only the bytes (UTF-16 spells the bytes differently) | refused (`xml-declarations`) |
+   | JSON or XML nesting | 64 levels walked; deeper than Python's parser can go | held (`too-deep`) / refused |
+   | Cells (spreadsheets, databases) | 5,000,000 | the rest held (`over-limit`), once per sheet or table |
+   | One picture, or a PDF page rendered for OCR | 50,000,000 pixels, checked from the header before decoding; a page that would render under 72 dpi | held (`image-too-large`, `page-too-large`) |
+   | PDF pages | 2,000 | the rest held (`over-limit`) |
+   | One SQLite value | 64 MB (`SQLITE_LIMIT_LENGTH`) | that table held (`unreadable-table`) |
+   | Text in one package | 200,000,000 characters, 2,000,000 surfaces | refused |
+
+   No archive member is ever written to disk, so a member name with `../` reaches nothing: names are only looked up
+   inside the zip. SQLite is opened read-only and immutable (`mode=ro&immutable=1`), `query_only`, `trusted_schema`
+   off, never written, never `ATTACH`ed; views and triggers are read as SQL text, never run. No macro, formula, query
+   or PDF script is executed. **Any error an adapter did not expect is a refusal** with the fixed reason
+   `adapter-error` (never a crash that stops a `themis vet` run, never a pass); reason codes never carry file content.
 4. **Standard library only.** `zipfile`, `xml.etree`, `csv`, `json`, `sqlite3`. No new dependency, no licence
    question (a well-known PDF library is AGPL, which does not fit Apache-2.0).
-5. **The format is decided from the bytes, not the name.** The extension must agree with the file's signature (a zip
+5. **No part of a package is skipped silently.** Office and OpenDocument parts that the adapter does not read itself
+   are read as plain text (a pivot cache keeps a full copy of its source rows even after the source sheet is
+   deleted; chart and external-link caches, Word document variables, custom XML, the glossary, slide layouts, legacy
+   VML drawings, data connections), and every relationship file's external targets (`mailto:`, `file:`) are surfaces.
+   Only parts whose schema holds no free text are skipped (styles, themes, fonts, calculation order, view settings,
+   content types, manifests). A part that is neither XML nor one of those is held (`unknown-part`).
+6. **The format is decided from the bytes, not the name.** The extension must agree with the file's signature (a zip
    with the right content types, an SQLite header); a mismatch is refused, not guessed.
 
 ## Formats
@@ -54,12 +77,16 @@ cell, slide or paragraph and return a de-identified file of the same type.
 Scanned PDFs and pictures are read **before** markings, rules or finders run, so their text is checked like any other.
 
 - **Engine:** RapidOCR 3.9.2 with the PP-OCRv6 small models shipped inside its wheel (Apache-2.0), on ONNX Runtime
-  (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise). PDFs through pypdfium2
+  (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise; `THEMIS_OCR_DEVICE=cpu` forces the CPU,
+  for example while a finder model holds the GPU). PDFs through pypdfium2
   (Apache-2.0/BSD), not PyMuPDF (AGPL). Installed with the optional `ocr` extra; **no download at run time**: the
   three model files are pinned by sha256 and OCR refuses to run if they differ (`themis extract --ocr-status`).
 - **PDF:** document properties; each page's own text layer; annotations (comments, notes, form values) and their
-  authors; a page with under 40 characters of text, or with pictures, is rendered at 200 dpi and OCR'd; embedded
-  files are held. An encrypted PDF is refused.
+  authors; a page with under 40 characters of text, or with pictures, is rendered at 200 dpi (less for a very large
+  page, within the pixel limit) and OCR'd; embedded files are held. An encrypted PDF is refused. An XFA form is held
+  (`xfa-form`): its fields and data live in an XML stream that PDFium does not lay out, so the pages show only a
+  placeholder. **Not read:** earlier revisions of an incrementally saved PDF (text deleted by a later save can still
+  be in the file); see DEV-DEBT.
 - **Pictures:** standalone (png, jpg, gif, bmp, tiff, webp) and inside Word, Excel, PowerPoint, OpenDocument and Power
   BI files: OCR'd, and their text becomes surfaces.
 - **The picture itself stays held** (`picture-not-checked`): OCR reads text, not faces, signatures or photographs.
@@ -118,6 +145,11 @@ never to releasing anything. With no Operator available (an unattended batch), p
 picture's printed tokens resolve exactly like a text placeholder.
 
 ## Not yet (another day)
+
+- **Thumbnails** (`docProps/thumbnail.*`, ODF `Thumbnails/thumbnail.png`): a small picture of the first page, which
+  every LibreOffice file carries. Skipped today as a rendering of text that is read; holding them would hold every
+  OpenDocument file. A decision for the picture work (DEV-DEBT).
+- **Earlier PDF revisions** and **XFA form data** (held today, not read).
 
 - **Pictures as pictures:** faces, signatures, photographs of ID cards. Until then every picture is held for a person.
 - **Write-back:** returning a de-identified file of the same type (a clean .docx), from the addresses.

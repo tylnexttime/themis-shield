@@ -75,6 +75,10 @@ settings_file = ""
 # Optional catalogue profile name (<profiles dir>/catalogue/<name>.json).
 # Strata and Marian-planned entries are declared there; see the shipped
 # "example" catalogue profile (themis_shield/profiles/catalogue/example.json).
+# Empty = the default finder pair, Gemma 4 E4B + Gemma 4 26B (what every
+# published result measured). "qwen4-pair" = the opt-in Qwen4 pair (0.6):
+# needs llama.cpp b12994 under engines_dir, ~32 GB disk, ~7.2 GB GPU memory;
+# use it with finder_prompt = "v3" (README, "Choosing the finder pair").
 catalogue = ""
 
 # --- Optional back ends (empty = default; these override the settings file) ---
@@ -113,7 +117,9 @@ rule_packs = ["core"]
 # The synthetic evaluation (eval/) used "a training and research institute".
 finder_context = "an organisation"
 # Finder prompt version: "v2" (default; fixed system prefix that llama-server's
-# prompt cache reuses) or "v1" (the original prompt, for reproducing old runs).
+# prompt cache reuses), "v1" (the original prompt, for reproducing old runs) or
+# "v3" (opt-in, 0.6: the v3.1 text, for the "qwen4-pair" catalogue only; with
+# the default Gemma pair it holds too many notes about no one).
 # The prompt's "do not list" examples come from the institution profile's
 # finder_do_not_flag list, never from code.
 finder_prompt = "v2"

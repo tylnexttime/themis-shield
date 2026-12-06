@@ -4,6 +4,65 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## Unreleased
 
+Candidate 0.6 (integration branch `candidate/0.6`, 07/12/2026): file adapters, the Qwen4 finder pair as an option,
+finder prompt v3.1 as an option. **The default build's detection does not change:** Gemma 4 E4B + Gemma 4 26B, finder
+prompt v2, the empty-finder hold on. Its llama-server memory flags do (below). Not tagged yet.
+
+### Which build is which
+
+| | Default (no setting) | Opt-in |
+|---|---|---|
+| Finder pair | built-in catalogue: Gemma 4 E4B (fast) + Gemma 4 26B-A4B (thorough) | `[runtime] catalogue = "qwen4-pair"`: Qwen4-35B-A3B (fast slot) + Gemma 4 26B-A4B, both mmap, llama.cpp b12994 |
+| Finder prompt | `v2` | `[detection] finder_prompt = "v3"` (the text is v3.1, frozen at d0c12ac) |
+| Empty-finder hold | on | on (`empty-finder-substitute` stays opt-in and not safe for release decisions) |
+
+v3.1 was measured with the Qwen4 pair; with the default Gemma pair it fails its friction bar (below), so do not
+switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of this, including both prompts' sha256.
+
+### File adapters: files become addressed text the gate checks (`themis vet`, `themis extract`)
+
+- **New package `themis_shield/formats`** ([docs/FORMATS.md](docs/FORMATS.md)): Word, Excel, PowerPoint, OpenDocument,
+  CSV/TSV, JSON/JSONL, XML, SQLite, Power BI (.pbix/.pbit), PDF and pictures become a list of surfaces with
+  addresses (`sheet "Staff"!row 7`, `slide 3 speaker notes`) plus a list of parts that could not be read. Everything a
+  person can leave personal data in is read, not only the body: comments and their authors, tracked changes, hidden
+  sheets, speaker notes, alt text, document properties, Power BI filter values, deleted-row residue in SQLite.
+- **`themis vet`** reads non-text files through the adapters: a file with an unread part (a picture, a Power BI data
+  model, database residue) goes to an Operator (`ASK:file-parts-not-read:<reason>`); a file that cannot be read at all
+  is `BLOCK:file-not-read:<reason>`; an adapted file is released as its de-identified text package (`doc-NNNN.txt`).
+- **`themis extract FILE`** shows what the gate will read from a file (`--summary`, `--json`, `--ocr-status`).
+- **Stage-zero OCR** (optional extra `ocr`): scanned PDF pages and pictures, standalone or inside Office, ODF and Power
+  BI files, are OCR'd before any check. The picture itself stays held (`picture-not-checked`). Without the extra,
+  PDFs cannot be read and pictures are held as `ocr-unavailable`. `THEMIS_OCR_DEVICE=cpu` keeps OCR off the GPU.
+- **Not yet in the chat path**: the adapters are used by `themis vet` and `themis extract` only.
+- **Release review fixes (07/12/2026, `tests/test_formats_hostile.py`):** an XML declaration in UTF-16 got past the
+  DOCTYPE/ENTITY refusal (expat now enforces it); any unexpected adapter error is a refusal (`adapter-error`), not a
+  crash that stopped a whole `themis vet` run; Office and ODF parts no adapter read (pivot caches, chart and external
+  link caches, Word document variables, custom XML, glossary, slide layouts, legacy VML, `mailto:` targets) are now
+  read, and unknown binary parts are held; deep JSON and XML are refused or held; a crafted hidden-column range, a
+  zip bomb inside a Power BI query package, an SQLite generated column of a gigabyte, an oversized picture or PDF
+  page, more than 2,000 PDF pages and XFA forms are bounded or held; `themis vet` never follows a symlink or junction
+  out of the release folder (a junction was followed before; this was also true of 0.5.1's text-only reader).
+
+### Qwen4 finder pair (opt-in)
+
+- **Shipped catalogue profile `qwen4-pair`** (`themis_shield/profiles/catalogue/qwen4-pair.json`): Qwen4-35B-A3B
+  UD-IQ4_XS behind the fast-finder role id, Gemma 4 26B-A4B UD-IQ3_XXS behind the thorough one, both in mmap mode on
+  llama.cpp b12994 (Qwen4 needs b12969 or later) as an alternative engine under `[runtime] engines_dir`. Needs about
+  32 GB of free disk for Qwen4 (two files: 20.5 GB model, 11.5 GB per-layer embedding) and about 7.2 GB of GPU memory.
+- **Alternative engines may use the model's own MTP head** (`--spec-type draft-mtp`, `--spec-draft-n-max` 1-4; the
+  depth needs the type): exact at temperature 0. Measured on an 8 GB laptop GPU with Qwen4: decode 35.4 -> 51.5 tok/s
+  with 2 drafted tokens. Not used for the split S figures.
+- (The mmap fix on this branch shipped in 0.5.1.)
+
+### Every build: fixed memory bounds for llama-server
+
+- **Every owned llama-server now starts with `--cache-ram 0 --ctx-checkpoints 8`**, the default Gemma pair included:
+  no host-RAM cache of earlier prompts (up to 8 GiB by default, of no use to a gate, and it kept earlier documents'
+  state in memory), and enough context checkpoints to keep reusing the shared system prompt. Measured 05/12/2026 over
+  24 finder requests: Gemma 26B private memory 7.5 rising to 8.8 GB (12.4 GB with llama-server's defaults), Qwen4 7.4
+  rising to 8.3 GB (9.6 GB), same speed. No catalogue can lift them. Both engine builds named here (b11760, b12994)
+  carry both flags.
+
 ### Documentation: a known limit for indirect sensitive statements (07/12/2026)
 
 - **SECURITY.md, "Known limits": an indirectly worded sensitive statement about a person is often released in
@@ -20,15 +79,22 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   inside words; Q-I's skip rule and fail-open answer; no counter of releases with both finders silent, and the
   untested shapes).
 
-### Finder prompt v3 (development, not the default; 06/12/2026)
+### Finder prompt v3 (development, not the default; 06/12/2026; held-out result 07/12/2026)
 
-- **`[detection] finder_prompt = "v3"` is EXPERIMENTAL and not evaluated on held-out data yet.** It is v2 plus two
+- **Held-out result (split S, internal, synthetic; frozen text d0c12ac, bars written before the runs):** with the
+  Qwen4 pair, statements released in clear 128 -> 30 of 387 (bar 55), worst category disability 9 of 50, 0 of 160
+  notes about no one held (bar 16), 12 of 160 hard negatives held for a sensitive reason (bar 16), split H friction and
+  recall within the bar (24 of 54 clean documents held against 23, recall 0.970 -> 0.974; one document, so
+  underpowered). **With the default Gemma pair it fails:** 43 of 387 released in clear, but 32 of 160 notes about no
+  one held (bar 16), all from Gemma E4B. The held-out notes were written by the same model as the development set; a
+  second author family is still needed before the result is claimed to generalise.
+- **`[detection] finder_prompt = "v3"` is EXPERIMENTAL; use it only with the Qwen4 pair.** It is v2 plus two
   sections ("PEOPLE WITHOUT NAMES": a statement about someone identified by role or relation is listed with the label
   of the fact it reveals, never the role words alone; "ARRANGEMENTS THAT REVEAL A FACT": adjustments, times kept free,
   representative roles) and more invented examples with look-alikes. Written after split S (internal, synthetic)
   showed both finders missing one indirect sensitive statement about a person in about four in ten short notes when
-  the person is named only by role. Developed on a readable twin set only; the held-out result and its pre-registered
-  bar decide whether it is ever recommended. v2 stays the default; do not switch a real gate to v3 on this entry.
+  the person is named only by role. Developed on a readable twin set only. v2 stays the default; do not switch a real
+  gate to v3 on this entry.
 
 ### Evaluation: split H run on 0.5.0 (14/11/2026)
 

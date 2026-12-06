@@ -50,7 +50,7 @@ tokens are restored locally (`restore.py`).
 | `canary.py` | real, v0.3, on by default | The detector canary: known-answer checks against silent detector failure, at start-up, after every model load and periodically; a failure blocks cloud-bound work (see [Detector canary](#detector-canary)). |
 | `detectors/rules.py` | real | Checksum, contact and credential rules in packs: `core`, `au` (TFN, Medicare, ABN, USI, phones), `intl` (E.164, IBAN). |
 | `detectors/pii_tracer.py`, `labels.py` | real | PII-Tracer on CPU with exact offset mapping; label adapter. |
-| `detectors/llm_finder.py` | real | Local LLM finders, prompt v1 and v2, structured JSON output. |
+| `detectors/llm_finder.py` | real | Local LLM finders, structured JSON output. Prompt v2 is the default; v1 reproduces old runs; v3 (the v3.1 text, frozen at d0c12ac, `[detection] finder_prompt = "v3"`) is opt-in and was measured with the Qwen4 pair only (see "Finder pairs" below). |
 | `detectors/escalation.py` | real | Tier-selection rule with fixed reason codes. |
 | `detectors/union.py`, `propagate.py`, `allowlist.py`, `profile_adapter.py` | real | Evidence union, propagation across tables, names and initials, a column-aware quasi-identifier pass for identifier-bearing tables (v0.2), institutional allow-list from a profile. |
 | `detectors/markings.py`, `routing.py` | real | Security-marking gate and the marking-based route, applied before any PII decision. |
@@ -83,7 +83,8 @@ tokens are restored locally (`restore.py`).
 | `register/client.py` | partial | Real: the register contracts (`JobRecord`, `JobStatus`, approval validation, offline journal) used everywhere. Skeleton: `JobRegisterClient` protocol methods and `HttpRegisterClient`, a non-networking stub for a remote register. |
 | `review.py`, `register/review_records.py` | real | Operator review of a held job, point by point: where each hold came from in the de-identified text, a plain-English reason, the Operator's reveal of one original, and a value-free, append-only record of how each point was settled (see [below](#operator-review-point-by-point)). |
 | `handover.py`, `app_services.py` | real | Handover mode: a deterministic, re-scanned package for manual use; safe projections for the web app. |
-| `vetting.py` | real, v0.3.1 | `themis vet`: a data release through the chat path's own steps (markings, detection, policy, catalogue, final sweep), derived documents under position-only names, a codebook vault per release, and the vetting record, which holds counts, not document text, and is checked against every protected value of six characters or more ([VETTING-RECORD.md](VETTING-RECORD.md)). |
+| `vetting.py` | real, v0.3.1 | `themis vet`: a data release through the chat path's own steps (markings, detection, policy, catalogue, final sweep), derived documents under position-only names, a codebook vault per release, and the vetting record, which holds counts, not document text, and is checked against every protected value of six characters or more ([VETTING-RECORD.md](VETTING-RECORD.md)). Since 0.6 a non-text file goes through the file adapters first: unread parts add `ASK:file-parts-not-read:<reason>`, an unreadable file is `BLOCK:file-not-read:<reason>`, a symlink or junction is never followed. |
+| `formats/` | real, 0.6, not in the chat path | File adapters ([FORMATS.md](FORMATS.md)): a file becomes addressed text surfaces plus a list of parts not read. Standard library only, except the optional `ocr` extra (`formats/ocr.py`: stage-zero OCR of PDFs and pictures). `themis extract` (`formats/cli.py`) shows the package. |
 | `ledger.py` | skeleton | Specification of an append-only evidence ledger per request, for a central register service (roadmap, Later). Today the register's append-only records and decision records carry the evidence (`tests/test_register_immutability.py`). |
 | `audit.py` | skeleton | Specification of value-free audit rows. The register's audit table is the working audit trail. |
 | `adapters/` | skeleton | Specifications for walking Anthropic Messages and OpenAI Responses payloads. The gate accepts Chat Completions only. |
@@ -116,10 +117,18 @@ tokens are restored locally (`restore.py`).
 | `runtime/scheduler.py`, `lease.py`, `modes.py` | real | One resident model at a time, FIFO queue, per-user GPU lease. The scheduler's `load_listener` (v0.3) runs the finder canary inside the slot after each model load. |
 | `runtime/catalogue.py`, `settings.py`, `planning.py`, `calibration.py` | real | Model catalogue, runtime settings, launch arguments, device-keyed calibration. |
 | `runtime/children.py`, `resources.py`, `occupancy.py`, `backends.py` | real | Owned llama-server processes and the stale-process reaper, resource snapshots, memory held by attached runtimes, back-end status. |
-| `inference/llamacpp.py`, `openai_local.py`, `json_output.py` | real | Owned llama-server lifecycle; loopback OpenAI-compatible client; strict JSON output. |
+| `inference/llamacpp.py`, `openai_local.py`, `json_output.py` | real | Owned llama-server lifecycle; loopback OpenAI-compatible client; strict JSON output. Every owned server gets `--cache-ram 0 --ctx-checkpoints 8` (0.6; not configurable). An alternative engine's `engine_args` are allow-listed (Marian's expert-cache flags; since 0.6 also `--spec-type draft-mtp` with `--spec-draft-n-max` 1-4). |
 | `inference/strata.py`, `marian.py`, `ollama.py` | real, optional | Attach to a user-run Strata server; Marian launch planning from saved profiles; Ollama client. |
 | `inference/laptop_llamacpp.py` | real | Compatibility client for an independently run llama-server. |
 | `inference/dgx_spark.py` | skeleton | A target that reports itself unavailable until configured. |
+
+**Finder pairs (0.6).** The two finder roles are catalogue ids, `gemma4-e4b` (fast) and `gemma4-26b-a4b` (thorough).
+The built-in catalogue puts the Gemma pair behind them: that is the default and the build every split result was
+measured on. The shipped catalogue profile `qwen4-pair` (`profiles/catalogue/qwen4-pair.json`, selected with
+`[runtime] catalogue = "qwen4-pair"`) keeps the ids and swaps the fast slot for Qwen4-35B-A3B; both entries are
+mmap-only on the b12994 engine. Nothing in the code knows which model is behind a role: the finder prompt is chosen
+separately (`[detection] finder_prompt`), and v3 is meant for the Qwen4 pair only (README, "Choosing the finder
+pair"). `tests/test_finder_pair_choice.py` pins the defaults and both prompts' sha256.
 
 **The GPU memory probe (DD-35).** Before a model is admitted the scheduler reads free GPU memory with `nvidia-smi`
 (`runtime/resources.py`). On a busy machine the probe can be slow, so a probe that times out is retried with

@@ -46,7 +46,12 @@ In scope, for example:
   an original shown with no reveal audit row written; or a held point's original reaching the cloud through an
   Operator action;
 - a secret or credential being read from configuration files instead of the
-  named environment variables.
+  named environment variables;
+- a file that `themis vet` or `themis extract` reads past its limits (a zip or
+  picture bomb, entity expansion, a path outside the release folder), a part of
+  a file whose content is neither read nor held (so it would leave unseen), or
+  a crafted file that crashes a run instead of being refused (0.6 file
+  adapters; see [docs/FORMATS.md](docs/FORMATS.md)).
 
 Out of scope:
 
@@ -104,6 +109,21 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   deliberate rewording to evade the finders (the gate is no control against a user who wants to get a statement
   through). **What to do:** keep free text about colleagues, students or clients on a local-only path; do not rely on
   the gate to catch a sensitive fact that is implied rather than stated.
+
+  **An opt-in build narrows it (0.6, not the default).** The Qwen4 finder pair with finder prompt v3.1
+  (`[runtime] catalogue = "qwen4-pair"`, `[detection] finder_prompt = "v3"`) released 30 of 387 of these statements
+  in clear on held-out split S (worst category disability, 9 of 50) and held none of 160 notes about no one. The same
+  prompt on the default Gemma pair released 43 but held 32 of those 160 notes, so it is not recommended there. Split S
+  is one internal synthetic set whose held-out notes share their author model with the development notes; treat the
+  figures as a reason to try the opt-in build on your own sample, not as a measured guarantee.
+- **Files (0.6, `themis vet` and `themis extract`) are tested, not evaluated.** The file adapters are covered by
+  tests on files built from invented values, including hostile ones, but no test split of real-looking files has
+  measured what they miss. Every picture holds its file for a person (OCR reads the text in it, not faces, signatures
+  or photographs). Not read: **earlier revisions inside an incrementally saved PDF** (text "deleted" by a later save
+  can still be in the file and is not checked) and **first-page thumbnails** in Office and OpenDocument files (a
+  picture of text that is read). An XFA PDF form is held, not read. Parts of an Office package that no adapter reads
+  are read as plain text without their structure, so a value there is checked but its address is coarse. The chat
+  path still takes text only.
 - **Markings written with look-alike letters.** Marking detection reads the
   text and its NFKC form. NFKC does not fold letters from other scripts, so a
   marking that uses one (a Cyrillic Е inside `RESTRICTED`) is not recognised:
