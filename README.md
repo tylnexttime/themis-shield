@@ -38,7 +38,9 @@ then does one of three things:
   safety measure worse. v0.2 had released 0 leaks on its fresh split and failed on friction. **0.3.4 failed its
   rule on split E, narrowly** (210 documents by a DeepSeek author): 12 released spans, all one organisation's
   acronym left beside a staff number whose personal digits were substituted (a trimming defect, fixed in 0.4.0),
-  and one look-alike more than 0.3.0 touched. It caught **every sensitive statement (267 of 267)** and met the
+  and one look-alike more than 0.3.0 touched. It caught **every sensitive statement (267 of 267)** in that split's
+  documents, which almost never carry a statement alone (on notes whose only personal content is one indirect
+  statement it does much worse: see [What it does not do yet](#what-it-does-not-do-yet)), and met the
   friction rule for the first time (0.083). **0.4.0's candidate (0.3.4 plus that fix) failed its rule on split F**
   (240 documents written whole by a Claude model) on four conditions: 12 released spans (9 of them one table's
   postcode column), sensitive recall 0.937, quasi-identifiers one span behind the control, and friction 0.2125. The
@@ -257,7 +259,9 @@ Read this section before you rely on anything above.
   0.982), but anything else indirect is still the finders' job. The last frozen result is still 0.3.0's: on split D
   the gate caught 74% of sensitive statements overall, 98% in one half and 67% in the half whose author wrote mostly
   indirect phrasing (union membership 45%, criminal history 51%). Statements found are substituted and held;
-  statements missed in a released document are leaks. On split E (a new author's text) 0.3.4 caught all 267.
+  statements missed in a released document are leaks. On split E (a new author's text) 0.3.4 caught all 267. When
+  the statement is a document's only personal content, the default build misses far more (43% of role-only notes
+  released in clear; the first bullet of this section and SECURITY.md, "Known limits").
 - **A few finder values the text doesn't contain are released without a hold.** When a local finder reports a value
   that is not in the text as written (a name it spelled differently from the source, say), the policy asks only if at
   least 3 such values came from one finder, or they are at least 10% of what that finder located

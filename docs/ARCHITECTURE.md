@@ -642,7 +642,12 @@ built.
   margin tried: the 26B read requests about a colleague and documents claiming to be examples as fiction, with full
   confidence), and Q-I only added holds to clean documents (its targets, sentences no detector touched, held none of
   the missed sensitive statements, which sit beside a found name). Temperatures were fitted on development data
-  (Q-S and Q-I about 3; the others too few to fit). Split D decides.
+  (Q-S and Q-I about 3; the others too few to fit). Split D decides. Split S (06/12/2026, internal synthetic notes
+  whose only personal content is one indirect statement) gave Q-I its first fair test: on the experimental Qwen4 +
+  Gemma 26B build it recovered 19 of 110 statements released in clear, below the bar set for it; on the statement's
+  own sentence it answered "none" with confidence 69 of 87 times, and it never asks about a sentence any finding
+  touched (so a statement whose name or role was found is not asked about). Q-I stays opt-in; see SECURITY.md,
+  "Known limits".
 - **Evaluation.** `eval/run_eval.py --typed on` with `--capture-typed DIR` / `--replay-typed DIR` (prompt key and
   model identity, like the finder capture; replay refuses anything not captured) and `--typed-ask-all` (asks every
   question any setting could need, changes no decision), so read-out and policy settings can be tuned without a GPU.

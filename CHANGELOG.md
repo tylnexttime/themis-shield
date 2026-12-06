@@ -4,6 +4,22 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## Unreleased
 
+### Documentation: a known limit for indirect sensitive statements (07/12/2026)
+
+- **SECURITY.md, "Known limits": an indirectly worded sensitive statement about a person is often released in
+  clear.** Measured on split S, an internal synthetic set of 547 short workplace notes whose positives hold one such
+  statement and nothing else personal: the 0.5.0 default build released the statement in clear in 98 of 227 notes
+  naming the person only by role (43%) and 43 of 160 naming them once (27%); disability 35 of 50, union 28, religion
+  25. The same statements inside 400 to 750 word documents fared worse. A statement counts as caught only if a
+  finding with a sensitive label touches it. The entry says why the second finder and the empty-finder hold do not
+  catch it, what is untested, and what to do (keep free text about people on a local-only path). The README's
+  "What it does not do yet" and the split E result now say the same; SECURITY.md's scope lists it as documented.
+- **"Released as-is" no longer says "nothing personal or sensitive was found"** (review.py, ARCHITECTURE.md, the
+  Operator guide): the detectors found nothing to replace, which is not proof that the text holds nothing personal.
+- ARCHITECTURE.md records Q-I's result on split S; DEV-DEBT.md gains DD-39 to DD-41 (short finder values matched
+  inside words; Q-I's skip rule and fail-open answer; no counter of releases with both finders silent, and the
+  untested shapes).
+
 ### Evaluation: split H run on 0.5.0 (14/11/2026)
 
 - **0.5.0 fails its frozen rule on split H** ([results](eval/RESULTS-v0.7.md); plan
