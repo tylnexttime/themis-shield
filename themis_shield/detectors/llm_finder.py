@@ -311,8 +311,9 @@ V3_EXTRA_GUIDE = {
 
 V3_SECTION = """PEOPLE WITHOUT NAMES
 A statement about a person counts even when the person is not named. Someone identified by role, shift, position, \
-relation or pronoun ("the new storeperson", "the Tuesday cleaner", "her partner", "he") is a private person to \
-everyone in the workplace. List the statement about them.
+relation ("the new storeperson", "the Tuesday cleaner", "her partner") is a private person to everyone in the \
+workplace. List the statement about them, with the label of the fact it reveals. Do not list the role or relation \
+words on their own: they are not a name.
 
 ARRANGEMENTS THAT REVEAL A FACT
 An arrangement made for one person often reveals a sensitive fact without naming it: a changed seat, desk, entrance, \
