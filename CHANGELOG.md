@@ -2,6 +2,20 @@
 
 All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
+## 0.5.1 (07/12/2026)
+
+A patch release with one fix; detection, policy and every evaluated number are unchanged from 0.5.0.
+
+- **A catalogue entry whose mode is `mmap` is now served in mmap mode, never in full mode.** In 0.5.0
+  `runtime/modes.py` `entries()` always built a full-mode base and offered mmap only as a fallback variant, so
+  `"mode": "mmap"` was accepted, validated and silently ignored; the shipped catalogue's mmap entries were started in
+  full mode (`-lm none`) first. Full mode pins a mixture-of-experts model's CPU-side expert weights: measured on
+  05/12/2026 with a 35B-A3B model, 13.4 GB of shared GPU memory and about 21 GB private against 7.4 GB in mmap mode.
+  On a 32 GB laptop that exhausted Windows commit memory and the next model's start-up failed mid-run (stage-failed
+  BLOCKs, then the detector canary refused the next run). An mmap entry is now mmap-only and takes no variants; full
+  entries are unchanged (full first, then their mmap variant). `tests/test_mmap_only_entries.py` fails on 0.5.0
+  (3 of 4). On a 32 GB machine, upgrade from 0.5.0.
+
 ## 0.5.0 (14/11/2026)
 
 **Preview, like every release before it, and untested on a fresh split.** No fresh split has tested 0.5.0: split H,
