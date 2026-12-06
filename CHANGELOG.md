@@ -42,6 +42,10 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   zip bomb inside a Power BI query package, an SQLite generated column of a gigabyte, an oversized picture or PDF
   page, more than 2,000 PDF pages and XFA forms are bounded or held; `themis vet` never follows a symlink or junction
   out of the release folder (a junction was followed before; this was also true of 0.5.1's text-only reader).
+- **Memory bounds (07/12/2026):** anything parsed or decoded whole (an XML or JSON part, a text, CSV, JSON or XML file)
+  is refused over 32 MB before it is read, and the text and surface totals stop extraction as soon as they are crossed:
+  one file peaks under about 600 MB (measured under a job memory cap), where a 256 MB part could need about 4.5 GB.
+  The cost: a sheet over about 300,000 rows is refused, not read (DEV-DEBT DD-44).
 
 ### Qwen4 finder pair (opt-in)
 
