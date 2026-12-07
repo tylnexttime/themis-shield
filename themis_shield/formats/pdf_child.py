@@ -7,7 +7,8 @@ layer, annotations, metadata, rendering and OCR of pages) runs in a child proces
 
 - Windows: the child is created suspended, assigned to a Job Object with a job memory limit and kill-on-close, and only
   then resumed, so not one instruction of it runs outside the cap. Nested jobs are fine (Windows 8+).
-- POSIX: ``resource.setrlimit(RLIMIT_AS)`` in the child before it runs Python.
+- POSIX: ``resource.setrlimit(RLIMIT_AS)`` in the child before it runs Python; if it cannot be set, no child runs and
+  the PDF is refused, FormatError("pdf-cap-unavailable"). Checked on Linux by tools/linux_pdf_cap_check.py (DD-53).
 
 The child imports themis_shield from the same folder as the parent (passed explicitly, not taken from the current
 directory or PYTHONPATH: the interpreter runs isolated, -I), reads the request as JSON on stdin and writes surfaces and
@@ -31,6 +32,7 @@ _PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])      # the folder that 
 _BOOT = ("import sys; sys.path.insert(0, sys.argv[1]); "
          "from themis_shield.formats.pdf_child import child_main; child_main()")
 TOO_COSTLY = "pdf-too-costly"
+CAP_UNAVAILABLE = "pdf-cap-unavailable"      # POSIX: the memory limit could not be set, so no child ran
 last_peak_bytes = 0                  # peak job commit of the last child (Windows), for diagnostics
 
 
@@ -89,14 +91,30 @@ def _sha(value: list):
 
 
 def _run_posix(command, env, request: bytes, limits: Limits):
+    """The child gets RLIMIT_AS = the cap in preexec_fn: after fork, before exec, so before Python starts. If the limit
+    cannot be set (no resource module, no RLIMIT_AS, setrlimit refused, or it did not take), the child never runs:
+    FormatError("pdf-cap-unavailable"). Never uncapped (DD-53)."""
     cap = int(limits.max_pdf_child_bytes)
+    try:
+        import resource
+        limit_as, infinity = resource.RLIMIT_AS, resource.RLIM_INFINITY
+    except (ImportError, AttributeError):
+        raise FormatError(CAP_UNAVAILABLE) from None
 
     def _limit():                                # runs in the child, before Python starts
-        import resource
-        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+        _, hard = resource.getrlimit(limit_as)
+        target = cap if hard == infinity or hard >= cap else hard   # a lower hard limit is kept: tighter still
+        resource.setrlimit(limit_as, (target, target))
+        soft, _ = resource.getrlimit(limit_as)
+        if soft == infinity or soft > cap:
+            raise OSError("RLIMIT_AS did not take")
 
-    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            env=env, preexec_fn=_limit, cwd=_PACKAGE_ROOT)
+    try:
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=env, preexec_fn=_limit, cwd=_PACKAGE_ROOT)
+    except subprocess.SubprocessError:
+        # CPython reports an exception in preexec_fn as SubprocessError; the child exited before exec.
+        raise FormatError(CAP_UNAVAILABLE) from None
     try:
         stdout, _ = proc.communicate(request, timeout=limits.max_pdf_seconds)
     except subprocess.TimeoutExpired:
