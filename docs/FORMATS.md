@@ -108,6 +108,7 @@ Scanned PDFs and pictures are read **before** markings, rules or finders run, so
 - **Pictures:** standalone (png, jpg, gif, bmp, tiff, webp) and inside Word, Excel, PowerPoint, OpenDocument and Power
   BI files: OCR'd, and their text becomes surfaces.
 - **The picture itself stays held** (`picture-not-checked`): OCR reads text, not faces, signatures or photographs.
+  In `themis vet` each picture is then decided by its sha256 or withheld, by `[pictures] mode` (see "Pictures").
   Lines read with confidence under 0.75 are kept AND hold the file (`ocr-low-confidence`): a mis-read value cannot be
   trusted to have been found. Without the extras, scanned pages and pictures are held as `ocr-unavailable`; nothing
   is ever treated as empty. A picture that cannot be decoded is held (`image-not-decodable`), never a crash.
@@ -116,11 +117,12 @@ Scanned PDFs and pictures are read **before** markings, rules or finders run, so
 
 Detection runs on everything that was read. Parts that were not read do not block the document outright, because
 nearly every real document has a logo: they are added as `ASK:file-parts-not-read:<reason>` so an Operator decides
-(for example "pictures: logo only"). A file that cannot be read at all is `BLOCK:file-not-read:<reason>`. Reason
+(for example a database's residue). Pictures are decided one by one instead (`ASK:picture-held:<reason>`, or withheld
+in `block` mode; see "Pictures"). A file that cannot be read at all is `BLOCK:file-not-read:<reason>`. Reason
 codes are fixed literals; sheet names, paths and other addresses stay out of the record. An adapted file is
 released as its de-identified **text package** (`doc-NNNN.txt`), never under its original extension.
 
-## Pictures: the design (06/12/2026; modes decided by Chris; not built yet)
+## Pictures: the design (06/12/2026; modes decided by Chris; `review` and `block` built 07/12/2026)
 
 **A deployment chooses one picture policy** (`[pictures] mode`); an Operator can always be stricter for one job.
 Decided by Chris, 06/12/2026, in this order:
@@ -162,6 +164,48 @@ never to releasing anything. With no Operator available (an unattended batch), p
 **Codebook:** one codebook, the existing encrypted SQLite vault. Text values and picture originals share it; a redacted
 picture's printed tokens resolve exactly like a text placeholder.
 
+### What is built (07/12/2026, branch `feat/picture-modes`), and what is not
+
+**Built, in `themis vet`:**
+- **Pictures as units.** The adapters report every picture with its sha256 and size in bytes (`Extraction.pictures`),
+  and mark the OCR text and the holds that came from it (`Surface.picture`, `Unreadable.picture`). Standalone
+  pictures, pictures inside Word, Excel, PowerPoint, OpenDocument and Power BI files (also EMF, WMF and SVG, which are
+  not OCR'd, and also when OCR is not installed), and PDF pages. **For a PDF the unit is the page as rendered for
+  OCR** (a scanned page, or a page with pictures): sha256 over the rendered pixels, size = the rendered bytes. The same
+  bytes twice in one file are one unit.
+- **`[pictures] mode`** in the gate configuration (`config/themis.example.toml`): `assist`, `review`, `block`.
+  - `assist` (**the default, as designed**) needs the local vision model, **which is not built**: it applies `review`
+    and the vetting record says so (`part3_run.gate.pictures`: configured `assist`, applied `review`, and the reason).
+    So today the default behaves exactly as `review`.
+  - `review`: every picture is held (`ASK:picture-held:<reason>`, one per reason: `picture-not-checked`,
+    `ocr-low-confidence`, `image-too-large`, `image-not-decodable`, `ocr-unavailable`, `picture-frames-not-read`,
+    `image` for an EMF/WMF/SVG). A person decides each one in the resolutions file, by the sha256 the record lists:
+    `"pictures": {"<sha256>": {"decision": "clear" | "withhold", "by_role": "...", "note": "..."}}` (beside
+    `"documents"`). The same picture anywhere in the release takes the same decision. A document is released only
+    when every picture in it has a decision **and** its text is resolved as before (a document resolution alone does
+    not release undecided pictures). A decision for a sha256 not in the release is ignored, and a check in part 6
+    says how many.
+  - `block`: every picture is withheld with no person needed (`by_role` `mode:block`); a decision file's picture
+    decisions are not used. The document's text still goes through the normal decision (it can still be ASK or
+    BLOCK for its own reasons).
+- **Withheld** (by a person, or by `block`): the picture's OCR text is left out of what is checked and released, and
+  `⟦IMG:<first 4 hex of sha256>⟧ picture withheld` stands where it was (at its first OCR text, or under "pictures
+  withheld" when it had none). **Cleared**: its OCR text stays in the package and is de-identified like any text.
+  Pictures themselves never travel in vet: it releases the text package only. The marker is put in after
+  substitution (a sentinel stands in while the text is checked); if the sentinels did not come through intact, the
+  document is BLOCKed (`BLOCK:substitution-failed`).
+- **The record stays value-free.** Each picture is listed under its document (index) by sha256, size, reasons and
+  decision (and the deciding role and note, as for document resolutions); never its name, part path, address or
+  text. The document's own sha256 is the package as read, so it does not change when picture decisions change.
+
+**Not built:** the local vision model (`assist` proper); the Operator's **redact** and **replace with text**
+decisions (they need the vision model or a review screen: the resolutions file refuses them with that reason);
+quarantining originals in the codebook vault (the originals simply stay where they are, and vet never copies them);
+releasing a picture file itself; stripping metadata from a released picture (no picture is released, and metadata is
+read as text surfaces today). **Not identified:** a PDF page that was not rendered (OCR not installed, or
+`page-too-large`) has no sha256, so it stays a plain held part (`ASK:file-parts-not-read:<reason>`) needing a
+document resolution, in every mode.
+
 ## Not yet (another day)
 
 - **Thumbnails** (`docProps/thumbnail.*`, ODF `Thumbnails/thumbnail.png`): a small picture of the first page, which
@@ -169,7 +213,8 @@ picture's printed tokens resolve exactly like a text placeholder.
   OpenDocument file. A decision for the picture work (DEV-DEBT).
 - **Earlier PDF revisions** and **XFA form data** (held today, not read).
 
-- **Pictures as pictures:** faces, signatures, photographs of ID cards. Until then every picture is held for a person.
+- **Pictures as pictures:** faces, signatures, photographs of ID cards. Until then every picture is held for a person
+  (`review`, and `assist` falling back to it) or withheld (`block`); see "What is built" above.
 - **Write-back:** returning a de-identified file of the same type (a clean .docx), from the addresses.
 - **A layout-faithful OCR tier** for tables and multi-column pages (a vision model; Qwen4 itself has a vision
   projector).

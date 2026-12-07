@@ -186,6 +186,20 @@ passphrase_env = "THEMIS_VAULT_PASSPHRASE"
 insecure_test_only = false
 # path = "~/.local/share/themis-shield/vault.db"
 
+[pictures]
+# What `themis vet` does with each picture in a file it reads (docs/FORMATS.md, "Pictures"). Built 07/12/2026.
+#   "assist" (the designed default): a local vision model would sort each picture and suggest redactions for a
+#            person. That model is NOT built yet, so assist falls back to "review" today, and the vetting record says
+#            so. It never falls back to releasing anything.
+#   "review": every picture is held for a person: one decision per picture, keyed by its sha256 as the record lists
+#            it, in the resolutions file: "pictures": {"<sha256>": {"decision": "clear" | "withhold", "by_role": ...}}.
+#            A document is released only when every picture in it has a decision (and its text is resolved as usual).
+#   "block": no person needed for pictures: every picture is withheld (its OCR text left out of the package, a
+#            marker left where it was); the document's text still goes through the normal decision.
+# Pictures themselves never travel in vet (it releases the text package only). Redact and replace-with-text are
+# designed but not built.
+mode = "assist"
+
 # --- v0.3 catalogues: every feature below is OFF by default -----------------------------------
 # With all three off the gate behaves exactly as v0.2.1. See docs/ARCHITECTURE.md.
 

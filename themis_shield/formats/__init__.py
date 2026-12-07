@@ -13,11 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .base import (
-    FormatError, Extraction, Limits, Surface, Unreadable, DEFAULT_LIMITS, detect_format, render,
+    FormatError, Extraction, Limits, Picture, Surface, Unreadable, DEFAULT_LIMITS, detect_format, render,
+    render_package,
 )
 
-__all__ = ["FormatError", "Extraction", "Limits", "Surface", "Unreadable", "DEFAULT_LIMITS", "detect_format",
-           "extract", "render", "SUPPORTED"]
+__all__ = ["FormatError", "Extraction", "Limits", "Picture", "Surface", "Unreadable", "DEFAULT_LIMITS",
+           "detect_format", "extract", "render", "render_package", "SUPPORTED"]
 
 
 def _adapters():

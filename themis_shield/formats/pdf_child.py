@@ -62,12 +62,25 @@ def _parse(stdout: bytes, code: int, breached: bool) -> Extraction:
     if code != 0 or breached:
         raise FormatError(TOO_COSTLY)
     result = Extraction(str(answer.get("format", "pdf")))
-    for address, text, kind in answer["surfaces"]:
-        result.surfaces.append(Surface(address, text, kind))
+    for address, text, kind, *picture in answer["surfaces"]:
+        result.surfaces.append(Surface(address, text, kind, _sha(picture)))
         result.chars += len(text)
-    for address, reason in answer["unreadable"]:
-        result.unreadable.append(Unreadable(address, reason))
+    for address, reason, *picture in answer["unreadable"]:
+        result.unreadable.append(Unreadable(address, reason, _sha(picture)))
+    for sha, size, address in answer.get("pictures", ()):
+        if _sha([sha]) is None or not isinstance(size, int):
+            raise FormatError(TOO_COSTLY)
+        result.add_picture(sha, size, str(address))
     return result
+
+
+def _sha(value: list):
+    """A picture's sha256 from the child's answer (64 lowercase hex), or None."""
+    if not value or value[0] is None:
+        return None
+    if not (isinstance(value[0], str) and len(value[0]) == 64 and all(c in "0123456789abcdef" for c in value[0])):
+        raise FormatError(TOO_COSTLY)                      # a malformed answer is never a pass
+    return value[0]
 
 
 def _run_posix(command, env, request: bytes, limits: Limits):
@@ -219,8 +232,9 @@ def child_main() -> None:
         ACTIVE_LIMITS.set(limits)
         result = extract_pdf_here(Path(request["path"]), limits)
         answer = {"format": result.format,
-                  "surfaces": [[s.address, s.text, s.kind] for s in result.surfaces],
-                  "unreadable": [[u.address, u.reason] for u in result.unreadable]}
+                  "surfaces": [[s.address, s.text, s.kind, s.picture] for s in result.surfaces],
+                  "unreadable": [[u.address, u.reason, u.picture] for u in result.unreadable],
+                  "pictures": [[p.sha256, p.size, p.address] for p in result.pictures]}
     except FormatError as error:
         answer = {"error": str(error)}
     except MemoryError:

@@ -57,12 +57,26 @@ class Surface:
     text: str
     kind: str = "body"  # body | name | metadata | comment | revision | header | footer | note | hidden | formula
     #                     | schema | alt-text | copy | query | ocr | other (a package part no adapter reads itself)
+    picture: str | None = None  # sha256 of the picture this text was read from (OCR), so it can be withheld with it
 
 
 @dataclass
 class Unreadable:
     address: str
     reason: str       # fixed code: image, embedded-object, macro, data-model, encrypted, over-limit, residue, ...
+    picture: str | None = None  # sha256 of the picture this hold is about (picture-not-checked, ocr-low-confidence)
+
+
+@dataclass
+class Picture:
+    """One picture as an identifiable unit (docs/FORMATS.md, "Pictures"): its sha256 and size in bytes, never its
+    content. ``address`` is where it sits in the file (a part name, "picture", "page 3 pictures"); addresses can hold
+    names, so they go into the text package only, never into a vetting record. For a PDF page the unit is the page as
+    rendered for OCR (sha256 over the rendered pixels)."""
+
+    sha256: str
+    size: int
+    address: str
 
 
 # The limits of the extraction in progress (set by formats.extract), so Extraction.add can stop a file early.
@@ -84,14 +98,15 @@ class Extraction:
     surfaces: list[Surface] = field(default_factory=list)
     unreadable: list[Unreadable] = field(default_factory=list)
     chars: int = 0
+    pictures: list[Picture] = field(default_factory=list)   # one entry per distinct picture (by sha256)
 
-    def add(self, address: str, text, kind: str = "body") -> None:
+    def add(self, address: str, text, kind: str = "body", picture: str | None = None) -> None:
         check_deadline()
         if text is None:
             return
         text = str(text)
         if text.strip():
-            self.surfaces.append(Surface(address, text, kind))
+            self.surfaces.append(Surface(address, text, kind, picture))
             self.chars += len(text)
             limits = ACTIVE_LIMITS.get() or DEFAULT_LIMITS
             if len(self.surfaces) > limits.max_surfaces:
@@ -99,8 +114,14 @@ class Extraction:
             if self.chars > limits.max_text_chars:
                 raise FormatError("too-much-text")
 
-    def hold(self, address: str, reason: str) -> None:
-        self.unreadable.append(Unreadable(address, reason))
+    def hold(self, address: str, reason: str, picture: str | None = None) -> None:
+        self.unreadable.append(Unreadable(address, reason, picture))
+
+    def add_picture(self, sha256: str, size: int, address: str) -> str:
+        """Record a picture as a unit (once per distinct sha256); returns its sha256 for the surfaces and holds."""
+        if not any(item.sha256 == sha256 for item in self.pictures):
+            self.pictures.append(Picture(sha256, size, address))
+        return sha256
 
     @property
     def complete(self) -> bool:
@@ -531,6 +552,38 @@ def render(extraction: Extraction) -> str:
     if extraction.unreadable:
         lines.append("=== parts not read (the file is held) ===")
         lines.extend(f"- {item.address}: {item.reason}" for item in extraction.unreadable)
+    return "\n".join(lines) + "\n"
+
+
+def render_package(extraction: Extraction, *, decided=frozenset(), withheld=frozenset(), marker=None) -> str:
+    """The text package for a release, after the picture decisions (themis vet).
+
+    ``decided``: sha256s of pictures a decision covers (cleared or withheld): their holds leave the "parts not read"
+    list, because the decision settles them. ``withheld``: the pictures withheld: the text read from them (OCR) is
+    left out, and ``marker(sha256)`` stands where the picture was (at its first OCR surface; a withheld picture with
+    no OCR text is listed under "pictures withheld"). Holds of pictures not decided stay listed, as in render()."""
+    marker = marker or (lambda sha: f"picture withheld ({sha[:4]})")
+    lines = [f"=== file ({extraction.format}) ==="]
+    marked: set[str] = set()
+    for surface in extraction.surfaces:
+        if surface.picture in withheld:
+            if surface.picture not in marked:
+                marked.add(surface.picture)
+                lines.append(f"[{surface.address}] (picture)")
+                lines.append(marker(surface.picture))
+            continue
+        lines.append(f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})"))
+        lines.append(surface.text)
+    rest = [item for item in extraction.pictures if item.sha256 in withheld and item.sha256 not in marked]
+    if rest:
+        lines.append("=== pictures withheld (never released) ===")
+        for item in rest:
+            lines.append(f"[{item.address}] (picture)")
+            lines.append(marker(item.sha256))
+    held = [item for item in extraction.unreadable if item.picture is None or item.picture not in decided]
+    if held:
+        lines.append("=== parts not read (the file is held) ===")
+        lines.extend(f"- {item.address}: {item.reason}" for item in held)
     return "\n".join(lines) + "\n"
 
 
