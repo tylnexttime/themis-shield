@@ -1,7 +1,10 @@
 # themis-shield gate configuration (minimal, closed example).
 #
-# Everything that could release data is switched off here: with this file the
-# gate starts, but every chat request is refused (DESTINATION_NOT_AUTHORISED).
+# Everything that could release data is switched off here. One step before the
+# first start: set [detection] tracer_artefact_manifest_id (below) to the
+# PII-Tracer revision you downloaded and reviewed; until then the start is
+# refused (TRACER_MANIFEST_PLACEHOLDER). Then the gate starts, but every chat
+# request is refused (DESTINATION_NOT_AUTHORISED).
 # For a synthetic rehearsal that reaches a working chat, start from
 # config/rehearsal.example.toml instead; it explains each switch it turns on
 # and the approval step.
@@ -116,10 +119,12 @@ strata_api_key_env = "STRATA_API_KEY"
 [detection]
 # Empty uses <models dir>/pii-tracer.
 tracer_model_directory = ""
-# The PII-Tracer revision you downloaded and read, recorded with results, e.g.
-# "perplexity-ai/PII-Tracer@<40-hex commit>" (README step 2). The gate does not
-# check it yet: replace this placeholder, or it records nothing.
-tracer_artefact_manifest_id = "<your-reviewed-artefact-manifest>"
+# REQUIRED before the first start: the PII-Tracer revision you downloaded and
+# read (README step 2), recorded with results. Replace "<commit you reviewed>"
+# with its 40-hex commit id. The start is refused (TRACER_MANIFEST_PLACEHOLDER)
+# while the value is empty or still contains < or >; the gate cannot check
+# that the commit is the one you read.
+tracer_artefact_manifest_id = "perplexity-ai/PII-Tracer@<commit you reviewed>"
 # Identifier rule packs: "core" is always on; add "au" (TFN, Medicare, ABN,
 # USI, Australian phones) and/or "intl" (E.164 phones, IBAN) as needed.
 rule_packs = ["core"]

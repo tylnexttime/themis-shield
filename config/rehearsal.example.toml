@@ -82,9 +82,11 @@ catalogue = ""
 [detection]
 # Empty uses <app data>/models/pii-tracer.
 tracer_model_directory = ""
-# A label for the PII-Tracer weights you reviewed (recorded with results; the
-# gate does not check it). For a real review, put the commit you downloaded
-# and read, e.g. "perplexity-ai/PII-Tracer@<40-hex commit>" (README step 2).
+# A label for the PII-Tracer weights you reviewed (recorded with results). The
+# start is refused (TRACER_MANIFEST_PLACEHOLDER) only if it is empty or still
+# contains < or >; this synthetic label is accepted and says no revision was
+# recorded. For a real review, put the commit you downloaded and read, e.g.
+# perplexity-ai/PII-Tracer@ followed by the 40-hex commit (README step 2).
 tracer_artefact_manifest_id = "synthetic-rehearsal"
 # The evaluated pipeline: core rules plus the Australian (TFN, Medicare, ABN,
 # USI, phones) and international (E.164 phones, IBAN) identifier packs.

@@ -62,6 +62,11 @@ REASONS = {
     "VAULT_KEY_REJECTED": (
         "The vault key could not be unwrapped: wrong passphrase, another user's vault, or a damaged vault file."
     ),
+    "TRACER_MANIFEST_PLACEHOLDER": (
+        "[detection] tracer_artefact_manifest_id is empty or still a placeholder (it contains < or >): set it to "
+        "the PII-Tracer revision you downloaded and reviewed, for example perplexity-ai/PII-Tracer@ followed by "
+        "the 40-hex commit (README step 2)."
+    ),
     "TRACER_EXTRA_MISSING": (
         "PII-Tracer needs the tracer extra (torch, transformers): pip install -e \".[tracer]\"."
     ),
@@ -107,6 +112,10 @@ class StartupRefused(Exception):
         # name), never a value from the configuration.
         self.detail = detail
 
+    def __str__(self) -> str:
+        # Value-free by construction; `themis vet` prints str(error), so it gets the explanation too.
+        return self.message
+
     @property
     def message(self) -> str:
         suffix = f" ({self.detail})" if self.detail else ""
@@ -132,7 +141,36 @@ def check_config(path: Path) -> dict:
         raise StartupRefused("SYNTHETIC_ONLY_REQUIRED")
     if gate.get("operator_identity") == gate["requester_identity"]:
         raise StartupRefused("OPERATOR_IS_REQUESTER")
+    check_tracer_manifest(config)
     return config
+
+
+# The values the shipped example configurations have carried in [detection] tracer_artefact_manifest_id; each
+# also contains an angle bracket, so this list only documents them (DD-61).
+SHIPPED_MANIFEST_PLACEHOLDERS = frozenset({
+    "<your-reviewed-artefact-manifest>",
+    "perplexity-ai/PII-Tracer@<commit you reviewed>",
+})
+
+
+def check_tracer_manifest(config: Mapping[str, Any]) -> None:
+    """Refuse an empty or placeholder PII-Tracer review id (DD-61).
+
+    The id is recorded with results to say which PII-Tracer revision the operator reviewed (its model code runs
+    with ``trust_remote_code``). A missing, empty or whitespace-only value, a value that still holds ``<`` or ``>``
+    (a template left unfilled) or a shipped placeholder is refused with a fixed, value-free code. The check cannot
+    tell whether the commit exists or matches the folder: it only stops a value that plainly records nothing.
+    A plain label such as the rehearsal example's ``"synthetic-rehearsal"`` is accepted.
+    """
+    detection = config.get("detection")
+    value = detection.get("tracer_artefact_manifest_id", "") if isinstance(detection, Mapping) else ""
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or "<" in value or ">" in value
+        or value.strip() in SHIPPED_MANIFEST_PLACEHOLDERS
+    ):
+        raise StartupRefused("TRACER_MANIFEST_PLACEHOLDER")
 
 
 def config_notices(config: Mapping[str, Any]) -> list[str]:
