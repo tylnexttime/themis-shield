@@ -357,3 +357,39 @@ def test_r2_23_frames_after_the_first_are_held(tmp_path):
     first, second = Image.new("RGB", (200, 80), "white"), Image.new("RGB", (200, 80), "white")
     first.save(path, save_all=True, append_images=[second])
     assert any(u.reason == "picture-frames-not-read" for u in extract(path).unreadable)
+
+
+# ----------------------------------------------------------------------------------- DEV-DEBT closed overnight 07/12
+def _slow_clock(monkeypatch, step: float):
+    """time.monotonic as seen by the adapters, advancing ``step`` seconds per call: a slow file without the wait."""
+    from themis_shield.formats import base
+    now = [1000.0]
+
+    def tick():
+        now[0] += step
+        return now[0]
+    monkeypatch.setattr(base.time, "monotonic", tick)
+
+
+@pytest.mark.parametrize("name", ["a.docx", "a.csv", "a.json", "a.xlsx", "a.db"])
+def test_dd_49_every_format_has_a_time_budget(tmp_path, monkeypatch, name):
+    path = tmp_path / name
+    if name.endswith(".docx"):
+        _docx(path, "".join(f"<w:p><w:r><w:t>Paragraph {i}</w:t></w:r></w:p>" for i in range(50)))
+    elif name.endswith(".csv"):
+        path.write_text("name\n" + "".join(f"Person {i}\n" for i in range(50)), encoding="utf-8")
+    elif name.endswith(".json"):
+        path.write_text("[" + ",".join(f'"Person {i}"' for i in range(50)) + "]", encoding="utf-8")
+    elif name.endswith(".xlsx"):
+        rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 50))
+        _xlsx(path, f"<worksheet {S}><sheetData>{rows}</sheetData></worksheet>")
+    else:
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE t (name TEXT)")
+        con.executemany("INSERT INTO t VALUES (?)", [(f"Person {i}",) for i in range(50)])
+        con.commit()
+        con.close()
+    assert extract(path).surfaces                                   # fine with a normal clock
+    _slow_clock(monkeypatch, 1.0)                                   # every check costs a "second"
+    with pytest.raises(FormatError, match="over-time"):
+        extract(path, Limits(max_seconds=20))

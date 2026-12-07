@@ -10,13 +10,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .base import Extraction, FormatError, Limits, parse_xml, read_bytes_parsed, read_text
+from .base import Extraction, FormatError, Limits, check_deadline, parse_xml, read_bytes_parsed, read_text
 
 MAX_DEPTH = 64
 MAX_NESTED_JSON = 4
 
 
 def walk_json(result: Extraction, value, path: str, kind: str = "body", depth: int = 0, nested: int = 0) -> None:
+    check_deadline()
     if depth > MAX_DEPTH:
         result.hold(path, "too-deep")
         return
@@ -102,6 +103,7 @@ def extract_xml(path: Path, limits: Limits) -> Extraction:
 
 
 def walk_xml(result: Extraction, element, path: str, kind: str = "body", depth: int = 0) -> None:
+    check_deadline()
     if depth > MAX_DEPTH:
         result.hold(path, "too-deep")
         return

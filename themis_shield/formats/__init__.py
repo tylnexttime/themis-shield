@@ -45,8 +45,10 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
     size = path.stat().st_size
     if size > limits.max_file_bytes:
         raise FormatError("file-too-large")
-    from .base import ACTIVE_LIMITS
+    import time
+    from .base import ACTIVE_DEADLINE, ACTIVE_LIMITS
     token = ACTIVE_LIMITS.set(limits)
+    clock = ACTIVE_DEADLINE.set(time.monotonic() + limits.max_seconds)
     try:
         kind = detect_format(path)
         extraction = _adapters()[kind](path, limits)
@@ -64,6 +66,7 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
         raise FormatError("adapter-error") from None
     finally:
         ACTIVE_LIMITS.reset(token)
+        ACTIVE_DEADLINE.reset(clock)
     extraction.surfaces.insert(0, Surface("file name", path.name, "name"))
     extraction.check(limits)
     return extraction

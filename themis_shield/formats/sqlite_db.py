@@ -19,7 +19,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .base import Extraction, FormatError, Limits
+from .base import Extraction, FormatError, Limits, check_deadline
 
 MAX_VALUE_BYTES = 64 * 1024 * 1024
 _FTS_SHADOW = re.compile(r"^(?P<base>.+)_(content|data|idx|docsize|config|segments|segdir|stat|docsize)$")
@@ -122,6 +122,7 @@ def extract(path: Path, limits: Limits) -> Extraction:
 
 def _read_rows(result, rows, name, columns, is_copy, cells, blob_bytes, limits) -> int:
     for number, row in enumerate(rows, start=1):
+        check_deadline()
         parts = []
         for column, value in zip(columns, row):
             cells += 1

@@ -10,7 +10,7 @@ import csv
 import io
 from pathlib import Path
 
-from .base import Extraction, Limits, read_text
+from .base import Extraction, Limits, check_deadline, read_text
 
 csv.field_size_limit(16 * 1024 * 1024)
 
@@ -23,6 +23,7 @@ def extract(path: Path, limits: Limits) -> Extraction:
     rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = None
     for number, row in enumerate(rows, start=1):
+        check_deadline()
         if header is None:
             header = [cell.strip() or f"column {i + 1}" for i, cell in enumerate(row)]
             result.add("header row", " | ".join(row), "schema")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import re
+import time
 import zipfile
 from urllib.parse import unquote
 from xml.parsers import expat
@@ -38,6 +39,9 @@ class Limits:
     max_pdf_pages: int = 2_000
     max_xml_depth: int = 256                           # element nesting in any XML part (refused deeper: R2-03)
     max_sql_seconds: int = 120                         # reading one SQLite database (a generated column can be slow)
+    # One file, any format (DD-49): a shape nobody thought of can be slow without being large. Checked in every loop
+    # that runs per element, cell, value or surface; over it the file is refused ("over-time").
+    max_seconds: float = 300
     # A PDF is read in a child process with a hard memory cap and a wall-clock limit (R2-05: PDFium decodes a content
     # stream whole, so a 1.2 MB file can ask for gigabytes). Over either: FormatError("pdf-too-costly").
     max_pdf_child_bytes: int = 1536 * 1024 * 1024
@@ -63,6 +67,15 @@ class Unreadable:
 
 # The limits of the extraction in progress (set by formats.extract), so Extraction.add can stop a file early.
 ACTIVE_LIMITS: contextvars.ContextVar = contextvars.ContextVar("themis_format_limits", default=None)
+# The monotonic time by which the extraction in progress must finish (set by formats.extract; DD-49).
+ACTIVE_DEADLINE: contextvars.ContextVar = contextvars.ContextVar("themis_format_deadline", default=None)
+
+
+def check_deadline() -> None:
+    """Refuse the file in progress once its time budget is spent (FormatError "over-time")."""
+    deadline = ACTIVE_DEADLINE.get()
+    if deadline is not None and time.monotonic() > deadline:
+        raise FormatError("over-time")
 
 
 @dataclass
@@ -73,6 +86,7 @@ class Extraction:
     chars: int = 0
 
     def add(self, address: str, text, kind: str = "body") -> None:
+        check_deadline()
         if text is None:
             return
         text = str(text)
@@ -217,11 +231,15 @@ def parse_xml(data: bytes) -> ET.Element:
     checker.UnparsedEntityDeclHandler = _refuse
     limit = (ACTIVE_LIMITS.get() or DEFAULT_LIMITS).max_xml_depth
     depth = [0]
+    count = [0]
 
     def start(*_args):
         depth[0] += 1
         if depth[0] > limit:
             raise _TooDeep
+        count[0] += 1
+        if not count[0] & 4095:
+            check_deadline()
 
     def end(*_args):
         depth[0] -= 1
@@ -257,11 +275,15 @@ def _check_declarations_stream(archive: zipfile.ZipFile, name: str) -> None:
     checker.UnparsedEntityDeclHandler = _refuse
     limit = (ACTIVE_LIMITS.get() or DEFAULT_LIMITS).max_xml_depth
     depth = [0]
+    count = [0]
 
     def start(*_args):
         depth[0] += 1
         if depth[0] > limit:
             raise _TooDeep
+        count[0] += 1
+        if not count[0] & 4095:
+            check_deadline()
 
     def end(*_args):
         depth[0] -= 1
@@ -298,6 +320,7 @@ def stream_xml(archive: zipfile.ZipFile, name: str, on_start, on_end, on_tail=No
     try:
         with archive.open(name) as stream:
             for event, element in ET.iterparse(stream, events=("start", "end")):
+                check_deadline()
                 if pending is not None:        # its tail is complete now: report it, then drop the element
                     if on_tail is not None and pending.tail and pending.tail.strip():
                         on_tail(pending, pending.tail)
@@ -647,6 +670,7 @@ def sweep_part(root, covered: frozenset, inside: frozenset) -> str:
     lines: list[str] = []
 
     def walk(element, within: bool) -> None:
+        check_deadline()
         tag = element.tag if isinstance(element.tag, str) else ""
         local = tag.rsplit("}", 1)[-1]
         here = within or tag in inside
