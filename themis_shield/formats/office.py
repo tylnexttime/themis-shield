@@ -15,8 +15,8 @@ from pathlib import Path
 
 import bisect
 
-from .base import (Extraction, FormatError, Limits, StopStream, open_zip, read_other_parts, stream_xml,
-                   sweep_read_parts, zip_xml)
+from .base import (STRUCTURAL_PARTS, Extraction, FormatError, Limits, StopStream, member_sha256, open_zip, parse_xml,
+                   read_other_parts, stream_xml, sweep_read_parts, zip_xml)
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -37,6 +37,10 @@ M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 _COVERED = frozenset({W + "t", W + "delText", W + "instrText", M + "t", A + "t", S + "t", S + "v", S + "f"})
 
 _MEDIA = re.compile(r"(^|/)(media|embeddings|activeX|oleObject)[^/]*/|\.bin$|vbaProject", re.IGNORECASE)
+_IMAGE_NAME = re.compile(r"\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)$", re.IGNORECASE)
+V = "{urn:schemas-microsoft-com:vml}"
+_RELS_NAME = re.compile(r"(^|/)_rels/[^/]*\.rels$")
+_XML_NAME = re.compile(r"\.(xml|vml)$", re.IGNORECASE)
 
 
 def _local(tag) -> str:
@@ -89,10 +93,135 @@ def unreadable_parts(archive: zipfile.ZipFile, result: Extraction) -> None:
         if name.endswith("/"):
             continue
         if _MEDIA.search(name):
-            reason = ("macro" if "vbaProject" in name else
-                      "image" if re.search(r"\.(png|jpe?g|gif|bmp|tiff?|emf|wmf|svg|webp)$", name, re.I) else
-                      "embedded-object")
+            reason = "macro" if "vbaProject" in name else "image" if _IMAGE_NAME.search(name) else "embedded-object"
             result.hold(name, reason)
+
+
+# ---------------------------------------------------------------------------------- alt text goes with its picture
+# DEV-DEBT DD-63: a picture's alt text (descr, title, a VML alt) is tagged with the picture's sha256, so it is held
+# or released with the picture in every picture mode. A drawing is linked to its picture through the part's
+# relationships (a:blip r:embed, v:imagedata r:id) to a media part held as "image": that part becomes the picture
+# unit, with the sha256 of its bytes (ocr_embedded_images). A drawing with no picture (a shape, a chart), or whose
+# pictures are more than one (a group of several), keeps its alt text untagged, as before.
+class _Pictures:
+    """The media parts drawings show, by relationship id; sha256 computed once per part."""
+
+    def __init__(self, archive: zipfile.ZipFile):
+        self.archive = archive
+        self._rels: dict[str, dict[str, str]] = {}
+        self._sha: dict[str, str] = {}
+
+    def targets(self, part: str) -> dict[str, str]:
+        if part not in self._rels:
+            self._rels[part] = _rels(self.archive, part)
+        return self._rels[part]
+
+    def is_picture(self, target: str) -> bool:
+        return (bool(_MEDIA.search(target)) and "vbaProject" not in target and bool(_IMAGE_NAME.search(target))
+                and target in self.archive.NameToInfo)
+
+    def sha256(self, part: str, rid: str | None) -> str | None:
+        target = self.targets(part).get(rid) if rid else None
+        if not target or not self.is_picture(target):
+            return None
+        if target not in self._sha:
+            self._sha[target] = member_sha256(self.archive, target)
+        return self._sha[target]
+
+
+_ALT_ATTRS = ("descr", "title", "name")
+
+
+def _alt_links(pictures: _Pictures, part: str, root) -> dict:
+    """Alt-text carrying element -> (its alt attribute keys, the sha256 of the one picture it describes)."""
+    parents = _parents(root)
+    links = {}
+    for node in root.iter():
+        local = _local(node.tag)
+        if local == "docPr":                                    # wp:docPr: its drawing is wp:inline / wp:anchor
+            owner = parents.get(node)
+        elif local == "cNvPr":                                  # pic:/p:/xdr:cNvPr under nv*Pr, under the shape
+            owner = parents.get(parents.get(node)) if parents.get(node) is not None else None
+        elif node.tag == V + "shape":                           # legacy VML picture: v:shape alt, v:imagedata
+            owner = node
+        elif node.tag == V + "imagedata":
+            owner = parents.get(node)
+        else:
+            continue
+        if owner is None:
+            continue
+        shas = set()
+        for element in owner.iter():
+            if element.tag == A + "blip":
+                shas.add(pictures.sha256(part, element.get(R + "embed")))
+            elif element.tag == V + "imagedata":
+                shas.add(pictures.sha256(part, element.get(R + "id")))
+        shas.discard(None)
+        keys = tuple(key for key in node.attrib if _local(key) in _ALT_ATTRS + ("alt",))
+        if len(shas) == 1 and keys:
+            links[node] = (keys, shas.pop())
+    return links
+
+
+def _add_linked(result: Extraction, links: dict, address: str, label: str, keep=lambda value: True) -> None:
+    seen = set()
+    for node, (keys, sha) in links.items():
+        for key in keys:
+            value = node.get(key)
+            if value and value.strip() and keep(value) and (sha, value) not in seen:
+                seen.add((sha, value))
+                result.add(f"{address} {label} {_local(key)}", value, "alt-text", sha)
+
+
+def _sweep_exclude(pictures: _Pictures):
+    """For sweep_read_parts: the alt attributes the adapter tagged are not swept again untagged."""
+    return lambda part, root: {node: frozenset(_local(k) for k in keys)
+                               for node, (keys, _) in _alt_links(pictures, part, root).items()}
+
+
+def _generic_text(root, skip: dict) -> str:
+    """What read_other_parts would take from a part (element text, tails, attribute values that can carry text),
+    less the alt attributes tagged with their picture."""
+    from .base import _attr_text
+    lines = []
+    for element in root.iter():
+        dropped = skip.get(element, ())
+        for key, value in element.attrib.items():
+            if _local(key) not in dropped and _attr_text(key, value):
+                lines.append(value.strip())
+        for text in (element.text, element.tail):
+            if text and text.strip():
+                lines.append(text.strip())
+    return "\n".join(lines)
+
+
+def linked_other_parts(archive: zipfile.ZipFile, result: Extraction, pictures: _Pictures) -> None:
+    """Parts no adapter reads that show a picture (an Excel drawing, a slide layout or master, a VML drawing): read
+    here, before read_other_parts, so their alt text is tagged with its picture. A part that does not parse is left
+    to read_other_parts, untouched (it is not marked read)."""
+    limits = getattr(archive, "limits", None)
+    for name in sorted(archive.namelist()):
+        if (name.endswith("/") or name in getattr(archive, "read_names", ()) or _RELS_NAME.search(name)
+                or STRUCTURAL_PARTS.search(name) or _MEDIA.search(name) or not _XML_NAME.search(name)):
+            continue
+        if not any(pictures.is_picture(target) for target in pictures.targets(name).values()):
+            continue
+        info = archive.getinfo(name)
+        if limits is not None and info.file_size > limits.max_parsed_bytes:
+            continue
+        with zipfile.ZipFile.open(archive, name) as handle:
+            data = handle.read()
+        try:
+            root = parse_xml(data)
+        except FormatError:
+            continue
+        links = _alt_links(pictures, name, root)
+        if not links:
+            continue
+        _add_linked(result, links, f"part {name}", "drawing")
+        skip = {node: frozenset(_local(k) for k in keys) for node, (keys, _) in links.items()}
+        result.add(f"part {name}", _generic_text(root, skip), "other")
+        archive.read_names.add(name)
 
 
 def _text_of(element, parents, para_tag: str, text_tags: tuple[str, ...]) -> str:
@@ -120,7 +249,8 @@ def _text_of(element, parents, para_tag: str, text_tags: tuple[str, ...]) -> str
 
 
 # --------------------------------------------------------------------------------------------------------------- Word
-def _word_part(result: Extraction, root, address: str, kind: str) -> None:
+def _word_part(result: Extraction, root, address: str, kind: str, links=None) -> None:
+    links = links or {}
     parents = _parents(root)
     authors = set()
     for number, para in enumerate(root.iter(W + "p"), start=1):
@@ -142,10 +272,12 @@ def _word_part(result: Extraction, root, address: str, kind: str) -> None:
         for attr in (W + "author", W + "initials"):        # every revision kind carries them, formatting changes too
             if node.get(attr):
                 authors.add(node.get(attr))
-        if _local(node.tag) == "docPr":
+        if _local(node.tag) == "docPr" and node not in links:
             for attr in ("descr", "title", "name"):
                 if node.get(attr) and not re.fullmatch(r"(Picture|Image|Text Box|Graphic|Chart) \d+", node.get(attr)):
                     result.add(f"{address} drawing {attr}", node.get(attr), "alt-text")
+    _add_linked(result, links, address, "drawing",
+                lambda value: not re.fullmatch(r"(Picture|Image|Text Box|Graphic|Chart) \d+", value))
     for author in sorted(authors):
         result.add(f"{address}: comment and revision author", author, "metadata")
 
@@ -154,23 +286,25 @@ def extract_docx(path: Path, limits: Limits) -> Extraction:
     result = Extraction("docx")
     with open_zip(path, limits) as archive:
         names = archive.namelist()
+        pictures = _Pictures(archive)
         body = zip_xml(archive, "word/document.xml")
         if body is not None:
-            _word_part(result, body, "document", "body")
+            _word_part(result, body, "document", "body", _alt_links(pictures, "word/document.xml", body))
         order = (("header", "header"), ("footer", "footer"), ("footnotes", "note"), ("endnotes", "note"),
                  ("comments", "comment"), ("commentsExtended", "comment"))
         for stem, kind in order:
             for name in sorted(n for n in names if re.fullmatch(rf"word/{stem}\d*\.xml", n)):
                 root = zip_xml(archive, name)
                 if root is not None:
-                    _word_part(result, root, posixpath.basename(name)[:-4], kind)
+                    _word_part(result, root, posixpath.basename(name)[:-4], kind, _alt_links(pictures, name, root))
         people = zip_xml(archive, "word/people.xml")
         if people is not None:
             for person in people.iter(W15 + "person"):
                 result.add("people (comment authors)", person.get(W15 + "author"), "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
-        sweep_read_parts(archive, result, _COVERED)
+        sweep_read_parts(archive, result, _COVERED, exclude=_sweep_exclude(pictures))
+        linked_other_parts(archive, result, pictures)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
 
@@ -228,7 +362,9 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
         properties(archive, result)
         unreadable_parts(archive, result)
         # Streamed parts are swept while they stream (_stream_sheet); never parsed whole a second time.
-        sweep_read_parts(archive, result, _COVERED, skip=frozenset(streamed))
+        pictures = _Pictures(archive)
+        sweep_read_parts(archive, result, _COVERED, skip=frozenset(streamed), exclude=_sweep_exclude(pictures))
+        linked_other_parts(archive, result, pictures)          # drawings: alt text tagged with its picture (DD-63)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
 
@@ -395,12 +531,18 @@ def _xlsx_comments(archive, part, label, result):
 
 
 # --------------------------------------------------------------------------------------------------------- PowerPoint
-def _slide_text(result: Extraction, root, address: str, kind: str) -> None:
+def _slide_text(result: Extraction, root, address: str, kind: str, links=None) -> None:
+    links = links or {}
     parents = _parents(root)
     for number, para in enumerate(root.iter(A + "p"), start=1):
         result.add(f"{address} paragraph {number}", _text_of(para, parents, A + "p", (A + "t",)), kind)
     for node in root.iter():
-        if _local(node.tag) == "cNvPr":
+        if node in links:
+            keys, sha = links[node]
+            for attr in ("descr", "title"):
+                if node.get(attr):
+                    result.add(f"{address} shape {attr}", node.get(attr), "alt-text", sha)
+        elif _local(node.tag) == "cNvPr":
             for attr in ("descr", "title"):
                 if node.get(attr):
                     result.add(f"{address} shape {attr}", node.get(attr), "alt-text")
@@ -424,6 +566,7 @@ def extract_pptx(path: Path, limits: Limits) -> Extraction:
                 names[author.get("id")] = author.get("name")
                 result.add("comment author", author.get("name"), "metadata")
         slides = [rels.get(s.get(R + "id")) for s in presentation.iter(P + "sldId")]
+        pictures = _Pictures(archive)
         seen_parts: set[str] = set()
         for number, part in enumerate(slides, start=1):
             if part in seen_parts:          # one slide part listed many times is parsed once (R2-04)
@@ -436,12 +579,13 @@ def extract_pptx(path: Path, limits: Limits) -> Extraction:
                 continue
             hidden = root.get("show") == "0"
             _slide_text(result, root, f"slide {number}" + (" (hidden)" if hidden else ""),
-                        "hidden" if hidden else "body")
+                        "hidden" if hidden else "body", _alt_links(pictures, part, root))
             for target in _rels(archive, part).values():
                 if "notesSlide" in target:
                     notes = zip_xml(archive, target)
                     if notes is not None:
-                        _slide_text(result, notes, f"slide {number} speaker notes", "note")
+                        _slide_text(result, notes, f"slide {number} speaker notes", "note",
+                                    _alt_links(pictures, target, notes))
                 elif "/comments/" in target or "comment" in posixpath.basename(target).lower():
                     comments = zip_xml(archive, target)
                     for cm in comments.iter() if comments is not None else ():
@@ -455,6 +599,7 @@ def extract_pptx(path: Path, limits: Limits) -> Extraction:
                                 result.add(f"slide {number} comment author", names[cm.get("authorId")], "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
-        sweep_read_parts(archive, result, _COVERED)
+        sweep_read_parts(archive, result, _COVERED, exclude=_sweep_exclude(pictures))
+        linked_other_parts(archive, result, pictures)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
