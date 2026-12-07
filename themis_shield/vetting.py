@@ -772,6 +772,11 @@ def _picture_units(extraction, applied: str, decisions: Mapping[str, dict]):
     # its own (a unit whose OCR failed, or one with no reason recorded, was released undecided).
     if any(picture.sha256 not in decided for picture in extraction.pictures):
         held.add("ASK:picture-held:undecided")
+    # DD-64: text tagged with a picture that is no unit here could never be withheld or cleared: hold, fail closed.
+    from .formats.base import picture_shas
+    units = {picture.sha256 for picture in extraction.pictures}
+    if any(sha not in units for surface in extraction.surfaces for sha in picture_shas(surface.picture)):
+        held.add("ASK:picture-held:undecided")
     parts = tuple(sorted({item.reason for item in extraction.unreadable if item.picture is None}))
     numbers = {picture.sha256: n for n, picture in enumerate(extraction.pictures, start=1)}
     return text, [numbers[sha] for sha in order], views, tuple(sorted(held)), parts, layout

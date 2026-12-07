@@ -101,8 +101,9 @@ def unreadable_parts(archive: zipfile.ZipFile, result: Extraction) -> None:
 # DEV-DEBT DD-63: a picture's alt text (descr, title, a VML alt) is tagged with the picture's sha256, so it is held
 # or released with the picture in every picture mode. A drawing is linked to its picture through the part's
 # relationships (a:blip r:embed, v:imagedata r:id) to a media part held as "image": that part becomes the picture
-# unit, with the sha256 of its bytes (ocr_embedded_images). A drawing with no picture (a shape, a chart), or whose
-# pictures are more than one (a group of several), keeps its alt text untagged, as before.
+# unit, with the sha256 of its bytes (ocr_embedded_images). A drawing with no picture (a shape, a chart) keeps its
+# alt text untagged, as before; one that shows several (a group, an SVG and its raster: DD-64) is tagged with all of
+# them and follows the most restrictive decision among them.
 class _Pictures:
     """The media parts drawings show, by relationship id; sha256 computed once per part."""
 
@@ -150,16 +151,20 @@ def _alt_links(pictures: _Pictures, part: str, root) -> dict:
             continue
         if owner is None:
             continue
+        # Every picture the drawing shows: any relationship reference (r:embed, r:id) below it that resolves to a
+        # picture part: a:blip, its SVG alternate (asvg:svgBlip r:embed in the blip's extension list), v:imagedata,
+        # v:fill, and each picture of a group. External pictures (r:link) resolve to no part (_rels skips them).
         shas = set()
         for element in owner.iter():
-            if element.tag == A + "blip":
-                shas.add(pictures.sha256(part, element.get(R + "embed")))
-            elif element.tag == V + "imagedata":
-                shas.add(pictures.sha256(part, element.get(R + "id")))
+            for key, value in element.attrib.items():
+                if key.startswith(R):
+                    shas.add(pictures.sha256(part, value))
         shas.discard(None)
         keys = tuple(key for key in node.attrib if _local(key) in _ALT_ATTRS + ("alt",))
-        if len(shas) == 1 and keys:
-            links[node] = (keys, shas.pop())
+        if shas and keys:
+            # One picture: its sha256. Several (a group, or an SVG with its raster): all of them, sorted; the alt
+            # text follows the most restrictive decision among them (DD-64).
+            links[node] = (keys, shas.pop() if len(shas) == 1 else tuple(sorted(shas)))
     return links
 
 

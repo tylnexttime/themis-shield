@@ -82,12 +82,19 @@ def _parse(stdout: bytes, code: int, breached: bool) -> Extraction:
 
 
 def _sha(value: list):
-    """A picture's sha256 from the child's answer (64 lowercase hex), or None."""
+    """A picture's sha256 from the child's answer (64 lowercase hex), or None; a list of them (a surface of several
+    pictures, DD-64) as a tuple."""
     if not value or value[0] is None:
         return None
+    if isinstance(value[0], list) and value[0]:
+        return tuple(_sha([item]) if isinstance(item, str) else _malformed() for item in value[0])
     if not (isinstance(value[0], str) and len(value[0]) == 64 and all(c in "0123456789abcdef" for c in value[0])):
         raise FormatError(TOO_COSTLY)                      # a malformed answer is never a pass
     return value[0]
+
+
+def _malformed():
+    raise FormatError(TOO_COSTLY)
 
 
 def _run_posix(command, env, request: bytes, limits: Limits):
