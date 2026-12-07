@@ -84,6 +84,15 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
 
 ### Pictures in `themis vet`: one decision per picture (`[pictures] mode`, 07/12/2026)
 
+- **Adversarial review of the clean package and the picture modes (review 4, 08/12/2026, 16 findings; fixed on
+  candidate/0.6-next, `tests/test_review4_*.py`):** a marking stamped only in a withheld picture now still keeps the
+  document local; the package manifest carries no hash of any input (it was an offline oracle for the replaced
+  values); a picture carried as text (data: URI, base64, hex) holds the document, or blocks it in block mode;
+  withholding a PDF page withholds its text layer too; every picture unit needs a decision; only a numbered marker
+  `⟦IMG:n⟧` travels for a withheld picture; resolutions are bound to the checked text and picture decisions to the
+  release; malformed resolutions files are refused; the package is checked before anything is written. Open: the
+  vetting record's input hashes (DD-62), alt text not tagged to its picture (DD-63).
+
 - **`[pictures] mode`** (`assist`, `review`, `block`; [docs/FORMATS.md](docs/FORMATS.md), "Pictures"). The adapters now
   report every picture as a unit (its sha256 and size, and which OCR text came from it; for a PDF, the page as
   rendered). **`review`**: each picture is held for a person (`ASK:picture-held:<reason>`) and decided by its sha256 in

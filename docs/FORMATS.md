@@ -119,7 +119,7 @@ One zip, written on request, with three members in a fixed order:
 
 | Member | `themis vet DIR ... --package` (`<out>/clean-package.zip`) | `themis extract FILE --package OUT.zip` |
 |---|---|---|
-| `manifest.json` | per document: number (`doc-0001`), decision, reason codes, input and derived sha256, how many surfaces; the release id and hash; the versions (themis, Python, package format, OCR model hashes). Value-free: checked against every protected value, like the vetting record | the input's sha256, size and format, whether every part was read, the parts held and why, the versions |
+| `manifest.json` | per document: number (`doc-0001`), decision, reason codes, the derived sha256 (never a hash of the input: beside the de-identified text it would let anyone confirm a guessed name or brute-force a short held text; review 4, R4-02), how many surfaces; the release id and hash; the versions (themis, Python, package format, OCR model hashes). Value-free: checked against every protected value, like the vetting record | the input's sha256, size and format, whether every part was read, the parts held and why, the versions |
 | `surfaces.jsonl` | one line per surface of every **released** document, **de-identified**: document, surface number, address, kind, text | one line per surface, **not de-identified** |
 | `clean.md` | the released documents, one section each, de-identified | the text package, with a first line saying it is NOT de-identified |
 
@@ -128,7 +128,8 @@ One zip, written on request, with three members in a fixed order:
 - **Cut back into surfaces exactly or not at all:** the de-identified text is cut by replaying the substitution's own
   replacements over the rendered layout; if a replacement crosses a surface boundary, or the pieces do not join back
   into exactly the released document, that document stays one surface (`cut_into_surfaces: false`).
-- **Deterministic:** fixed member names (never a name from the input), a fixed timestamp, fixed permissions, sorted
+- **Deterministic** (through the API with the same codebook; `themis vet` refuses an existing codebook file, so two CLI
+  runs never share one and their packages differ in the placeholders): fixed member names (never a name from the input), a fixed timestamp, fixed permissions, sorted
   JSON keys, no run time or machine name. The same input gives the same bytes; for vet, the same input **and the same
   codebook** (placeholders are keyed by the release's codebook).
 - `themis extract --package` takes one file and never writes over an existing file.
@@ -155,7 +156,7 @@ Decided by Chris, 06/12/2026, in this order:
 |---|---|---|
 | `assist` (**default**) | Quarantined locally; OCR plus a local vision model pre-vet each picture: sort it (no text and no person / text found / face, signature or ID-like) and pre-fill the redaction boxes | **goes through every picture**; the model only sorts and suggests, it never clears anything |
 | `review` | Quarantined locally and shown to the Operator, with no model pre-vetting | goes through every picture |
-| `block` | The picture never leaves the machine. The package marks where it was (`⟦IMG:3f2a⟧ picture withheld`), and the document's text still goes | none needed for the pictures |
+| `block` | The picture never leaves the machine. The package marks where it was (`⟦IMG:1⟧ picture withheld`, numbered as the record lists the document's pictures), and the document's text still goes | none needed for the pictures |
 
 If the local vision model is not available, `assist` falls back to `review` (a person still clears every picture),
 never to releasing anything. With no Operator available (an unattended batch), pictures stay held.
@@ -175,7 +176,8 @@ never to releasing anything. With no Operator available (an unattended batch), p
 - **Redaction is destructive, never an overlay.** A box drawn as a layer on top of the original can be removed; the
   released image is re-rendered from pixels with the region replaced, then re-encoded.
 - **Metadata is always stripped** (EXIF, XMP, IPTC: GPS position, camera serial, author, thumbnails that still show
-  the unredacted picture). Before stripping, it is read as metadata surfaces, so detection sees it.
+  the unredacted picture). Before stripping, it is to be read as metadata surfaces, so detection sees it (not built:
+  no EXIF, XMP or PNG text chunk is read from a picture today; only PDF XMP streams are).
 - **The original never travels and is never left in plain files.** Quarantined originals are kept in the encrypted
   local vault (the codebook's own SQLite, AES-GCM, as for text values), keyed by the picture's placeholder. A plain
   "inputs" folder of sensitive pictures would be the biggest leak on the machine. Restoration on the way back swaps
@@ -205,19 +207,29 @@ picture's printed tokens resolve exactly like a text placeholder.
     `ocr-low-confidence`, `image-too-large`, `image-not-decodable`, `ocr-unavailable`, `picture-frames-not-read`,
     `image` for an EMF/WMF/SVG). A person decides each one in the resolutions file, by the sha256 the record lists:
     `"pictures": {"<sha256>": {"decision": "clear" | "withhold", "by_role": "...", "note": "..."}}` (beside
-    `"documents"`). The same picture anywhere in the release takes the same decision. A document is released only
-    when every picture in it has a decision **and** its text is resolved as before (a document resolution alone does
-    not release undecided pictures). A decision for a sha256 not in the release is ignored, and a check in part 6
-    says how many.
+    `"documents"`), with `"release_id"` naming this release (a file for another release is refused; review 4, R4-11).
+    The same picture anywhere in the release takes the same decision; two entries for one picture, any key given
+    twice, or a file that is not a JSON object are refused. Every picture unit needs a decision, also one with no hold
+    of its own (`ASK:picture-held:undecided`). A document is released only when every picture in it has a decision
+    **and** its text is resolved as before. For a document with pictures, the resolution must also name the
+    `checked_sha256` the record lists (the text actually checked after the picture decisions): a resolution given
+    under other picture decisions is stale and ignored (R4-06). A decision for a sha256 not in the release is
+    ignored, and a check in part 6 says how many.
   - `block`: every picture is withheld with no person needed (`by_role` `mode:block`); a decision file's picture
     decisions are not used. The document's text still goes through the normal decision (it can still be ASK or
     BLOCK for its own reasons).
 - **Withheld** (by a person, or by `block`): the picture's OCR text is left out of what is checked and released, and
-  `⟦IMG:<first 4 hex of sha256>⟧ picture withheld` stands where it was (at its first OCR text, or under "pictures
-  withheld" when it had none). **Cleared**: its OCR text stays in the package and is de-identified like any text.
+  `⟦IMG:n⟧ picture withheld` stands where it was (n = the picture's number in the record's list for the document; no
+  address and no hash bits travel: R4-09). For a PDF page that is a unit, everything drawn on the page goes with it:
+  its text layer (visible or invisible), annotations and links (R4-04). **Markings are read before any picture
+  decision**, from the package as read: a SECRET stamped only in a withheld picture still keeps the document local
+  (R4-01). **Cleared**: its OCR text stays in the package and is de-identified like any text.
   Pictures themselves never travel in vet: it releases the text package only. The marker is put in after
-  substitution (a sentinel stands in while the text is checked); if the sentinels did not come through intact, the
-  document is BLOCKed (`BLOCK:substitution-failed`).
+  substitution (a sentinel of three private-use characters, no word, stands in while the text is checked); if the
+  sentinels did not come through intact, the document is BLOCKed (`BLOCK:substitution-failed`).
+- **A picture in text form is no unit** (a data: URI, a base64 or hex image in a text, a JSON value or an XML part):
+  nobody can clear or withhold it alone, so it holds the document for a person (`ASK:file-parts-not-read:
+  embedded-picture`), or blocks it in `block` mode (`BLOCK:embedded-picture`), whatever its case or line breaks.
 - **The record stays value-free.** Each picture is listed under its document (index) by sha256, size, reasons and
   decision (and the deciding role and note, as for document resolutions); never its name, part path, address or
   text. The document's own sha256 is the package as read, so it does not change when picture decisions change.
@@ -225,8 +237,9 @@ picture's printed tokens resolve exactly like a text placeholder.
 **Not built:** the local vision model (`assist` proper); the Operator's **redact** and **replace with text**
 decisions (they need the vision model or a review screen: the resolutions file refuses them with that reason);
 quarantining originals in the codebook vault (the originals simply stay where they are, and vet never copies them);
-releasing a picture file itself; stripping metadata from a released picture (no picture is released, and metadata is
-read as text surfaces today). **Not identified:** a PDF page that was not rendered (OCR not installed, or
+releasing a picture file itself; stripping metadata from a released picture (no picture is released) and reading a
+picture's own metadata (EXIF, XMP, PNG text chunks) as text; tagging a picture's alt text to the picture, so that
+withholding it withholds the alt text too (DEV-DEBT). **Not identified:** a PDF page that was not rendered (OCR not installed, or
 `page-too-large`) has no sha256, so it stays a plain held part (`ASK:file-parts-not-read:<reason>`) needing a
 document resolution, in every mode.
 
