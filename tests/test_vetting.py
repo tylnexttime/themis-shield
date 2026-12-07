@@ -304,7 +304,8 @@ def test_a_word_file_with_a_picture_goes_to_a_person_never_released(tmp_path):
     _, _, record = run(tmp_path, docs=docs)
     item = by_index(record)[1]
     assert item["decision"] == "ASK"
-    assert any(reason.startswith("ASK:file-parts-not-read:") for reason in item["reasons"])
+    # 07/12/2026 (picture modes): a picture is held as a unit for its own decision, not as an unread part.
+    assert any(reason.startswith("ASK:picture-held:") for reason in item["reasons"])
 
 
 def test_a_word_files_author_is_found_and_substituted(tmp_path):

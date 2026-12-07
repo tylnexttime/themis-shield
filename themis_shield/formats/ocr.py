@@ -127,13 +127,14 @@ def ocr_image(image, max_pixels: int | None = None) -> list[tuple[str, float]]:
     return [(text, score) for _, _, text, score in lines]
 
 
-def add_ocr(result: Extraction, address: str, lines: list[tuple[str, float]]) -> None:
+def add_ocr(result: Extraction, address: str, lines: list[tuple[str, float]], picture: str | None = None) -> None:
     if not lines:
         return
-    result.add(f"{address} (OCR)", "\n".join(text for text, _ in lines), "ocr")
+    result.add(f"{address} (OCR)", "\n".join(text for text, _ in lines), "ocr", picture)
     low = [score for _, score in lines if score < MIN_LINE_SCORE]
     if low:
-        result.hold(f"{address} ({len(low)} of {len(lines)} lines below {MIN_LINE_SCORE})", "ocr-low-confidence")
+        result.hold(f"{address} ({len(low)} of {len(lines)} lines below {MIN_LINE_SCORE})", "ocr-low-confidence",
+                    picture)
 
 
 def is_image(data: bytes) -> bool:
@@ -141,53 +142,68 @@ def is_image(data: bytes) -> bool:
 
 
 # ---------------------------------------------------------------------------------------------------- pictures as files
+def _file_sha256(path: Path) -> tuple[str, int]:
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
 def extract_image(path: Path, limits: Limits) -> Extraction:
     result = Extraction("image")
+    sha, size = _file_sha256(path)       # the picture as a unit (themis vet decides per picture, by sha256)
+    picture = result.add_picture(sha, size, "picture")
     reason = available()
     if reason:
-        result.hold("picture", reason)
+        result.hold("picture", reason, picture)
         return result
-    if path.stat().st_size > limits.max_member_bytes:
-        result.hold("picture", "image-too-large")
+    if size > limits.max_member_bytes:
+        result.hold("picture", "image-too-large", picture)
         return result
     try:
-        add_ocr(result, "picture", ocr_image(path.read_bytes(), limits.max_image_pixels))
+        add_ocr(result, "picture", ocr_image(path.read_bytes(), limits.max_image_pixels), picture)
     except PictureTooLarge:
-        result.hold("picture", "image-too-large")
+        result.hold("picture", "image-too-large", picture)
         return result
     except Exception:              # an undecodable or hostile picture is held, never a crash
-        result.hold("picture", "image-not-decodable")
+        result.hold("picture", "image-not-decodable", picture)
         return result
-    result.hold("picture", "picture-not-checked")
+    result.hold("picture", "picture-not-checked", picture)
     try:                           # a multi-page TIFF or an animated GIF: only frame 1 was OCR'd (review 2, R2-23)
         from PIL import Image
         with Image.open(path) as image:
             frames = getattr(image, "n_frames", 1)
         if frames > 1:
-            result.hold(f"picture frames 2 to {frames}", "picture-frames-not-read")
+            result.hold(f"picture frames 2 to {frames}", "picture-frames-not-read", picture)
     except Exception:
-        result.hold("picture frames", "image-not-decodable")
+        result.hold("picture frames", "image-not-decodable", picture)
     return result
 
 
 def ocr_embedded_images(archive, result: Extraction, limits: Limits) -> None:
-    """OCR every picture an Office/ODF/Power BI adapter reported, so text inside pictures is checked too."""
+    """OCR every picture an Office/ODF/Power BI adapter reported, so text inside pictures is checked too. Every
+    picture becomes a unit (sha256 and size), also one OCR cannot read (an EMF, an SVG) or when OCR is not installed."""
     reason = available()
     for item in list(result.unreadable):
-        if item.reason != "image" or not IMAGE_EXT.search(item.address):
-            continue
-        if reason:
-            item.reason = reason
+        if item.reason != "image":
             continue
         try:
             data = archive.read(item.address)
         except KeyError:
             continue
+        item.picture = result.add_picture(hashlib.sha256(data).hexdigest(), len(data), item.address)
+        if not IMAGE_EXT.search(item.address):
+            continue                     # EMF, WMF, SVG: held as "image" (not OCR'd), but identified
+        if reason:
+            item.reason = reason
+            continue
         if len(data) > limits.max_member_bytes or not is_image(data):
             item.reason = "image-not-decodable"
             continue
         try:
-            add_ocr(result, item.address, ocr_image(data, limits.max_image_pixels))
+            add_ocr(result, item.address, ocr_image(data, limits.max_image_pixels), item.picture)
             item.reason = "picture-not-checked"
         except PictureTooLarge:
             item.reason = "image-too-large"
@@ -290,13 +306,23 @@ def extract_pdf_here(path: Path, limits: Limits) -> Extraction:  # noqa: C901
             try:
                 # Annotations and form fields drawn: a stamp, a signature or a FreeText box shows what it shows.
                 bitmap = page.render(scale=scale, draw_annots=True, may_draw_forms=True)
+                picture = None
                 try:
                     suffix = " (scanned)" if needs_ocr else " pictures" if images else " annotation appearances"
-                    add_ocr(result, f"page {number}{suffix}", ocr_image(bitmap.to_pil()))
+                    pil = bitmap.to_pil()
+                    if needs_ocr or images:
+                        # The unit for a PDF is the page as rendered: sha256 over its pixels (PDFium renders the
+                        # same page to the same pixels), size = the rendered bytes.
+                        pixels = pil.tobytes()
+                        picture = result.add_picture(
+                            hashlib.sha256(f"{pil.mode} {pil.width}x{pil.height}\n".encode() + pixels).hexdigest(),
+                            len(pixels), where)
+                        del pixels
+                    add_ocr(result, f"page {number}{suffix}", ocr_image(pil), picture)
                 finally:
                     bitmap.close()
                 if needs_ocr or images:
-                    result.hold(where, "picture-not-checked")
+                    result.hold(where, "picture-not-checked", picture)
             except Exception:          # a page that cannot be rendered or read is held, never a crash
                 result.hold(where, "page-not-rendered")
             page.close()

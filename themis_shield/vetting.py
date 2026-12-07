@@ -34,6 +34,16 @@ from . import __version__
 SCHEMA_VERSION = "1"
 ROUTES = ("cloud-deidentified", "local-only")
 RESOLUTIONS = ("release", "exclude")
+# Pictures (docs/FORMATS.md, "Pictures"). assist needs a local vision model that is not built yet: it applies review.
+PICTURE_MODES = ("assist", "review", "block")
+PICTURE_DECISIONS = ("clear", "withhold")
+PICTURE_DECISIONS_NOT_BUILT = ("redact", "replace-with-text")     # need the vision model or a review screen
+ASSIST_FALLBACK = ("assist needs a local vision model, which is not built yet: review applies instead (a person "
+                   "decides every picture; nothing is released on a model's word)")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+# Stands where a withheld picture was while the text is checked and substituted (the real marker, with the
+# placeholder brackets, is put in afterwards: substitution would escape brackets that came in with the text).
+WITHHELD_SENTINEL = "Picture withheld here (themis)."
 TEXT_SUFFIXES = (".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".html", ".htm", ".log")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}")
 _ROLE = re.compile(r"[A-Za-z][A-Za-z0-9 .,&()/-]{0,79}")
@@ -140,6 +150,20 @@ class DocumentOutcome:
     resolution: dict | None = None
     derived_sha256: str | None = None
     marking: str | None = None
+    pictures: list[dict] = field(default_factory=list)   # sha256, bytes, reasons, decision: never a name or content
+
+    @property
+    def pictures_undecided(self) -> int:
+        return sum(1 for item in self.pictures if item["decision"] is None)
+
+    @property
+    def unresolved(self) -> bool:
+        """An ASK nobody resolved, or one released by a person while a picture in it still has no decision."""
+        if self.decision != "ASK":
+            return False
+        if self.resolution is None:
+            return True
+        return self.resolution["resolution"] == "release" and self.pictures_undecided > 0
 
     def view(self) -> dict:
         return {
@@ -147,7 +171,7 @@ class DocumentOutcome:
             "decision": self.decision,
             "reasons": list(self.reasons), "findings_by_label": dict(sorted(self.label_counts.items())),
             "resolution": self.resolution, "derived": self.derived_sha256 is not None,
-            "derived_sha256": self.derived_sha256,
+            "derived_sha256": self.derived_sha256, "pictures": [dict(item) for item in self.pictures],
         }
 
 
@@ -168,7 +192,7 @@ def build_record(
     for item in documents:
         labels.update(item.label_counts)
     asks = [item for item in documents if item.decision == "ASK"]
-    unresolved = [item.index for item in asks if item.resolution is None]
+    unresolved = [item.index for item in asks if item.unresolved]
     derived = [item for item in documents if item.derived_sha256 is not None]
     return {
         "schema": "themis-shield/vetting-record", "schema_version": SCHEMA_VERSION,
@@ -269,6 +293,9 @@ def render_markdown(record: Mapping[str, Any]) -> str:
         f"typed tier {'on' if gate.get('typed_tier') else 'off'}, false-positive catalogue "
         f"{'on' if gate.get('fp_catalogue') else 'off'}, known-miss register {'on' if gate.get('known_miss') else 'off'}",
         f"- Synthetic-only deployment: {'yes' if gate.get('synthetic_only') else 'no'}",
+        f"- Pictures: mode `{(gate.get('pictures') or {}).get('configured')}`, applied as "
+        f"`{(gate.get('pictures') or {}).get('applied')}`"
+        + (f" ({gate['pictures']['fallback']})" if (gate.get("pictures") or {}).get("fallback") else ""),
         f"- Decisions: RELEASE {p3['decisions']['RELEASE']} · ASK {p3['decisions']['ASK']} · "
         f"BLOCK {p3['decisions']['BLOCK']}",
         "- Findings by type (counts): " + (", ".join(f"{k} {v}" for k, v in p3["findings_by_label"].items()) or "none"),
@@ -285,6 +312,14 @@ def render_markdown(record: Mapping[str, Any]) -> str:
             f"| {resolution['resolution'] + ' by ' + resolution['by_role'] if resolution else '-'} "
             f"| {'yes' if item['derived'] else 'no'} |"
         )
+    pictures = [(item["index"], picture) for item in p3["documents"] for picture in item.get("pictures") or ()]
+    if pictures:
+        lines += ["", "Pictures (by sha256 and size only; a person's decision is keyed by the sha256):", "",
+                  "| Document | Picture sha256 | Bytes | Reasons | Decision |", "|---|---|---|---|---|"]
+        for index, picture in pictures:
+            decision = (f"{picture['decision']} by {picture['by_role']}" if picture["decision"] else "**held**")
+            lines.append(f"| {index} | `{picture['sha256']}` | {picture['bytes']} | "
+                         f"{', '.join(picture['reasons']) or '-'} | {decision} |")
     if p3["unresolved_asks"]:
         lines += ["", f"**Unresolved ASKs:** documents {', '.join(map(str, p3['unresolved_asks']))}. The record stays "
                       "incomplete until a person resolves each one."]
@@ -430,6 +465,13 @@ def _release_files(folder: Path):
     return sorted(found, key=lambda item: item[0].relative_to(folder).as_posix())
 
 
+class ReleaseItem(tuple):
+    """(relative path, text or None, held parts), plus ``extraction``: the adapters' Extraction for an adapted file
+    (its pictures as units, for the picture decisions), None for a plain text file. Compares as the plain tuple."""
+
+    extraction = None
+
+
 def read_release(folder: Path) -> list[tuple]:
     """(relative path, text or None, held parts) for every file under the folder, sorted.
 
@@ -437,7 +479,8 @@ def read_release(folder: Path) -> list[tuple]:
     its text package is checked like any document, and the reason codes of parts it could not read (pictures,
     a Power BI data model, residue in a database) travel as the third element, so the document is held for an
     Operator (ASK) even if detection finds nothing. text None = the file could not be read at all (BLOCK); the
-    third element then holds the fixed reason. Reason codes are fixed literals, never names or content.
+    third element then holds the fixed reason. Reason codes are fixed literals, never names or content. Each item
+    also carries the adapters' Extraction (``item.extraction``), so vet_release can decide pictures one by one.
     """
     from .formats import FormatError, extract, render
     folder = Path(folder)
@@ -447,7 +490,7 @@ def read_release(folder: Path) -> list[tuple]:
     root = folder.resolve()
     for path, link in _release_files(folder):
         relative = path.relative_to(folder).as_posix()
-        text, parts = None, ()
+        text, parts, extraction = None, (), None
         if link:
             # A link (symlink, junction, hard link) can point anywhere: ~/.ssh, another person's folder, or back into
             # the release (every file read once per level: R2-18). Never followed, never read.
@@ -483,8 +526,10 @@ def read_release(folder: Path) -> list[tuple]:
                     text = render(extraction)
                     parts = tuple(sorted({item.reason for item in extraction.unreadable}))
                 except FormatError as error:
-                    text, parts = None, (str(error),)
-        result.append((relative, text, parts))
+                    text, parts, extraction = None, (str(error),), None
+        item = ReleaseItem((relative, text, parts))
+        item.extraction = extraction if text is not None else None
+        result.append(item)
     if not result:
         raise VettingError("release folder is empty")
     return result
@@ -510,6 +555,86 @@ def load_resolutions(path: Path | None) -> dict[int, dict]:
     return result
 
 
+def load_picture_decisions(path: Path | None) -> dict[str, dict]:
+    """``{"pictures": {"<sha256>": {"decision": "clear"|"withhold", "by_role": ..., "note": ...}}}``, in the same
+    resolutions file. One decision per picture, keyed by its sha256 as the vetting record lists it: the same picture
+    (the same bytes) anywhere in the release gets the same decision. Redact and replace-with-text are designed but
+    not built (they need the local vision model or a review screen): refused with that reason."""
+    if path is None:
+        return {}
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    pictures = data.get("pictures") or {}
+    if not isinstance(pictures, dict):
+        raise VettingError("picture decisions are keyed by the picture's sha256")
+    result = {}
+    for key, value in pictures.items():
+        sha = str(key).strip().lower()
+        if not _SHA256.fullmatch(sha) or not isinstance(value, dict):
+            raise VettingError("picture decisions are keyed by the picture's sha256")
+        decision = value.get("decision")
+        if decision in PICTURE_DECISIONS_NOT_BUILT:
+            raise VettingError(f"picture decision {decision} is not built yet (it needs the local vision model or a "
+                               "review screen); use clear or withhold")
+        if decision not in PICTURE_DECISIONS:
+            raise VettingError(f"picture decision must be one of {', '.join(PICTURE_DECISIONS)}")
+        _check(_ROLE, value.get("by_role"), "picture decision role")
+        note = value.get("note") or ""
+        if not isinstance(note, str) or len(note) > 300:
+            raise VettingError("picture decision note must be text of at most 300 characters")
+        result[sha] = {"decision": decision, "by_role": value["by_role"], "note": note}
+    return result
+
+
+def picture_mode(configured: str = "assist") -> dict:
+    """The picture mode as configured and as applied: assist (the default) applies review until the local vision
+    model exists, and the record says so."""
+    if configured not in PICTURE_MODES:
+        raise VettingError(f"[pictures] mode must be one of {', '.join(PICTURE_MODES)}")
+    return {"configured": configured, "applied": "review" if configured == "assist" else configured,
+            "fallback": ASSIST_FALLBACK if configured == "assist" else None}
+
+
+def _picture_units(extraction, applied: str, decisions: Mapping[str, dict]):
+    """(text package after the decisions, the withheld pictures in marker order, the record's picture entries, ASK
+    reasons for pictures still without a decision, hold reasons not about a picture)."""
+    from .formats import render_package
+    views, decided, withheld = [], set(), set()
+    for picture in extraction.pictures:
+        reasons = sorted({item.reason for item in extraction.unreadable if item.picture == picture.sha256})
+        if applied == "block":
+            decision = {"decision": "withhold", "by_role": "mode:block", "note": ""}
+        else:
+            decision = decisions.get(picture.sha256)
+        if decision is not None:
+            decided.add(picture.sha256)
+            if decision["decision"] == "withhold":
+                withheld.add(picture.sha256)
+        views.append({"sha256": picture.sha256, "bytes": picture.size, "reasons": reasons,
+                      "decision": decision["decision"] if decision else None,
+                      "by_role": decision["by_role"] if decision else None,
+                      "note": decision["note"] if decision else None})
+    order: list[str] = []
+
+    def marker(sha: str) -> str:
+        order.append(sha)
+        return WITHHELD_SENTINEL
+
+    text = render_package(extraction, decided=decided, withheld=withheld, marker=marker)
+    held = tuple(sorted({f"ASK:picture-held:{item.reason}" for item in extraction.unreadable
+                         if item.picture is not None and item.picture not in decided}))
+    parts = tuple(sorted({item.reason for item in extraction.unreadable if item.picture is None}))
+    return text, order, views, held, parts
+
+
+def _put_markers(derived: str, order: Sequence[str]) -> str | None:
+    """Swap each sentinel for its picture's marker; None (fail closed) when the sentinels did not survive intact."""
+    if derived.count(WITHHELD_SENTINEL) != len(order):
+        return None
+    for sha in order:
+        derived = derived.replace(WITHHELD_SENTINEL, f"\u27e6IMG:{sha[:4]}\u27e7 picture withheld", 1)
+    return derived
+
+
 def _label(finding) -> str:
     primary = getattr(finding, "primary_label", None)
     return str(getattr(primary, "value", primary) or "UNKNOWN")
@@ -526,8 +651,15 @@ def vet_release(
     config_sha256: str = "",
     gate_versions: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    pictures_mode: str = "assist",
+    picture_decisions: Mapping[str, dict] | None = None,
 ) -> dict:
     """Vet a release with the router's own pipeline; write the derived documents, the record and a local index.
+
+    Pictures (in files read through the adapters) are decided one by one (``pictures_mode``, docs/FORMATS.md):
+    review holds every picture for a person's ``picture_decisions`` (clear or withhold, by sha256); block withholds
+    every picture with no person needed; assist applies review until the local vision model exists. A withheld
+    picture's OCR text is left out of the derived document and a marker stands where it was.
 
     ``out_dir/release/`` holds the derived documents (``doc-0001.<ext>``; names never travel), ``out_dir/local-only/
     document-index.json`` maps positions back to file names and must stay with the codebook, and
@@ -546,6 +678,10 @@ def vet_release(
     if out_dir.exists() and any(out_dir.iterdir()):
         raise VettingError("output folder must be new or empty")
     resolutions = dict(resolutions or {})
+    mode = picture_mode(pictures_mode)
+    picture_decisions = dict(picture_decisions or {})
+    extractions = [getattr(item, "extraction", None) or (item[3] if len(item) > 3 else None) for item in documents]
+    seen_pictures: set[str] = set()
     documents = [(item[0], item[1], tuple(item[2]) if len(item) > 2 else ()) for item in documents]
     hashes = [sha256_text(text) if text is not None else hashlib.sha256(b"").hexdigest() + ":unreadable"
               for _, text, _parts in documents]
@@ -562,8 +698,16 @@ def vet_release(
             outcomes.append(DocumentOutcome(index, digest, 0, "BLOCK", (
                 "BLOCK:not-utf8-text" if reason == "not-utf8-text" else f"BLOCK:file-not-read:{reason}",)))
             continue
+        extraction, marker_order, picture_hold = extractions[index - 1], [], ()
+        pictures = []
+        if extraction is not None and extraction.pictures:
+            # The document's identity (digest) stays the whole package as read; what is checked and released is the
+            # package after the picture decisions (withheld pictures' OCR text left out).
+            text, marker_order, pictures, picture_hold, parts = _picture_units(extraction, mode["applied"],
+                                                                               picture_decisions)
+            seen_pictures.update(item["sha256"] for item in pictures)
         parts_hold = tuple(f"ASK:file-parts-not-read:{reason}" for reason in parts)
-        outcome = DocumentOutcome(index, digest, len(text), "BLOCK")
+        outcome = DocumentOutcome(index, digest, len(text), "BLOCK", pictures=pictures)
         outcomes.append(outcome)
         # Markings first, as on the chat path (router_flow): a local-only marking never reaches a derived release,
         # and a marking that needs a person's confirmation holds the document for ASK.
@@ -611,8 +755,12 @@ def vet_release(
         if marking_hold is not None:
             outcome.decision, outcome.reasons = "ASK", outcome.reasons + (marking_hold,)
         if parts_hold and outcome.decision != "BLOCK":
-            # Parts the adapters could not read (pictures, a data model, database residue): a person decides.
+            # Parts the adapters could not read (a data model, database residue, a picture with no identity): a
+            # person decides.
             outcome.decision, outcome.reasons = "ASK", outcome.reasons + parts_hold
+        if picture_hold and outcome.decision != "BLOCK":
+            # Pictures still without a person's decision (review): one decision per picture, by sha256.
+            outcome.decision, outcome.reasons = "ASK", outcome.reasons + picture_hold
         if outcome.decision == "ASK":
             resolution = resolutions.get(index)
             if resolution is not None and resolution["sha256"] == digest:
@@ -620,6 +768,13 @@ def vet_release(
                 if resolution["resolution"] == "exclude":
                     continue
             else:
+                continue
+            if picture_hold:
+                continue                      # released only when every picture in it has a decision
+        if marker_order:
+            derived = _put_markers(derived, marker_order)
+            if derived is None:
+                outcome.decision, outcome.reasons = "BLOCK", outcome.reasons + ("BLOCK:substitution-failed",)
                 continue
         suffix = Path(name).suffix.lower()
         # An adapted file (docx, xlsx, pdf, ...) is released as its de-identified text package, never under its own
@@ -649,6 +804,13 @@ def vet_release(
          all(resolutions[i]["sha256"] == outcomes[i - 1].sha256 for i in resolutions if 0 < i <= len(outcomes)),
          "a resolution whose hash does not match is ignored"),
     ]
+    unmatched = sorted(set(picture_decisions) - seen_pictures)
+    if mode["applied"] == "block":
+        checks.append(("picture decisions match pictures in this release", True,
+                       "mode block: every picture withheld; picture decisions are not used"))
+    else:
+        checks.append(("picture decisions match pictures in this release", not unmatched,
+                       f"{len(unmatched)} picture decisions name no picture in this release and were ignored"))
     typed = typed_settings()
     gate = {
         "version": __version__, "config_sha256": config_sha256 or None,
@@ -657,6 +819,7 @@ def vet_release(
         "fp_catalogue": getattr(router, "fp_catalogue", None) is not None,
         "known_miss": getattr(router, "known_miss", None) is not None,
         "synthetic_only": True,
+        "pictures": mode,
     }
     tokens = sorted(mapping)
     protector = getattr(vault, "_protector", None)
@@ -735,8 +898,13 @@ def main(argv: list[str] | None = None) -> int:
             raise VettingError("codebook file already exists; each release gets its own")
         documents = read_release(args.folder)
         resolutions = load_resolutions(args.resolutions)
+        decisions = load_picture_decisions(args.resolutions)
         config_path = args.config or integration.default_config_path()
         config = integration.load_config(config_path)
+        section = dict(config.get("pictures") or {})
+        if set(section) - {"mode"}:
+            raise VettingError("unknown [pictures] settings")
+        mode = picture_mode(section.get("mode", "assist"))["configured"]
         router = integration.build_router(config_path)
         startup.check_models(router)
         startup.check_canary(router)
@@ -744,7 +912,8 @@ def main(argv: list[str] | None = None) -> int:
             record = vet_release(
                 router, documents, release, args.out, resolutions=resolutions, codebook_vault=codebook,
                 config_sha256=hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
-                gate_versions=integration.configure_versions(config),
+                gate_versions=integration.configure_versions(config), pictures_mode=mode,
+                picture_decisions=decisions,
             )
     except (VettingError, startup.StartupRefused, OSError, ValueError, PermissionError) as error:
         print(f"themis vet refused: {error}", file=__import__("sys").stderr)

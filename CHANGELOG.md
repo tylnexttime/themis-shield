@@ -76,6 +76,19 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   sheet is read at about 180 MB peak; the text and surface totals still bound a file. The whole-parse limit stays as a
   backstop for what is still read whole, raised from 32 to 64 MB.
 
+### Pictures in `themis vet`: one decision per picture (`[pictures] mode`, 07/12/2026)
+
+- **`[pictures] mode`** (`assist`, `review`, `block`; [docs/FORMATS.md](docs/FORMATS.md), "Pictures"). The adapters now
+  report every picture as a unit (its sha256 and size, and which OCR text came from it; for a PDF, the page as
+  rendered). **`review`**: each picture is held for a person (`ASK:picture-held:<reason>`) and decided by its sha256 in
+  the resolutions file (`"pictures": {"<sha256>": {"decision": "clear"|"withhold", "by_role": ...}}`); a document is
+  released only when every picture in it has a decision. **`block`**: every picture is withheld with no person
+  needed, and the text still goes through its own decision. A withheld picture's OCR text is left out of the released
+  package and `⟦IMG:<4 hex>⟧ picture withheld` marks where it was. **`assist`** (the default, as designed) needs a
+  local vision model that is not built, so it applies `review` today and the record says so. The record lists each
+  picture by document index, sha256, size, reasons and decision, never its name, path or text. Not built: redact,
+  replace-with-text, keeping originals in the codebook vault.
+
 ### Qwen4 finder pair (opt-in)
 
 - **Shipped catalogue profile `qwen4-pair`** (`themis_shield/profiles/catalogue/qwen4-pair.json`): Qwen4-35B-A3B
