@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .base import Extraction, Limits, open_zip, read_other_parts, zip_xml
+from .base import Extraction, Limits, open_zip, read_other_parts, sweep_read_parts, zip_xml
 
 TEXT = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
 TABLE = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
@@ -23,7 +23,31 @@ SVG = "{urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0}"
 
 
 def _text(element) -> str:
-    return "".join(element.itertext())
+    """A paragraph's text with its line breaks, tabs and spaces (glued, "Mara Lindahl<line-break/>0412..." hid the
+    number from every pattern: R2-08). An annotation inside it is left out: it is read as its own comment."""
+    out: list[str] = []
+
+    def walk(node) -> None:
+        if node.text:
+            out.append(node.text)
+        for child in node:
+            tag = child.tag if isinstance(child.tag, str) else ""
+            if tag == TEXT + "line-break":
+                out.append("\n")
+            elif tag == TEXT + "tab":
+                out.append("\t")
+            elif tag == TEXT + "s":
+                try:
+                    out.append(" " * max(1, min(int(child.get(TEXT + "c", "1")), 100)))
+                except ValueError:
+                    out.append(" ")
+            elif tag not in (OFFICE + "annotation", OFFICE + "annotation-end"):
+                walk(child)
+            if child.tail:
+                out.append(child.tail)
+
+    walk(element)
+    return "".join(out)
 
 
 def _walk(result: Extraction, root, where: str) -> None:
@@ -35,6 +59,7 @@ def _walk(result: Extraction, root, where: str) -> None:
             while owner is not None:
                 if owner.tag == OFFICE + "annotation":
                     kind = "comment"
+                    break                # its own paragraph: no longer part of the one around the annotation
                 elif owner.tag == PRES + "notes":
                     kind = "note"
                 elif owner.tag == TABLE + "table":
@@ -76,6 +101,7 @@ def extract(path: Path, limits: Limits) -> Extraction:
                     result.add(f"document properties: {tag}", node.text, "metadata")
                 elif tag == "user-defined":
                     result.add(f"custom property: {node.get(META + 'name')}", node.text, "metadata")
+        sweep_read_parts(archive, result, frozenset(), frozenset({TEXT + "p", TEXT + "h"}))
         for name in archive.namelist():
             if _HELD.match(name) and not name.endswith("/"):
                 result.hold(name, "macro" if name.startswith("Basic/") else

@@ -46,6 +46,30 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   is refused over 32 MB before it is read, and the text and surface totals stop extraction as soon as they are crossed:
   one file peaks under about 600 MB (measured under a job memory cap), where a 256 MB part could need about 4.5 GB.
   The cost: a sheet over about 300,000 rows is refused, not read (DEV-DEBT DD-44).
+- **Second, independent review (07/12/2026; 30 findings, `tests/test_formats_review2.py` and
+  `tests/test_formats_pdf_hostile.py`, every test failing on the code before):**
+  - *Values that went out undetected:* text with a NUL between its letters (BOM-less UTF-16 with a stray byte,
+    UTF-32, a UTF-16 `.txt` in `themis vet`) is refused (`text-encoding`); one bad byte no longer turns a UTF-8 file
+    into cp1252 mojibake (decoded as UTF-8, held `text-encoding-damaged`); ODF line breaks and tabs, and Word's
+    deleted and current text, no longer glue values together; percent-encoded link targets get a decoded copy.
+  - *Small files that hung or exhausted the machine:* a linear tag-stripping fallback (was quadratic); XML nesting
+    over 256 is refused (`too-deep`; the Office walks were quadratic in it); a sheet or slide part listed many times
+    is read once (`duplicate-part-reference`); hidden-column lookup by bisection; the zip entry count is checked from
+    the end-of-directory record before zipfile builds anything; SQLite has a time budget (`over-time`); **every PDF
+    is read in a child process with a hard memory cap and a time limit** (`pdf-too-costly`: a 1.2 MB PDF whose
+    content stream inflates to 1.2 GB asked for gigabytes in-process).
+  - *Values neither read nor held:* every XML part an adapter reads now also gets one surface with the text and
+    name-carrying attributes the adapter did not take (Excel headers and footers, validation lists and prompts,
+    filter values, shared-workbook user names, personal views; Word formatting-change authors, field codes,
+    drop-down items, maths; ODF links, form values, formulas, `printed-by`), plus: modern PowerPoint comments and
+    replies, shared strings no cell uses, SQLite generated columns (never computed: their expression is read; labels
+    no longer shift) and decimal values, JSON keys with empty values and duplicate keys, XML comments, Power Query
+    package members, PDF bookmarks, link targets, form-field values, XMP metadata, annotation appearances (rendered
+    and OCR'd, or held) and pictures at any depth, frames after the first of a multi-page picture (held).
+  - *Defences tightened:* structural parts are skipped only at their real locations, and a "thumbnail" only if it is
+    a picture; duplicate member names and "folders" carrying data are refused; a binary renamed to a text extension
+    is refused; `themis vet` never walks a junction (one back into the release read every file once per level),
+    reports hard links, and blocks a file it cannot open instead of stopping the run.
 - **Streaming (branch `candidate/0.6-stream`, not merged):** Excel sheets, the shared string table and the parts no
   adapter reads itself are parsed as a stream, so the 32 MB limit no longer applies to them: a 64 MB sheet is read at
   181 MB peak; the text and surface totals still bound a file.

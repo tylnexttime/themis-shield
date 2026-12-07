@@ -58,6 +58,19 @@ cell, slide or paragraph and return a de-identified file of the same type.
 6. **The format is decided from the bytes, not the name.** The extension must agree with the file's signature (a zip
    with the right content types, an SQLite header); a mismatch is refused, not guessed.
 
+## Second review (07/12/2026)
+
+An independent reviewer that had not seen the first review found 30 problems (5 High) in this package; the fixes and
+the open rest are listed in the CHANGELOG and DEV-DEBT (DD-49 to DD-53). Two rules came out of it:
+
+7. **Every XML part an adapter reads gets a second, coarse surface** (`part <name> (text and names not read above)`,
+   kind `other`): its text that the adapter did not take, and the values of attributes that carry names, addresses
+   or free text (`author`, `userId`, `href`, `value`, `formula`, `prompt`, `tooltip`, ...). An element or attribute
+   no adapter knows about is then still checked. The cost is more text per document.
+8. **PDFs are read in a child process** with a hard memory cap (`Limits.max_pdf_child_bytes`, 1.5 GB) and a time
+   limit (`max_pdf_seconds`, 300 s): PDFium decodes a content stream whole and has no limit of its own.
+   About one second per PDF for the child to start.
+
 ## Formats
 
 | Family | Extensions | Read from | Notes |

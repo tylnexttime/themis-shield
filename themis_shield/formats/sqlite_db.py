@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 from .base import Extraction, FormatError, Limits
@@ -44,6 +45,17 @@ def extract(path: Path, limits: Limits) -> Extraction:
         # about 1 GB per row. Cap any one value, and treat the schema as untrusted (no unsafe functions in it).
         con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
         con.execute("PRAGMA trusted_schema = OFF")
+        # A time budget for the whole database (R2-19): SQLite calls this every 10,000 steps; non-zero interrupts.
+        deadline = time.monotonic() + limits.max_sql_seconds
+        out_of_time = [False]
+
+        def budget() -> int:
+            if time.monotonic() > deadline:
+                out_of_time[0] = True
+                return 1
+            return 0
+
+        con.set_progress_handler(budget, 10_000)
         try:
             objects = con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall()
         except sqlite3.DatabaseError:
@@ -64,6 +76,8 @@ def extract(path: Path, limits: Limits) -> Extraction:
             if kind != "table":
                 continue
             result.add(f"table name", name, "schema")
+            # The definition: column defaults, CHECK lists and generated-column expressions are text too.
+            result.add(f"table {name} definition", sql, "query")
             if name in virtual:
                 result.add(f"virtual table {name} definition", sql, "query")
                 continue                                      # read through its shadow tables, never its module
@@ -72,19 +86,33 @@ def extract(path: Path, limits: Limits) -> Extraction:
             if is_copy and not name.endswith("_content"):
                 result.hold(f"table {name}", "fts-index")
                 continue
-            columns = [row[1] for row in con.execute(f"PRAGMA table_info({_q(name)})")]
-            for column in columns:
-                result.add(f"table {name} column name", column, "schema")
-            blob_bytes = {}
+            # table_xinfo lists generated columns too (table_info does not, and SELECT * returns them: every label
+            # after one was shifted and the last value dropped, R2-09). A VIRTUAL generated column (hidden = 2) is
+            # computed on every read, so it is never selected: its expression is in the definition above. Stored
+            # generated columns (hidden = 3) are data in the file and are read.
             try:
-                rows = con.execute(f"SELECT * FROM {_q(name)}")
+                info = con.execute(f"PRAGMA table_xinfo({_q(name)})").fetchall()
             except sqlite3.DatabaseError:
                 result.hold(f"table {name}", "unreadable-table")
                 continue
+            columns = [row[1] for row in info if row[6] in (0, 3)]
+            for column in [row[1] for row in info]:
+                result.add(f"table {name} column name", column, "schema")
+            blob_bytes = {}
+            if not columns:
+                continue
+            try:
+                rows = con.execute(f"SELECT {', '.join(_q(c) for c in columns)} FROM {_q(name)}")
+                if [d[0] for d in rows.description] != columns:
+                    result.hold(f"table {name}", "column-mismatch")
+                    continue
+            except sqlite3.DatabaseError:
+                result.hold(f"table {name}", "over-time" if out_of_time[0] else "unreadable-table")
+                continue
             try:
                 cells = _read_rows(result, rows, name, columns, is_copy, cells, blob_bytes, limits)
-            except sqlite3.DatabaseError:           # a corrupt page or an over-long value part-way through
-                result.hold(f"table {name}", "unreadable-table")
+            except sqlite3.DatabaseError:           # a corrupt page, an over-long value or the time budget
+                result.hold(f"table {name}", "over-time" if out_of_time[0] else "unreadable-table")
             for column, size in blob_bytes.items():
                 result.hold(f"table {name} column {column} ({size} bytes of BLOB)", "blob")
     finally:
@@ -103,8 +131,8 @@ def _read_rows(result, rows, name, columns, is_copy, cells, blob_bytes, limits) 
                 parts.append(f"{column}: {value}")
             elif isinstance(value, int) and not isinstance(value, bool):
                 parts.append(f"{column}: {value}")
-            elif isinstance(value, float) and value.is_integer():
-                parts.append(f"{column}: {int(value)}")
+            elif isinstance(value, float):          # a location or an amount is personal data too (R2-22)
+                parts.append(f"{column}: {int(value) if value.is_integer() else repr(value)}")
         if cells > limits.max_cells:
             result.hold(f"table {name} from row {number}", "over-limit")
             break

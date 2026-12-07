@@ -13,7 +13,10 @@ import re
 import zipfile
 from pathlib import Path
 
-from .base import Extraction, FormatError, Limits, StopStream, open_zip, read_other_parts, stream_xml, zip_xml
+import bisect
+
+from .base import (Extraction, FormatError, Limits, StopStream, open_zip, read_other_parts, stream_xml,
+                   sweep_read_parts, zip_xml)
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -29,6 +32,9 @@ CU = "{http://schemas.openxmlformats.org/officeDocument/2006/custom-properties}"
 VT = "{http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes}"
 TC = "{http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments}"
 W15 = "{http://schemas.microsoft.com/office/word/2012/wordml}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+# Text the adapters read themselves; sweep_read_parts adds everything else in the parts they read.
+_COVERED = frozenset({W + "t", W + "delText", W + "instrText", M + "t", A + "t", S + "t", S + "v", S + "f"})
 
 _MEDIA = re.compile(r"(^|/)(media|embeddings|activeX|oleObject)[^/]*/|\.bin$|vbaProject", re.IGNORECASE)
 
@@ -101,8 +107,15 @@ def _text_of(element, parents, para_tag: str, text_tags: tuple[str, ...]) -> str
                 out.append(node.text)
         elif node.tag in (W + "tab", A + "tab"):
             out.append("\t")
-        elif node.tag in (W + "br", A + "br"):
+        elif node.tag in (W + "br", A + "br", W + "cr"):
             out.append("\n")
+        elif node.tag == W + "noBreakHyphen":
+            out.append("-")
+        elif node.tag == W + "sym":                 # a symbol-font character: keep the number apart from its neighbours
+            try:
+                out.append(chr(int(node.get(W + "char", "20"), 16)))
+            except (ValueError, OverflowError):
+                out.append(" ")
     return "".join(out)
 
 
@@ -111,7 +124,10 @@ def _word_part(result: Extraction, root, address: str, kind: str) -> None:
     parents = _parents(root)
     authors = set()
     for number, para in enumerate(root.iter(W + "p"), start=1):
-        text = _text_of(para, parents, W + "p", (W + "t", W + "delText", W + "instrText"))
+        # Current and deleted text apart: glued together, a number changed into another reads as one long number
+        # that no pattern matches (R2-08).
+        text = _text_of(para, parents, W + "p", (W + "t", W + "instrText", M + "t"))
+        deleted = _text_of(para, parents, W + "p", (W + "delText",))
         owner, inside = parents.get(para), []
         while owner is not None:
             if owner.tag in (W + "tc", W + "txbxContent", W + "ins", W + "del"):
@@ -120,11 +136,12 @@ def _word_part(result: Extraction, root, address: str, kind: str) -> None:
         k = "revision" if any(t in ("ins", "del") for t in inside) else kind
         where = " (table cell)" if "tc" in inside else " (text box)" if "txbxContent" in inside else ""
         result.add(f"{address} paragraph {number}{where}", text, k)
+        if deleted.strip():
+            result.add(f"{address} paragraph {number}{where} (deleted text)", deleted, "revision")
     for node in root.iter():
-        if node.tag in (W + "ins", W + "del", W + "comment", W + "moveFrom", W + "moveTo"):
-            for attr in (W + "author", W + "initials"):
-                if node.get(attr):
-                    authors.add(node.get(attr))
+        for attr in (W + "author", W + "initials"):        # every revision kind carries them, formatting changes too
+            if node.get(attr):
+                authors.add(node.get(attr))
         if _local(node.tag) == "docPr":
             for attr in ("descr", "title", "name"):
                 if node.get(attr) and not re.fullmatch(r"(Picture|Image|Text Box|Graphic|Chart) \d+", node.get(attr)):
@@ -153,6 +170,7 @@ def extract_docx(path: Path, limits: Limits) -> Extraction:
                 result.add("people (comment authors)", person.get(W15 + "author"), "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
+        sweep_read_parts(archive, result, _COVERED)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
 
@@ -173,15 +191,23 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
             result.add(f"defined name {dn.get('name')}", dn.text, "formula")
             result.add("defined name", dn.get("name"), "schema")
         counter = _CellCounter()
+        used: set[int] = set()
+        seen_parts: set[str] = set()
+        streamed: set[str] = {"xl/sharedStrings.xml"}
         for sheet in workbook.iter(S + "sheet"):
             name, state = sheet.get("name", "?"), sheet.get("state", "visible")
             label = f'sheet "{name}"' + ("" if state == "visible" else f" ({state})")
             result.add(f"{label} name", name, "hidden" if state != "visible" else "schema")
             part = rels.get(sheet.get(R + "id"))
+            if part in seen_parts:          # a sheet part listed many times is read once (R2-04)
+                result.hold(label, "duplicate-part-reference")
+                continue
+            seen_parts.add(part)
             if not part or part not in archive.namelist():
                 result.hold(label, "sheet-missing")
                 continue
-            _stream_sheet(archive, part, label, state, shared, counter, result, limits)
+            streamed.add(part)
+            _stream_sheet(archive, part, label, state, shared, used, counter, result, limits)
             for rid, target in _rels(archive, part).items():
                 if "comments" in target and target in archive.namelist():
                     _xlsx_comments(archive, target, label, result)
@@ -196,8 +222,13 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
                 for person in root.iter() if root is not None else ():
                     if person.get("displayName"):
                         result.add("people (comment authors)", person.get("displayName"), "metadata")
+        for index, text in enumerate(shared):       # strings no cell uses still hold what was once typed (R2-11)
+            if index not in used and text.strip():
+                result.add(f"shared string {index} (no cell uses it)", text, "copy")
         properties(archive, result)
         unreadable_parts(archive, result)
+        # Streamed parts are swept while they stream (_stream_sheet); never parsed whole a second time.
+        sweep_read_parts(archive, result, _COVERED, skip=frozenset(streamed))
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
 
@@ -225,19 +256,40 @@ def _shared_strings(archive, limits: Limits) -> list[str]:
     return shared
 
 
-def _stream_sheet(archive, part, label, state, shared, counter, result, limits) -> None:
-    """One worksheet, streamed row by row and cell by cell (DD-44): memory depends on the largest cell, not the sheet."""
-    hidden_cols: list[tuple[int, int]] = []
+def _stream_sheet(archive, part, label, state, shared, used, counter, result, limits) -> None:
+    """One worksheet, streamed row by row and cell by cell (DD-44): memory depends on the largest cell, not the sheet.
+    What is outside the cells (headers and footers, validation lists, filters, hyperlinks: review 2, R2-11) is swept
+    as it streams, into one surface for the part, as sweep_read_parts does for parts read whole."""
+    from .base import ELEMENT_ATTRS, NAME_ATTRS
+    raw_hidden: list[tuple[int, int]] = []
+    hidden_cols: list = [None]                       # merged lazily (cols come before the rows)
     header: dict[str, str] = {}
     row: dict = {"hidden": False, "r": None, "parts": [], "chars": 0}
+    other: list[str] = []
+    other_chars = [0]
 
-    def on_start(element, _stack):
+    def keep_other(text: str) -> None:
+        other.append(text)
+        other_chars[0] += len(text)
+        if other_chars[0] > limits.max_text_chars:
+            raise FormatError("too-much-text")
+
+    def on_start(element, stack):
+        local = element.tag.rsplit("}", 1)[-1] if isinstance(element.tag, str) else ""
+        for key, value in element.attrib.items():
+            name = key.rsplit("}", 1)[-1]
+            if (name in NAME_ATTRS or name in ELEMENT_ATTRS.get(local, ())) and value.strip():
+                keep_other(value.strip())
         if element.tag == S + "row":
             row.update(hidden=element.get("hidden") in ("1", "true"), r=element.get("r"), parts=[], chars=0)
         elif element.tag == S + "col" and element.get("hidden") in ("1", "true"):
-            hidden_cols.append((_int(element.get("min")), _int(element.get("max"))))
+            raw_hidden.append((_int(element.get("min")), _int(element.get("max"))))
+            hidden_cols[0] = None
 
-    def on_end(element, _stack):
+    def on_end(element, stack):
+        if element.tag != S + "c" and not any(e.tag == S + "c" for e in stack) and element.tag not in _COVERED:
+            if element.text and element.text.strip():
+                keep_other(element.text.strip())
         if element.tag == S + "c":
             counter.cells += 1
             if counter.cells > limits.max_cells:
@@ -246,7 +298,7 @@ def _stream_sheet(archive, part, label, state, shared, counter, result, limits) 
                 result.hold(f"{label} from row {row['r']}", "over-limit")
                 raise StopStream
             col, number = _cell_ref(element.get("r"))
-            value = _cell_value(element, shared)
+            value = _cell_value(element, shared, used)
             formula = element.find(S + "f")
             if formula is not None and formula.text:
                 result.add(f"{label}!{element.get('r')} formula", formula.text, "formula")
@@ -254,8 +306,9 @@ def _stream_sheet(archive, part, label, state, shared, counter, result, limits) 
                 return
             if number == 1:
                 header[col] = value
-            index = _col_index(col)
-            hidden = row["hidden"] or any(low <= index <= high for low, high in hidden_cols)
+            if hidden_cols[0] is None:
+                hidden_cols[0] = _merge_ranges(raw_hidden)
+            hidden = row["hidden"] or _in_ranges(_col_index(col), hidden_cols[0])
             text = f"{element.get('r')} {header.get(col, col)}: {value}" + (" (hidden)" if hidden else "")
             row["parts"].append(text)
             row["chars"] += len(text)
@@ -270,7 +323,28 @@ def _stream_sheet(archive, part, label, state, shared, counter, result, limits) 
                        "hidden" if state != "visible" or current["hidden"] else "body")
             current["parts"] = []
 
-    stream_xml(archive, part, on_start, on_end, keep={S + "c"})
+    try:
+        stream_xml(archive, part, on_start, on_end, keep={S + "c"})
+    finally:
+        if other:
+            result.add(f"part {part} (text and names not read above)", "\n".join(other), "other")
+
+
+def _merge_ranges(ranges) -> tuple[list[int], list[int]]:
+    """Sorted, merged (low, high) ranges as two lists, for a bisect per cell (R2-17: a scan per cell was quadratic)."""
+    merged: list[list[int]] = []
+    for low, high in sorted(r for r in ranges if r[0] <= r[1]):
+        if merged and low <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], high)
+        else:
+            merged.append([low, high])
+    return [m[0] for m in merged], [m[1] for m in merged]
+
+
+def _in_ranges(index: int, ranges: tuple[list[int], list[int]]) -> bool:
+    lows, highs = ranges
+    at = bisect.bisect_right(lows, index) - 1
+    return at >= 0 and index <= highs[at]
 
 
 def _int(value) -> int:
@@ -287,7 +361,7 @@ def _col_index(col: str) -> int:
     return n
 
 
-def _cell_value(c, shared: list[str]) -> str | None:
+def _cell_value(c, shared: list[str], used: set[int] | None = None) -> str | None:
     kind = c.get("t")
     if kind == "inlineStr":
         return "".join(t.text or "" for t in c.iter(S + "t"))
@@ -296,9 +370,13 @@ def _cell_value(c, shared: list[str]) -> str | None:
         return None
     if kind == "s":
         try:
-            return shared[int(v.text)]
+            index = int(v.text)
+            text = shared[index]
         except (ValueError, IndexError):
             return None
+        if used is not None:
+            used.add(index)
+        return text
     if kind == "b":
         return None
     return v.text
@@ -340,8 +418,18 @@ def extract_pptx(path: Path, limits: Limits) -> Extraction:
                 names[author.get("id")] = author.get("name")
                 result.add("comment author", author.get("name"), "metadata")
                 result.add("comment author initials", author.get("initials"), "metadata")
+        modern = zip_xml(archive, "ppt/authors.xml")           # Microsoft 365 comment authors
+        for author in modern.iter() if modern is not None else ():
+            if author.get("name"):
+                names[author.get("id")] = author.get("name")
+                result.add("comment author", author.get("name"), "metadata")
         slides = [rels.get(s.get(R + "id")) for s in presentation.iter(P + "sldId")]
+        seen_parts: set[str] = set()
         for number, part in enumerate(slides, start=1):
+            if part in seen_parts:          # one slide part listed many times is parsed once (R2-04)
+                result.hold(f"slide {number}", "duplicate-part-reference")
+                continue
+            seen_parts.add(part)
             root = zip_xml(archive, part) if part else None
             if root is None:
                 result.hold(f"slide {number}", "slide-missing")
@@ -358,11 +446,15 @@ def extract_pptx(path: Path, limits: Limits) -> Extraction:
                     comments = zip_xml(archive, target)
                     for cm in comments.iter() if comments is not None else ():
                         if _local(cm.tag) == "cm":
-                            text = "".join(t.text or "" for t in cm.iter() if _local(t.tag) == "text")
+                            # Legacy comments keep their text in p:text; Microsoft 365 ("modern") comments and their
+                            # replies in a:t under a text body (R2-10).
+                            text = " ".join((t.text or "").strip() for t in cm.iter()
+                                            if (_local(t.tag) == "text" or t.tag == A + "t") and t.text)
                             result.add(f"slide {number} comment", text, "comment")
                             if cm.get("authorId") in names:
                                 result.add(f"slide {number} comment author", names[cm.get("authorId")], "metadata")
         properties(archive, result)
         unreadable_parts(archive, result)
+        sweep_read_parts(archive, result, _COVERED)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result

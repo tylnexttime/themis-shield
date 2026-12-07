@@ -24,6 +24,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -326,6 +327,33 @@ def render_markdown(record: Mapping[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------------------------------------------------
+def _release_files(folder: Path):
+    """(path, link reason or None) for every file under the folder, sorted, without following any link: a symlink or
+    junction (file or directory) is reported, never entered; a file with more than one hard link is reported too."""
+    found = []
+    pending = [Path(folder)]
+    while pending:
+        directory = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            found.append((Path(directory), "os-error"))
+            continue
+        for entry in entries:
+            path = Path(entry.path)
+            try:
+                if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
+                    found.append((path, "link"))
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(path)
+                elif entry.is_file(follow_symlinks=False):
+                    # os.stat, not entry.stat(): on Windows a DirEntry's st_nlink is always 0.
+                    found.append((path, "hard-link" if os.stat(path, follow_symlinks=False).st_nlink > 1 else None))
+            except OSError:
+                found.append((path, "os-error"))
+    return sorted(found, key=lambda item: item[0].relative_to(folder).as_posix())
+
+
 def read_release(folder: Path) -> list[tuple]:
     """(relative path, text or None, held parts) for every file under the folder, sorted.
 
@@ -341,19 +369,29 @@ def read_release(folder: Path) -> list[tuple]:
         raise VettingError("release folder not found")
     result = []
     root = folder.resolve()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+    for path, link in _release_files(folder):
         relative = path.relative_to(folder).as_posix()
         text, parts = None, ()
-        inside = path.resolve().is_relative_to(root)
-        if path.is_symlink() or not inside:
-            # A link (symlink or junction) can point anywhere: ~/.ssh, another person's folder. Never followed.
-            result.append((relative, None, ("link",) if inside else ("link-outside-release",)))
+        if link:
+            # A link (symlink, junction, hard link) can point anywhere: ~/.ssh, another person's folder, or back into
+            # the release (every file read once per level: R2-18). Never followed, never read.
+            try:
+                inside = path.resolve().is_relative_to(root)
+            except OSError:
+                inside = False
+            result.append((relative, None, (link,) if inside else ("link-outside-release",)))
             continue
         if path.suffix.lower() in TEXT_SUFFIXES:
             try:
                 text = path.read_bytes().decode("utf-8-sig")
             except UnicodeDecodeError:
                 text, parts = None, ("not-utf8-text",)
+            except OSError:                   # locked or vanished: this file is blocked, the run goes on (R2-29)
+                text, parts = None, ("os-error",)
+            if text is not None and text.count("\x00") > max(4, len(text) // 100):
+                # UTF-16 without a byte-order mark decodes as "UTF-8" with a NUL between letters: no pattern would
+                # match, and the values would be released (R2-01).
+                text, parts = None, ("text-encoding",)
         else:
             try:
                 extraction = extract(path)
