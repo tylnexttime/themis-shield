@@ -63,8 +63,8 @@ cell, slide or paragraph and return a de-identified file of the same type.
    U+2060 and U+FEFF, from every surface's text and address, in every format (`Extraction.add`, the PDF child's
    answer, the file name). A value that is readable only once they are dropped (a UTF-16 value read byte by byte,
    a name split by zero-width spaces) is checked as the reader will see it. Offsets, character counts and the clean
-   package are all taken from the cleaned text. One side effect: a form feed or vertical tab between two words now
-   joins them.
+   package are all taken from the cleaned text. Form feed, vertical tab and the four C0 separators (U+001C to
+   U+001F) divide words, so they become a space instead: two words are never joined into one a detector does not see.
 
 ## Second review (07/12/2026)
 
