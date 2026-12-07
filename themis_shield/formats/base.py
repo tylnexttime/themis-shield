@@ -524,14 +524,32 @@ def _decode_8bit(data: bytes) -> tuple[str, bool]:
 # ------------------------------------------------------------------------------------------------------------ render
 def render(extraction: Extraction) -> str:
     """One text package. Every surface sits under its address; unreadable parts are listed at the end."""
-    lines = [f"=== file ({extraction.format}) ==="]
-    for surface in extraction.surfaces:
-        lines.append(f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})"))
-        lines.append(surface.text)
+    return render_with_layout(extraction)[0]
+
+
+def render_with_layout(extraction: Extraction) -> tuple[str, list[tuple[int | None, str, int, int]]]:
+    """render(), plus where each piece sits in it: (surface index or None, role, start, end), covering the whole
+    text in order. Roles: "head" (the file line), "address", "text" (a surface's text), "sep" (a newline), "tail"
+    (the parts-not-read list). The clean package uses it to cut a de-identified text back into its surfaces."""
+    pieces: list[tuple[int | None, str, str]] = [(None, "head", f"=== file ({extraction.format}) ===")]
+    for index, surface in enumerate(extraction.surfaces):
+        pieces.append((None, "sep", "\n"))
+        pieces.append((index, "address",
+                       f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})")))
+        pieces.append((None, "sep", "\n"))
+        pieces.append((index, "text", surface.text))
     if extraction.unreadable:
-        lines.append("=== parts not read (the file is held) ===")
-        lines.extend(f"- {item.address}: {item.reason}" for item in extraction.unreadable)
-    return "\n".join(lines) + "\n"
+        tail = ["=== parts not read (the file is held) ==="]
+        tail.extend(f"- {item.address}: {item.reason}" for item in extraction.unreadable)
+        pieces.append((None, "sep", "\n"))
+        pieces.append((None, "tail", "\n".join(tail)))
+    pieces.append((None, "sep", "\n"))
+    layout, text, cursor = [], [], 0
+    for index, role, value in pieces:
+        layout.append((index, role, cursor, cursor + len(value)))
+        text.append(value)
+        cursor += len(value)
+    return "".join(text), layout
 
 
 # ------------------------------------------------------------------------------------------- parts no adapter reads

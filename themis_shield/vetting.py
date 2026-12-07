@@ -430,7 +430,7 @@ def _release_files(folder: Path):
     return sorted(found, key=lambda item: item[0].relative_to(folder).as_posix())
 
 
-def read_release(folder: Path) -> list[tuple]:
+def read_release(folder: Path, layouts: dict | None = None) -> list[tuple]:
     """(relative path, text or None, held parts) for every file under the folder, sorted.
 
     Plain text files are read as before. Any other file goes through the file adapters (docs/FORMATS.md, OCR first):
@@ -439,7 +439,8 @@ def read_release(folder: Path) -> list[tuple]:
     Operator (ASK) even if detection finds nothing. text None = the file could not be read at all (BLOCK); the
     third element then holds the fixed reason. Reason codes are fixed literals, never names or content.
     """
-    from .formats import FormatError, extract, render
+    from .formats import FormatError, extract
+    from .formats.base import render_with_layout
     folder = Path(folder)
     if not folder.is_dir():
         raise VettingError("release folder not found")
@@ -480,7 +481,13 @@ def read_release(folder: Path) -> list[tuple]:
             else:
                 try:
                     extraction = extract(path)    # the adapters reopen the path to read; the guard keeps it this file
-                    text = render(extraction)
+                    # The file's own name never travels in a vetted release (documents are numbered; the name is in
+                    # local-only/document-index.json): its "file name" surface is dropped here. themis extract keeps it.
+                    extraction.surfaces = [s for s in extraction.surfaces
+                                           if not (s.kind == "name" and s.address == "file name")]
+                    text, layout = render_with_layout(extraction)
+                    if layouts is not None:          # where each surface sits, for the clean package
+                        layouts[relative] = (layout, [surface.kind for surface in extraction.surfaces])
                     parts = tuple(sorted({item.reason for item in extraction.unreadable}))
                 except FormatError as error:
                     text, parts = None, (str(error),)
@@ -526,6 +533,8 @@ def vet_release(
     config_sha256: str = "",
     gate_versions: Mapping[str, Any] | None = None,
     now: datetime | None = None,
+    layouts: Mapping[str, tuple] | None = None,
+    package: bool = False,
 ) -> dict:
     """Vet a release with the router's own pipeline; write the derived documents, the record and a local index.
 
@@ -553,7 +562,7 @@ def vet_release(
     conversation_id = f"vet-{release_hash[:16]}"
     vault = router.vault if codebook_vault is None else codebook_vault
     allocator = TokenAllocator(conversation_id, vault)
-    outcomes, derived_texts, checks = [], {}, []
+    outcomes, derived_texts, checks, cuts = [], {}, [], {}
     unreadable = 0
     for index, ((name, text, parts), digest) in enumerate(zip(documents, hashes), 1):
         if text is None:
@@ -601,7 +610,9 @@ def vet_release(
             for item in evidence.findings
         )
         try:
-            derived = substitute(text, findings, allocator).tokenised_text
+            substituted = substitute(text, findings, allocator)
+            derived = substituted.tokenised_text
+            cuts[index] = (text, substituted.replacements)
         except (SubstitutionError, PermissionError):
             outcome.decision, outcome.reasons = "BLOCK", outcome.reasons + ("BLOCK:substitution-failed",)
             continue
@@ -685,7 +696,40 @@ def vet_release(
     }, indent=1, ensure_ascii=False), encoding="utf-8")
     (out_dir / "vetting-record.json").write_text(serialised + "\n", encoding="utf-8")
     (out_dir / "vetting-record.md").write_text(markdown, encoding="utf-8")
+    if package:
+        _write_clean_package(out_dir, release, record, outcomes, documents, derived_texts, cuts, layouts or {},
+                             originals)
     return record
+
+
+def _write_clean_package(out_dir, release, record, outcomes, documents, derived_texts, cuts, layouts, originals):
+    """out_dir/clean-package.zip (docs/FORMATS.md, "The clean package"): the released documents only, cut back into
+    their surfaces where that is exact; the manifest is checked against every protected value, like the record."""
+    from .formats.package import build_vet_package, split_derived, write_zip
+    docs = []
+    for outcome, (name, _text, _parts) in zip(outcomes, documents):
+        released = derived_texts.get(outcome.index)
+        surfaces = None
+        if released is not None and name in layouts and outcome.index in cuts:
+            original, replacements = cuts[outcome.index]
+            layout, kinds = layouts[name]
+            surfaces = split_derived(original, released[1], replacements, layout, kinds)
+        docs.append({"index": outcome.index, "decision": outcome.decision, "reasons": outcome.reasons,
+                     "input_sha256": outcome.sha256, "derived_sha256": outcome.derived_sha256,
+                     "derived": released[1] if released is not None else None, "surfaces": surfaces})
+    members = build_vet_package(docs, {
+        "release_id": record["part3_run"]["derived"]["release_id"],
+        "release_sha256": record["part3_run"]["derived"]["release_sha256"],
+    })
+    assert_value_free(members["manifest.json"], originals)
+    for text in (members["surfaces.jsonl"], members["clean.md"]):
+        verify_no_originals_in_package(text, originals)
+    (out_dir / "clean-package.zip").write_bytes(write_zip(members))
+
+
+def verify_no_originals_in_package(text: str, originals) -> None:
+    from .substitute import verify_no_originals
+    verify_no_originals(text, originals)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -725,6 +769,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="a related register id (use case, change request); repeatable")
     parser.add_argument("--resolutions", type=Path, default=None, help="a person's ASK resolutions (JSON)")
     parser.add_argument("--config", type=Path, default=None)
+    parser.add_argument("--package", action="store_true",
+                        help="also write clean-package.zip: manifest, surfaces and clean text of the released documents")
     args = parser.parse_args(argv)
     from . import integration, startup
 
@@ -733,7 +779,8 @@ def main(argv: list[str] | None = None) -> int:
                               tuple(args.reference))
         if args.codebook.exists():
             raise VettingError("codebook file already exists; each release gets its own")
-        documents = read_release(args.folder)
+        layouts: dict = {}
+        documents = read_release(args.folder, layouts)
         resolutions = load_resolutions(args.resolutions)
         config_path = args.config or integration.default_config_path()
         config = integration.load_config(config_path)
@@ -744,7 +791,7 @@ def main(argv: list[str] | None = None) -> int:
             record = vet_release(
                 router, documents, release, args.out, resolutions=resolutions, codebook_vault=codebook,
                 config_sha256=hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
-                gate_versions=integration.configure_versions(config),
+                gate_versions=integration.configure_versions(config), layouts=layouts, package=args.package,
             )
     except (VettingError, startup.StartupRefused, OSError, ValueError, PermissionError) as error:
         print(f"themis vet refused: {error}", file=__import__("sys").stderr)
