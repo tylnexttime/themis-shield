@@ -19,8 +19,10 @@ then does one of three things:
 > advises. Justitia wears a blindfold; Themis doesn't, and that's the point. The gate is the one part that has to see
 > everything. The cloud is the part that ends up blindfolded.
 
-**Status: v0.5.0, preview; it failed its fresh split (split H).** What comes next, and how it will be tested:
-[docs/ROADMAP.md](docs/ROADMAP.md).
+**Status: the 0.6 candidate (branch `candidate/0.6`, not yet tagged), preview.** Until 0.6 is tagged,
+`themis --version` prints **0.5.1**; that is expected. 0.5.0 failed its fresh split (split H); 0.6 adds file reading
+(`themis vet`, `themis extract`) and an opt-in Qwen4 finder pair, neither evaluated on a fresh split. What comes next,
+and how it will be tested: [docs/ROADMAP.md](docs/ROADMAP.md).
 - **0.5.0 (14/11/2026):** everything since 0.4.0 is development work. **Split H, its fresh test, was run on
   14/11/2026 and 0.5.0 fails its rule** on the same three conditions as 0.4.0 on split G: sensitive recall 0.913
   (limit 0.95), friction 0.278 (limit 0.15) and over-redaction 27 look-alikes above the control; nothing was released
@@ -54,7 +56,7 @@ then does one of three things:
 
 ---
 
-- [Why](#why) · [So what](#so-what) · [Words we use](#words-we-use) · [What v0.2 lets you do](#what-v02-lets-you-do) ·
+- [Why](#why) · [So what](#so-what) · [Words we use](#words-we-use) · [What it lets you do](#what-it-lets-you-do) ·
   [What it does not do yet](#what-it-does-not-do-yet)
 - [How it works](#how-it-works) · [Quick start](#quick-start) · [Claude Code hooks](#claude-code-hooks) ·
   [Evaluation](#evaluation) · [Back ends](#back-ends-llamacpp-marian-strata) · [Next](#next)
@@ -122,7 +124,7 @@ themis-shield builds that idea into a complete, open, auditable round trip that 
   `-ncmoe N` keeps the experts of N layers in system RAM, which is how a 26B model fits an 8 GB GPU. The KV cache is
   the model's working memory for the context.
 
-## What v0.2 lets you do
+## What it lets you do
 
 - **Run a privacy-gated chat assistant locally.** `themis serve` starts a web app on `127.0.0.1`, opened with a
   one-use code. It shows what was found and what was sent, holds each cloud job until the Operator approves it (with one
@@ -151,7 +153,8 @@ themis-shield builds that idea into a complete, open, auditable round trip that 
     both;
   - Perplexity's [PII-Tracer](https://huggingface.co/perplexity-ai/PII-Tracer) on the CPU;
   - local Gemma 4 finders via [llama.cpp](https://github.com/ggml-org/llama.cpp), with label definitions and
-    indirect-phrasing examples (prompt v2);
+    indirect-phrasing examples (prompt v2); or, opt-in in 0.6, the Qwen4 finder pair with prompt v3.1
+    ([Choosing the finder pair](#choosing-the-finder-pair-gemma-default-or-qwen4-opt-in));
   - propagation (the same name again, in tables, as initials, in other casing) and an allow-list built from your
     organisation profile.
 - **Check classification markings first.** Profile-driven: `generic` (CONFIDENTIAL, RESTRICTED, DO NOT SHARE, …)
@@ -300,7 +303,7 @@ Read this section before you rely on anything above.
   runs the exact-value check on the translated body (the `system` text included) and translates the reply back, so
   restoration is shared; it refuses tool use. The front door is still Chat Completions only. Claude Code is supported
   through hooks instead.
-- **Text only.** No file uploads yet (PDF, Word, images).
+- **Files through `themis vet` and `themis extract` only.** The chat path and the `/v1` API take text only.
 - **No central register.** The register is a local SQLite store; transport, authentication and synchronisation to a
   shared service are skeletons. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) lists every module that is still a
   skeleton.
@@ -362,30 +365,57 @@ to, because it hands text back to another program. [docs/ARCHITECTURE.md](docs/A
 
 ## Quick start
 
-**Requirements:**
-- Python 3.12.
-- Windows 10 or 11; other platforms are untested.
-- For the full stack: an NVIDIA GPU with 8 GB of VRAM, 32 GB of RAM, llama.cpp's `llama-server`, and the model
-  weights below.
+**Requirements** (read all of them before step 1; the memory ones are not optional):
+- Windows 10 or 11 (other platforms are untested); Python 3.12 from python.org with the `py` launcher (the Microsoft
+  Store Python has no `py`; 3.13 has not been tried); Git (a fresh Windows has none).
+- For the full stack: an NVIDIA GPU with 8 GB of VRAM, of which **about 7.6 GB must be free** when the gate loads a
+  finder (see "GPU memory" below), llama.cpp's `llama-server`, and the model weights (step 2).
+- **32 GB of RAM and a fixed minimum pagefile of about 16 GB.** On a 32 GB machine a system-managed pagefile is not
+  enough: Windows grows it only when an allocation passes the limit, and the gate refuses to load a finder before it
+  allocates, so the limit never grows. Setting it needs an administrator and a restart: System > About > Advanced
+  system settings > Performance Settings > Advanced > Virtual memory > Change; clear "Automatically manage", choose
+  the system drive, Custom size, Initial size 16384 MB, Maximum size at least 16384 MB, Set, OK, restart. This applies
+  to the default Gemma pair as well as the Qwen4 pair. It is required, **not yet shown to be sufficient**: no run with a
+  fixed pagefile has been made, and the gate's other memory test (available RAM) is not changed by it
+  ([Memory requirements](#memory-requirements-of-the-finder-pairs); DEV-DEBT DD-54).
+- Disk: the default pair's model files and PII-Tracer take about 17.6 GB (Gemma 4 E4B 5.0 GB, Gemma 4 26B 11.4 GB,
+  PII-Tracer 1.2 GB), plus the Python packages (PyTorch is the largest); the optional Qwen4 pair needs about 32 GB
+  more. By default all of it goes under `%LOCALAPPDATA%` on the system drive (step 2 says how to put it elsewhere).
 
-**1. Install.**
+**GPU memory.** The gate loads one finder at a time and needs its estimate plus 0.5 GB of the GPU free: 7.6 GB for the
+default Gemma 26B (4.0 GB for Gemma E4B), 7.3 GB for Gemma 26B on the Qwen4 pair, 7.1 GB for Qwen4. On an 8 GB card
+that leaves almost nothing for anything else: run the display on the integrated GPU where there is one (laptops
+usually do), close games, video and GPU-accelerated browsers, and keep OCR on the CPU while finders run
+(`THEMIS_OCR_DEVICE=cpu`, below). `nvidia-smi` shows what is using the card. If too little is free, every document is
+blocked (`not enough memory: free VRAM below model budget`).
+
+**1. Install.** Clone into a short path (for example `C:\themis-shield`). The `--branch` below is the 0.6 candidate;
+once 0.6 is released, use its tag instead.
 
 ```powershell
-git clone https://github.com/tylnexttime/themis-shield
-cd themis-shield
+git clone --branch candidate/0.6 https://github.com/tylnexttime/themis-shield C:\themis-shield
+cd C:\themis-shield
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,tracer]"   # tracer = PII-Tracer (torch, transformers)
 .\.venv\Scripts\python.exe -m pip install -e ".[ocr]"          # optional: PDFs and text inside pictures
 .\.venv\Scripts\python.exe -m pytest                             # offline test suite, about a minute
-.\.venv\Scripts\themis.exe --version
+.\.venv\Scripts\themis.exe --version                            # 0.5.1 until 0.6 is tagged
 ```
+
+Every command here calls the venv's programs by path. If you activate the venv first (`.\.venv\Scripts\Activate.ps1`),
+the bare `themis` and `hf` work too, as some other documents write them. If pip reports a Windows long-path error
+while installing PyTorch, clone into a shorter path, or have an administrator enable long paths (Group Policy:
+Computer Configuration > Administrative Templates > System > Filesystem > Enable Win32 long paths). PyTorch and ONNX
+Runtime need the Microsoft Visual C++ 2015-2022 Redistributable (x64); install it if `import torch` fails with a DLL
+load error.
 
 The `ocr` extra (RapidOCR 3.9.2 with the PP-OCRv6 models in its wheel, ONNX Runtime, pypdfium2, Pillow; all
 Apache-2.0, MIT or BSD) is needed to read PDFs at all and to read text inside pictures; without it, a PDF is refused
 and a picture is held as `ocr-unavailable`. Nothing is downloaded at run time: the model files are pinned by sha256
 (`themis extract --ocr-status` shows them). On Windows it installs the DirectML build of ONNX Runtime, which uses the
-GPU when one is there; set `THEMIS_OCR_DEVICE=cpu` to keep OCR on the CPU (for example while a finder model holds the
-GPU). About 160 MB of disk (measured on Windows, numpy included).
+GPU when one is there and keeps its GPU memory until the process ends. **With an 8 GB GPU, set
+`THEMIS_OCR_DEVICE=cpu` for `themis serve` and `themis vet`**, which load finder models on the same GPU; leave OCR on
+the GPU only for `themis extract`. About 160 MB of disk (measured on Windows, numpy included).
 
 The suite skips the live cloud test. To run it, put `ANTHROPIC_API_KEY` in your environment and run
 `pytest tests/test_cloud_live.py --run-cloud`. It makes real API calls on your account with three invented documents,
@@ -403,35 +433,93 @@ looks for:
 %LOCALAPPDATA%\themis-shield\models\pii-tracer\                         PII-Tracer folder
 ```
 
+The Hugging Face command `hf` comes with `huggingface_hub`, which the `tracer` extra installs into the venv (if
+`.\.venv\Scripts\hf.exe` is missing, run `.\.venv\Scripts\python.exe -m pip install huggingface_hub`). It is not on
+the PATH unless the venv is activated, so call it by path:
+
 ```powershell
-$M = "$env:LOCALAPPDATA\themis-shield\models"
-hf download unsloth/gemma-4-E4B-it-GGUF gemma-4-E4B-it-Q4_K_M.gguf --local-dir $M
-hf download unsloth/gemma-4-26B-A4B-it-GGUF gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf --local-dir $M
-hf download perplexity-ai/PII-Tracer --local-dir "$M\pii-tracer"
+$HF = ".\.venv\Scripts\hf.exe"
+$M  = "$env:LOCALAPPDATA\themis-shield\models"
+& $HF download unsloth/gemma-4-E4B-it-GGUF gemma-4-E4B-it-Q4_K_M.gguf --local-dir $M
+& $HF download unsloth/gemma-4-26B-A4B-it-GGUF gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf --local-dir $M
+& $HF download perplexity-ai/PII-Tracer --revision <commit you reviewed> --local-dir "$M\pii-tracer"
 ```
 
-The llama-server build comes from [ggml-org/llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases); pick
-the CUDA build for your GPU. Sources:
+If a download answers 401 or 403, open the model page, accept its terms, then run `& $HF auth login` with a read
+token from your Hugging Face account settings. The token stays in your user profile; themis never reads it.
+
+The llama-server build comes from [ggml-org/llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases). Unpack
+the **whole** Windows CUDA zip into `%LOCALAPPDATA%\themis-shield\engine\`: `llama-server.exe` needs the DLLs beside
+it. Choose the CUDA version your NVIDIA driver supports (`nvidia-smi` shows the highest CUDA version it supports),
+and if the release has a separate `cudart-...` zip for that CUDA version, unpack it into the same folder (b12994's
+CUDA 13.5 build had one: `cudart-llama-bin-win-cuda-13.5-x64.zip`). Test the engine before starting themis:
+`& "$env:LOCALAPPDATA\themis-shield\engine\llama-server.exe" --version` must print its build number. On a managed
+machine, ask your ICT team whether unsigned programs may run from `%LOCALAPPDATA%` (AppLocker, WDAC or Defender
+attack-surface-reduction rules often block them; the start is then refused with `CANARY_FAILED`); if not, put the
+engine in a permitted folder and set `engine_path` in a runtime settings file (below). Sources:
 - [unsloth/gemma-4-E4B-it-GGUF](https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF)
 - [unsloth/gemma-4-26B-A4B-it-GGUF](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF); UD-IQ4_XS with
   `-ncmoe 20` is the larger alternative
 - [perplexity-ai/PII-Tracer](https://huggingface.co/perplexity-ai/PII-Tracer)
 
 PII-Tracer's model code runs with `trust_remote_code`. themis loads only your local copy (`local_files_only`,
-safetensors). Read the folder's Python files before first use, and record the revision you reviewed in
-`[detection] tracer_artefact_manifest_id`. To keep the files elsewhere, point a runtime settings file at your own
-folders.
+safetensors). Download a specific revision (`--revision <commit>`, the commit id shown on the repository's "Files and
+versions" page), read the folder's Python files before first use, then put that commit id in
+`[detection] tracer_artefact_manifest_id`, for example `"perplexity-ai/PII-Tracer@<40-hex commit>"`. (For a folder
+downloaded without `--revision`, the commit is the first line of each file under
+`pii-tracer\.cache\huggingface\download\*.metadata`.) The gate does not check this value: it is recorded with results,
+so a placeholder left in it records nothing (DEV-DEBT DD-61).
+
+To keep the engine and models elsewhere (they need about 18 GB, or about 50 GB with the Qwen4 pair), write a runtime
+settings file, for example `config\runtime.json`:
+
+```json
+{"engine_path": "D:/themis/engine/llama-server.exe", "models_dir": "D:/themis/models"}
+```
+
+and set `[runtime] settings_file = "config/runtime.json"` (a relative path is read from the folder you start
+themis in). `models_dir` and `engine_path` are **not** `[runtime]`
+keys in the TOML: there, only `settings_file`, `catalogue`, `engines_dir`, `marian_profiles_dir`, `marian_objective`
+and `strata_api_key_env` are read, and any other key is ignored without a word (DEV-DEBT DD-56). With a different
+`models_dir`, PII-Tracer is looked up in `<models_dir>\pii-tracer` unless `[detection] tracer_model_directory` says
+otherwise. The settings file is JSON and refuses keys it does not know; its keys are the fields of `RuntimeSettings`
+in `themis_shield/runtime/settings.py`: `engine_path`, `models_dir`, `catalogue_file`, `data_dir`, `gpu_index`,
+`engines_dir`, `role_models`, `marian_profiles_dir`, `marian_objective`, `strata_api_key_env` and the timing keys
+listed there.
 
 **Optional: the Qwen4 finder pair** (not the default; see [Choosing the finder pair](#choosing-the-finder-pair-gemma-default-or-qwen4-opt-in)).
 It needs llama.cpp **b12994** (Qwen4 needs b12969 or later) as an alternative engine, about **32 GB** more disk and
-about **7.2 GB** of GPU memory:
+about **7.2 GB** of GPU memory (7.1 GB free to load; see "GPU memory" above), and the memory requirements above apply
+to it in full:
 
-- From [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), the two **UD-IQ4_XS** files,
-  into `models\qwen4\`: `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` (20,516,282,464 bytes, the model) and
-  `-00002-of-00002.gguf` (11,520,258,240 bytes, the per-layer embedding). Keep them together; the second is read
-  lazily (mmap mode). Check both against the sha256 Hugging Face lists for them.
-- llama.cpp **b12994** (CUDA build) from the llama.cpp releases, unpacked so that
-  `<engines_dir>\engine-b12994\llama-server.exe` exists, with `[runtime] engines_dir` set to that folder.
+- From [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), two files, both **directly**
+  in `%LOCALAPPDATA%\themis-shield\models\qwen4\`, side by side:
+  - `Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf` (20,516,282,464 bytes, the model)
+  - `Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf` (11,520,258,240 bytes, the per-layer embedding, read lazily in
+    mmap mode)
+
+  ```powershell
+  & $HF download unsloth/Qwen4-35B-A3B-GGUF --include "*UD-IQ4_XS-0000?-of-00002.gguf" --local-dir "$M\qwen4"
+  Get-ChildItem "$M\qwen4" -Recurse -Filter *.gguf     # if they landed in a subfolder, move both up into qwen4\
+  Get-FileHash "$M\qwen4\*.gguf" -Algorithm SHA256     # compare with the sha256 on each file's Hugging Face page
+  ```
+
+  The files may land in a subfolder: when we downloaded them (05/12/2026) the repository kept them in a folder
+  `UD-IQ4_XS/`, and `--local-dir` keeps the repository's folders. If so, move them up:
+  `Move-Item "$M\qwen4\UD-IQ4_XS\*.gguf" "$M\qwen4\"`. A file one level too deep is refused at start
+  (`MODEL_MISSING`, naming the file); only the first file is checked at start, so a missing second file shows up
+  later, as `CANARY_FAILED` (DEV-DEBT DD-55). The sha256 of the files we used:
+  `513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c` (00001) and
+  `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (00002).
+- llama.cpp **b12994** (CUDA build), unpacked whole (every file of the zip, and its `cudart-...` zip if it has one)
+  into a folder named exactly `engine-b12994`. Simplest:
+  `%LOCALAPPDATA%\themis-shield\engine\engine-b12994\llama-server.exe`, inside the default engine folder (or inside
+  the folder of `engine_path`, if a runtime settings file sets it); then leave
+  `[runtime] engines_dir` empty. To keep engines elsewhere, set `engines_dir` to the folder that **contains**
+  `engine-b12994` (for example `engines_dir = "D:/llama"` for `D:\llama\engine-b12994\llama-server.exe`), not to
+  `engine-b12994` itself.
+- In your config: `[runtime] catalogue = "qwen4-pair"` and `[detection] finder_prompt = "v3"` (the rehearsal
+  config has both lines, commented).
 
 **3. Configure a synthetic rehearsal.**
 
@@ -464,9 +552,20 @@ runs, `themis serve --open-operator` reads `operator-token`, asks the gate for a
 and opens the browser with it. In the **Operator** tab, approve the job, then go back to the chat and re-send:
 approval never sends anything by itself. The chat session alone (from `--open`) is refused on the Operator tab.
 
-If startup is refused, the line `Themis startup refused [CODE]: …` says why: a missing model, the engine, the vault
-protector, the token, the port. `--skip-model-check` starts without local models, but every request that needs them
-is then blocked.
+If startup is refused, the line `Themis startup refused [CODE]: … (detail)` says why. The common codes:
+`MODEL_MISSING` (the detail names the file), `ENGINE_MISSING`, `TRACER_EXTRA_MISSING`, `TRACER_WEIGHTS_MISSING`,
+`VAULT_PROTECTOR_UNAVAILABLE`, `GATE_TOKEN_MISSING`, `PORT_IN_USE`, `CONFIG_REFERENCE_MISSING`, and `CANARY_FAILED`,
+which the start-up canary raises for anything it finds by actually running a detector. Its text blames weights, a
+tokenizer or a template, but most install mistakes end there too (DEV-DEBT DD-55), so read its detail:
+`stage-failed:not-enough-memory` is the memory requirement (Requirements: GPU or RAM); `stage-failed:runtime` or
+`stage-failed:target-unavailable` is usually the engine (missing DLLs or CUDA runtime, a blocked program, the second
+Qwen4 file, the Visual C++ runtime); a `pii-tracer` detail is the PII-Tracer install (torch, or the folder's
+revision). `--skip-model-check` starts without local models, but every request that needs them is then blocked.
+
+`themis runtime` (`list`, `status`) does not read `config\local.toml` (DEV-DEBT DD-57). For the Qwen4 pair, give it
+the catalogue file, and `--settings <file>` if you use a runtime settings file:
+`.\.venv\Scripts\themis.exe runtime --catalogue .\themis_shield\profiles\catalogue\qwen4-pair.json list`.
+`[runtime] engines_dir` from the TOML is not seen by it, so its view of alternative engines can differ from the gate's.
 
 Other entry points: `themis extract FILE` (what the gate reads from a file: `--summary` for counts only),
 `themis profiles` (shipped and external profiles), `themis runtime status` (models, back ends,
@@ -491,7 +590,11 @@ your Claude credentials; the hooks talk only to the local gate.
 - **Deploy** through [managed settings](https://code.claude.com/docs/en/managed-settings) with
   `allowManagedHooksOnly`. [`examples/claude-code-managed-settings.example.json`](examples/claude-code-managed-settings.example.json)
   shows the shape. It sets `"onFailure": "block"` (Claude Code 2.1.295 or later): hooks fail *open* without it.
-- **Hooks need a running `themis serve`** and its gate token.
+- **Hooks need a running `themis serve`** and its gate token, on the default port 8742 (the hooks always call
+  `http://127.0.0.1:8742` and do not follow `--port`), started by the same Windows user that runs Claude Code (the
+  hook reads `gate-token` from that user's `%LOCALAPPDATA%\themis-shield`). In the managed settings, replace `python`
+  in every command with the full path of the venv's interpreter, for example
+  `C:\themis-shield\.venv\Scripts\python.exe -m themis_shield.hooks UserPromptSubmit`.
 - **Closed by default** (`[hooks]` in the config). A prompt with personal data is blocked, and a de-identified draft
   is written to `<app data>\hooks\<session>\` (or `[hooks] drafts_dir`) for you to paste. Other prompts are refused,
   and file tools are denied. Claude Code doesn't let a hook rewrite a prompt, so the experience is "paste the draft",
@@ -725,9 +828,9 @@ optional back ends extend that.
 |---|---|---|
 | Fast finder | Gemma 4 E4B Q4_K_M | Qwen4-35B-A3B UD-IQ4_XS (mmap, 32 of 40 expert layers in system RAM) |
 | Thorough finder | Gemma 4 26B-A4B UD-IQ3_XXS | the same Gemma 26B, in mmap mode on llama.cpp b12994 |
-| Engine | your `llama-server` (we used b11760) | b12994 under `[runtime] engines_dir` |
+| Engine | your `llama-server` (we used b11760) | b12994 at `engine-b12994\llama-server.exe` inside `<app data>\engine`, or inside `[runtime] engines_dir` |
 | Finder prompt | `v2` | `v3` (the v3.1 text) recommended with this pair only |
-| Setting | none | `[runtime] catalogue = "qwen4-pair"`, `engines_dir`, `[detection] finder_prompt = "v3"` |
+| Setting | none | `[runtime] catalogue = "qwen4-pair"`, `[detection] finder_prompt = "v3"`; `engines_dir` only if the engine is not under `<app data>\engine` |
 
 The default is the pair every published split result was measured on. The Qwen4 pair with prompt v3.1 is the
 candidate for the indirect-statement limit (SECURITY.md, "Known limits"): on held-out split S (internal, synthetic) it
@@ -740,8 +843,11 @@ the pair, not a guarantee. The profile file explains every value
 change. To speed Qwen4 up, its `engine_args` can enable the model's own multi-token-prediction head
 (`--spec-type draft-mtp --spec-draft-n-max 2`: 35 to 51 tokens/s on our laptop; exact at temperature 0).
 
-**Memory requirements of the Qwen4 pair** (measured 07/12/2026 on a 32 GB laptop, Windows, one model server at a
-time, the evaluation harness as the client):
+#### Memory requirements of the finder pairs
+
+These apply to both pairs, the default Gemma pair and the opt-in Qwen4 pair (the paragraph after the list says why the
+default needs at least as much). Measured 07/12/2026 with the Qwen4 pair on a 32 GB laptop, Windows, one model server at a
+time, the evaluation harness as the client:
 
 - each finder server takes **7.9 to 8.2 GB** of private memory once loaded (Qwen4 and Gemma 26B, both mmap, with the
   fixed memory flags); the gate or evaluation process beside it about **3.3 GB**;
@@ -757,9 +863,18 @@ time, the evaluation harness as the client):
   30 seconds).
 
 So on a **32 GB machine a fixed minimum pagefile (about 16 GB, set by an administrator) is a requirement**, not a
-tuning hint, and other heavy programs should be closed during a run. The default Gemma pair needs at least as much:
-its 26B is tried in full mode first (CPU-side weights pinned; estimate 16 GB, so 18 GB must be free) and falls back to
-its mmap variant (8.5 GB) only when that is refused.
+tuning hint, and other heavy programs should be closed during a run (how to set it: [Requirements](#quick-start)). The
+default Gemma pair needs at least as much: its 26B is tried in full mode first (CPU-side weights pinned; estimate 16 GB,
+so 18 GB must be free) and falls back to its mmap variant (8.5 GB) only when that is refused.
+
+The pagefile fixes the commit half of the test only. It does not add physical RAM, so the available-RAM half is not
+fixed by it: a loaded server is refused a request when available RAM falls under 2 GB, and on the measured laptop it
+fell to 0.9 to 1.8 GB while the weights were paged in (DEV-DEBT DD-54). Until that check is changed, before a run
+close other heavy programs so that, with the gate not yet started, Task Manager > Performance > Memory shows **at
+least 16 GB Available** and **Committed at least 16 GB below its limit** (the gate about 3.3 GB, plus 12 GB to load
+Qwen4 or 11 GB for Gemma 26B on the Qwen4 pair). **No run with a fixed pagefile has been made**: it is required, not
+yet shown to be sufficient. If a run with one still blocks documents with `stage-failed:not-enough-memory`, that is
+DD-54, not a setting you have missed.
 
 ### Marian: measured launch settings for llama.cpp
 

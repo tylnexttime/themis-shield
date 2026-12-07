@@ -85,7 +85,7 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   **Memory (measured 07/12/2026):** each finder server about 8 GB private, the gate or evaluation process about 3.3
   GB; the scheduler needs 12 GB (Qwen4) or 11 GB (Gemma 26B) of both available RAM and commit headroom to load, and 2
   GB to keep serving. A system-managed pagefile does not grow in time, so on a 32 GB machine a fixed minimum pagefile
-  (about 16 GB) is a requirement (README, "Memory requirements of the Qwen4 pair"; DEV-DEBT DD-54).
+  (about 16 GB) is a requirement (README, "Memory requirements of the finder pairs"; DEV-DEBT DD-54).
 - **Alternative engines may use the model's own MTP head** (`--spec-type draft-mtp`, `--spec-draft-n-max` 1-4; the
   depth needs the type): exact at temperature 0. Measured on an 8 GB laptop GPU with Qwen4: decode 35.4 -> 51.5 tok/s
   with 2 drafted tokens. Not used for the split S figures.
@@ -99,6 +99,18 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   24 finder requests: Gemma 26B private memory 7.5 rising to 8.8 GB (12.4 GB with llama-server's defaults), Qwen4 7.4
   rising to 8.3 GB (9.6 GB), same speed. No catalogue can lift them. Both engine builds named here (b11760, b12994)
   carry both flags.
+
+### Documentation: install documents corrected after an install review (07/12/2026)
+
+- **README, the example configs, OPERATOR-GUIDE, FORMATS, VETTING-RECORD and SECURITY corrected after an install
+  review (07/12/2026, 23 findings):** the memory requirements (a fixed ~16 GB pagefile for both pairs, required but
+  not yet shown to be sufficient; 7.6 GB of free GPU memory, not "8 GB of VRAM") now come before step 1; `git clone
+  --branch candidate/0.6`; the README says `--version` prints 0.5.1 until 0.6 is tagged; `hf` called from the venv,
+  the PII-Tracer download pinned to a revision; the Qwen4 download command, its subfolder and sha256; where
+  `engine-b12994` goes and what `engines_dir` means; unpack the whole llama.cpp zip (and its cudart zip); the runtime
+  settings file for other folders; what `CANARY_FAILED` usually means; `THEMIS_OCR_DEVICE=cpu` on 8 GB GPUs; the
+  hooks' fixed port, interpreter and user; statements that contradicted 0.6. `tools/jobcap.py` (capped test runs) is
+  now in the repository. Code findings are DEV-DEBT DD-55 to DD-61; no code under `themis_shield/` changed.
 
 ### Documentation: a known limit for indirect sensitive statements (07/12/2026)
 

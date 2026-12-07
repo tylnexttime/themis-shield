@@ -15,6 +15,11 @@ browser session opened with `themis serve --open-operator`). The requester's gat
 there, so nobody approves their own job with the requester's credential. Both credentials live in the same user's
 profile: this separates roles, it does not prove that a second person approved.
 
+The console exists only when `[gate] operator_console_enabled = true` (the rehearsal config sets it; the minimal
+config does not, and `--open-operator` then fails with `OPERATOR_LAUNCH_FAILED`). While the gate runs, open it with
+`.\.venv\Scripts\themis.exe serve --open-operator` (add `--port N` if the gate was started on another port); the
+browser opens with a one-use code valid for two minutes.
+
 ## What a held job shows
 
 When the gate holds a job for a person (decision ASK), its card shows:

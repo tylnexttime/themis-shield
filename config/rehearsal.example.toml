@@ -66,14 +66,25 @@ business_timezone = "UTC"            # IANA name used for approval deadlines
 
 [runtime]
 # Empty uses the per-user defaults: <app data>/engine/llama-server and the
-# GGUF files in <app data>/models (see `themis runtime list`).
+# GGUF files in <app data>/models. To keep them elsewhere, name a JSON runtime
+# settings file here (engine_path, models_dir; README step 2): models_dir is
+# not a key of this table, and keys this table does not know are ignored.
+# (`themis runtime list` shows the built-in catalogue; it does not read this
+# file.)
 settings_file = ""
 catalogue = ""
+# catalogue = "qwen4-pair"   # opt-in Qwen4 pair: also set finder_prompt = "v3"
+#                            # below; engine at <app data>/engine/engine-b12994/
+#                            # llama-server.exe, or set engines_dir to the
+#                            # folder that CONTAINS engine-b12994
+# engines_dir = ""
 
 [detection]
 # Empty uses <app data>/models/pii-tracer.
 tracer_model_directory = ""
-# A label for the PII-Tracer weights you reviewed (recorded with results).
+# A label for the PII-Tracer weights you reviewed (recorded with results; the
+# gate does not check it). For a real review, put the commit you downloaded
+# and read, e.g. "perplexity-ai/PII-Tracer@<40-hex commit>" (README step 2).
 tracer_artefact_manifest_id = "synthetic-rehearsal"
 # The evaluated pipeline: core rules plus the Australian (TFN, Medicare, ABN,
 # USI, phones) and international (E.164 phones, IBAN) identifier packs.
@@ -81,6 +92,7 @@ rule_packs = ["core", "au", "intl"]
 # The evaluated finder context and the fictional institute's allow-list.
 finder_context = "a training and research institute"
 finder_prompt = "v2"
+# finder_prompt = "v3"   # only with catalogue = "qwen4-pair"
 institution_profile = "harbourline-eval"
 # Detection behaviour: "v0.2" (default) or "v0.1" (the evaluated v0.1
 # detection, kept as a negative control).
