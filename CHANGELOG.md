@@ -21,6 +21,12 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
 
 ### File adapters: files become addressed text the gate checks (`themis vet`, `themis extract`)
 
+- **The clean package (branch `feat/clean-package`, not merged):** `themis vet --package` and `themis extract FILE
+  --package OUT.zip` write one deterministic zip of `manifest.json`, `surfaces.jsonl` and `clean.md`; for vet, the
+  released documents only, de-identified and cut back into their surfaces, with a value-free manifest
+  ([FORMATS.md](docs/FORMATS.md), "The clean package"). Also on this branch: an adapted file's own name no longer
+  travels in a vetted release (it did, as the `file name` surface of its text package).
+
 - **New package `themis_shield/formats`** ([docs/FORMATS.md](docs/FORMATS.md)): Word, Excel, PowerPoint, OpenDocument,
   CSV/TSV, JSON/JSONL, XML, SQLite, Power BI (.pbix/.pbit), PDF and pictures become a list of surfaces with
   addresses (`sheet "Staff"!row 7`, `slide 3 speaker notes`) plus a list of parts that could not be read. Everything a

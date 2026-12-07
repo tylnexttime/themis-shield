@@ -113,6 +113,30 @@ Scanned PDFs and pictures are read **before** markings, rules or finders run, so
   trusted to have been found. Without the extras, scanned pages and pictures are held as `ocr-unavailable`; nothing
   is ever treated as empty. A picture that cannot be decoded is held (`image-not-decodable`), never a crash.
 
+## The clean package (`--package`; branch `feat/clean-package`, 07/12/2026)
+
+One zip, written on request, with three members in a fixed order:
+
+| Member | `themis vet DIR ... --package` (`<out>/clean-package.zip`) | `themis extract FILE --package OUT.zip` |
+|---|---|---|
+| `manifest.json` | per document: number (`doc-0001`), decision, reason codes, input and derived sha256, how many surfaces; the release id and hash; the versions (themis, Python, package format, OCR model hashes). Value-free: checked against every protected value, like the vetting record | the input's sha256, size and format, whether every part was read, the parts held and why, the versions |
+| `surfaces.jsonl` | one line per surface of every **released** document, **de-identified**: document, surface number, address, kind, text | one line per surface, **not de-identified** |
+| `clean.md` | the released documents, one section each, de-identified | the text package, with a first line saying it is NOT de-identified |
+
+- **Only released documents** go in; a held or blocked document is listed in the manifest (decision and reasons) and
+  nothing else.
+- **Cut back into surfaces exactly or not at all:** the de-identified text is cut by replaying the substitution's own
+  replacements over the rendered layout; if a replacement crosses a surface boundary, or the pieces do not join back
+  into exactly the released document, that document stays one surface (`cut_into_surfaces: false`).
+- **Deterministic:** fixed member names (never a name from the input), a fixed timestamp, fixed permissions, sorted
+  JSON keys, no run time or machine name. The same input gives the same bytes; for vet, the same input **and the same
+  codebook** (placeholders are keyed by the release's codebook).
+- `themis extract --package` takes one file and never writes over an existing file.
+- **Names never travel:** an adapted file's own name (its `file name` surface) is dropped before vetting, so it is in
+  neither the derived documents nor the package (it stays in `local-only/document-index.json`). Before this branch it
+  was released inside every adapted document's text package (found while building the package; candidate/0.6 needs
+  the same fix).
+
 ## How a held part is handled (`themis vet`)
 
 Detection runs on everything that was read. Parts that were not read do not block the document outright, because

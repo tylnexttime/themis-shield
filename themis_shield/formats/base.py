@@ -545,14 +545,32 @@ def _decode_8bit(data: bytes) -> tuple[str, bool]:
 # ------------------------------------------------------------------------------------------------------------ render
 def render(extraction: Extraction) -> str:
     """One text package. Every surface sits under its address; unreadable parts are listed at the end."""
-    lines = [f"=== file ({extraction.format}) ==="]
-    for surface in extraction.surfaces:
-        lines.append(f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})"))
-        lines.append(surface.text)
+    return render_with_layout(extraction)[0]
+
+
+def render_with_layout(extraction: Extraction) -> tuple[str, list[tuple[int | None, str, int, int]]]:
+    """render(), plus where each piece sits in it: (surface index or None, role, start, end), covering the whole
+    text in order. Roles: "head" (the file line), "address", "text" (a surface's text), "sep" (a newline), "tail"
+    (the parts-not-read list). The clean package uses it to cut a de-identified text back into its surfaces."""
+    pieces: list[tuple[int | None, str, str]] = [(None, "head", f"=== file ({extraction.format}) ===")]
+    for index, surface in enumerate(extraction.surfaces):
+        pieces.append((None, "sep", "\n"))
+        pieces.append((index, "address",
+                       f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})")))
+        pieces.append((None, "sep", "\n"))
+        pieces.append((index, "text", surface.text))
     if extraction.unreadable:
-        lines.append("=== parts not read (the file is held) ===")
-        lines.extend(f"- {item.address}: {item.reason}" for item in extraction.unreadable)
-    return "\n".join(lines) + "\n"
+        tail = ["=== parts not read (the file is held) ==="]
+        tail.extend(f"- {item.address}: {item.reason}" for item in extraction.unreadable)
+        pieces.append((None, "sep", "\n"))
+        pieces.append((None, "tail", "\n".join(tail)))
+    pieces.append((None, "sep", "\n"))
+    layout, text, cursor = [], [], 0
+    for index, role, value in pieces:
+        layout.append((index, role, cursor, cursor + len(value)))
+        text.append(value)
+        cursor += len(value)
+    return "".join(text), layout
 
 
 def render_package(extraction: Extraction, *, decided=frozenset(), withheld=frozenset(), marker=None) -> str:
@@ -562,29 +580,49 @@ def render_package(extraction: Extraction, *, decided=frozenset(), withheld=froz
     list, because the decision settles them. ``withheld``: the pictures withheld: the text read from them (OCR) is
     left out, and ``marker(sha256)`` stands where the picture was (at its first OCR surface; a withheld picture with
     no OCR text is listed under "pictures withheld"). Holds of pictures not decided stay listed, as in render()."""
+    return render_package_with_layout(extraction, decided=decided, withheld=withheld, marker=marker)[0]
+
+
+def render_package_with_layout(extraction: Extraction, *, decided=frozenset(), withheld=frozenset(), marker=None):
+    """render_package(), plus its layout in render_with_layout()'s form: (surface index or None, role, start, end).
+    A withheld picture's marker lines are pieces with no surface index (role "marker"): they are in the text and in the
+    clean package's clean.md, but are no surface of the file."""
     marker = marker or (lambda sha: f"picture withheld ({sha[:4]})")
-    lines = [f"=== file ({extraction.format}) ==="]
+    pieces: list[tuple[int | None, str, str]] = [(None, "head", f"=== file ({extraction.format}) ===")]
     marked: set[str] = set()
-    for surface in extraction.surfaces:
+    for index, surface in enumerate(extraction.surfaces):
         if surface.picture in withheld:
             if surface.picture not in marked:
                 marked.add(surface.picture)
-                lines.append(f"[{surface.address}] (picture)")
-                lines.append(marker(surface.picture))
+                pieces.append((None, "sep", "\n"))
+                pieces.append((None, "marker", f"[{surface.address}] (picture)\n{marker(surface.picture)}"))
             continue
-        lines.append(f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})"))
-        lines.append(surface.text)
+        pieces.append((None, "sep", "\n"))
+        pieces.append((index, "address",
+                       f"[{surface.address}]" + ("" if surface.kind == "body" else f" ({surface.kind})")))
+        pieces.append((None, "sep", "\n"))
+        pieces.append((index, "text", surface.text))
     rest = [item for item in extraction.pictures if item.sha256 in withheld and item.sha256 not in marked]
     if rest:
-        lines.append("=== pictures withheld (never released) ===")
+        lines = ["=== pictures withheld (never released) ==="]
         for item in rest:
             lines.append(f"[{item.address}] (picture)")
             lines.append(marker(item.sha256))
+        pieces.append((None, "sep", "\n"))
+        pieces.append((None, "marker", "\n".join(lines)))
     held = [item for item in extraction.unreadable if item.picture is None or item.picture not in decided]
     if held:
-        lines.append("=== parts not read (the file is held) ===")
-        lines.extend(f"- {item.address}: {item.reason}" for item in held)
-    return "\n".join(lines) + "\n"
+        tail = ["=== parts not read (the file is held) ==="]
+        tail.extend(f"- {item.address}: {item.reason}" for item in held)
+        pieces.append((None, "sep", "\n"))
+        pieces.append((None, "tail", "\n".join(tail)))
+    pieces.append((None, "sep", "\n"))
+    layout, text, cursor = [], [], 0
+    for index, role, value in pieces:
+        layout.append((index, role, cursor, cursor + len(value)))
+        text.append(value)
+        cursor += len(value)
+    return "".join(text), layout
 
 
 # ------------------------------------------------------------------------------------------- parts no adapter reads
