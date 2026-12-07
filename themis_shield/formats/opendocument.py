@@ -10,6 +10,7 @@ from __future__ import annotations
 import posixpath
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 from .base import Extraction, Limits, member_sha256, open_zip, read_other_parts, sweep_read_parts, zip_xml
 
@@ -39,22 +40,60 @@ def _alt_links(archive, root, cache: dict) -> dict:
         owner = parents.get(node)
         if owner is None:
             continue
-        shas = {_picture_sha(archive, image.get(XLINK + "href"), cache) for image in owner.iter(DRAW + "image")}
-        shas.discard(None)
+        states = [_resolve(archive, image.get(XLINK + "href"), cache) for image in owner.iter(DRAW + "image")]
+        shas = {sha for state, sha in states if state == "picture"}
+        if any(state == "unresolved" for state, _ in states):
+            shas.update(_all_pictures(archive, cache))     # R5-04 fallback: every picture of the file
         if shas:
             links[node] = shas.pop() if len(shas) == 1 else tuple(sorted(shas))
     return links
 
 
-def _picture_sha(archive, href: str | None, cache: dict) -> str | None:
-    if not href or "://" in href:
-        return None
-    name = posixpath.normpath(href).lstrip("/")
-    if not name.startswith("Pictures/") or name not in archive.NameToInfo:
-        return None
+def _resolve(archive, href: str | None, cache: dict) -> tuple[str, str | None]:
+    """("picture", its sha256), or ("other" | "external" | "unresolved" | "none", None). An xlink:href is an IRI, so
+    a conforming writer percent-encodes a space ("Pictures/photo%201.png" for the member "Pictures/photo 1.png"): the
+    href is matched exactly, else percent-decoded and with backslashes as slashes, else ignoring case (R5-04)."""
+    if not href or not href.strip():
+        return "none", None
+    if "://" in href or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", href):
+        return "external", None
+    names = archive.NameToInfo
+    candidates = []
+    for raw in dict.fromkeys((href, unquote(href))):
+        for form in dict.fromkeys((raw, raw.replace("\\", "/"))):
+            candidates.append(posixpath.normpath(form).lstrip("/"))
+    name = next((c for c in candidates if c in names), None)
+    if name is None:
+        lower = cache.get("#lower")
+        if lower is None:
+            lower = cache["#lower"] = {}
+            for member in names:
+                lower.setdefault(member.lower(), member)
+        name = next((lower[c.lower()] for c in candidates if c.lower() in lower), None)
+    if name is None:
+        return "unresolved", None
+    if not name.startswith("Pictures/") or name.endswith("/"):
+        return "other", None
+    return "picture", _sha(archive, name, cache)
+
+
+def _sha(archive, name: str, cache: dict) -> str:
     if name not in cache:
         cache[name] = member_sha256(archive, name)
     return cache[name]
+
+
+def _all_pictures(archive, cache: dict) -> tuple[str, ...]:
+    """sha256 of every picture unit of the file (each Pictures/ member)."""
+    if "#all" not in cache:
+        cache["#all"] = tuple(sorted({_sha(archive, name, cache) for name in archive.namelist()
+                                      if name.startswith("Pictures/") and not name.endswith("/")}))
+    return cache["#all"]
+
+
+def _picture_sha(archive, href: str | None, cache: dict) -> str | None:
+    state, sha = _resolve(archive, href, cache)
+    return sha if state == "picture" else None
 
 
 def _text(element) -> str:
