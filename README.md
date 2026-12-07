@@ -465,10 +465,14 @@ engine in a permitted folder and set `engine_path` in a runtime settings file (b
 PII-Tracer's model code runs with `trust_remote_code`. themis loads only your local copy (`local_files_only`,
 safetensors). Download a specific revision (`--revision <commit>`, the commit id shown on the repository's "Files and
 versions" page), read the folder's Python files before first use, then put that commit id in
-`[detection] tracer_artefact_manifest_id`, for example `"perplexity-ai/PII-Tracer@<40-hex commit>"`. (For a folder
-downloaded without `--revision`, the commit is the first line of each file under
-`pii-tracer\.cache\huggingface\download\*.metadata`.) The gate does not check this value: it is recorded with results,
-so a placeholder left in it records nothing (DEV-DEBT DD-61).
+`[detection] tracer_artefact_manifest_id`, for example `"perplexity-ai/PII-Tracer@<40-hex commit>"` with the
+brackets and their contents replaced by the commit. (For a folder downloaded without `--revision`, the commit is the
+first line of each file under `pii-tracer\.cache\huggingface\download\*.metadata`.) The value is recorded with
+results. `themis serve` and `themis vet` refuse to start with `TRACER_MANIFEST_PLACEHOLDER` while it is missing,
+empty, blank or still contains `<` or `>` (the minimal example ships `"perplexity-ai/PII-Tracer@<commit you
+reviewed>"`, so it needs this one step before its first start). The check cannot tell whether the commit exists or is
+the one you read: it only stops a value that plainly records nothing (DEV-DEBT DD-61). The rehearsal example's
+`"synthetic-rehearsal"` is accepted as a label; replace it with the commit once you have reviewed one.
 
 To keep the engine and models elsewhere (they need about 18 GB, or about 50 GB with the Qwen4 pair), write a runtime
 settings file, for example `config\runtime.json`:
@@ -530,7 +534,8 @@ $env:THEMIS_CLOUD_API_KEY = "<your key>"                        # the variable's
 
 [`config/rehearsal.example.toml`](config/rehearsal.example.toml) is a complete configuration for synthetic data.
 It turns on the switches the minimal [`config/themis.example.toml`](config/themis.example.toml) keeps off: that one
-starts but refuses every chat. It authorises the cloud and local routes, turns on the Operator console with a
+starts only after one step (set `[detection] tracer_artefact_manifest_id` to the PII-Tracer revision you reviewed,
+step 2; until then the start is refused with `TRACER_MANIFEST_PLACEHOLDER`), and then refuses every chat. It authorises the cloud and local routes, turns on the Operator console with a
 separate approver identity name (a recorded label; the approval itself needs the Operator credential), and uses the
 evaluated pipeline (rule packs `core,au,intl`, the
 `"a training and research institute"` finder context, and the fictional `harbourline-eval` profile). Every switch is
@@ -554,7 +559,8 @@ approval never sends anything by itself. The chat session alone (from `--open`) 
 
 If startup is refused, the line `Themis startup refused [CODE]: … (detail)` says why. The common codes:
 `MODEL_MISSING` (the detail names the file), `ENGINE_MISSING`, `TRACER_EXTRA_MISSING`, `TRACER_WEIGHTS_MISSING`,
-`VAULT_PROTECTOR_UNAVAILABLE`, `GATE_TOKEN_MISSING`, `PORT_IN_USE`, `CONFIG_REFERENCE_MISSING`, and `CANARY_FAILED`,
+`TRACER_MANIFEST_PLACEHOLDER` (set the reviewed PII-Tracer revision, step 2), `VAULT_PROTECTOR_UNAVAILABLE`,
+`GATE_TOKEN_MISSING`, `PORT_IN_USE`, `CONFIG_REFERENCE_MISSING`, and `CANARY_FAILED`,
 which the start-up canary raises for anything it finds by actually running a detector. Its text blames weights, a
 tokenizer or a template, but most install mistakes end there too (DEV-DEBT DD-55), so read its detail:
 `stage-failed:not-enough-memory` is the memory requirement (Requirements: GPU or RAM); `stage-failed:runtime` or

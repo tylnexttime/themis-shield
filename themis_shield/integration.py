@@ -305,6 +305,11 @@ def runtime_settings(config: Mapping[str, Any]) -> RuntimeSettings:
 
 def build_router(config_path):
     config = load_config(config_path)
+    from .startup import check_tracer_manifest
+
+    # DD-61: refuse an empty or placeholder PII-Tracer review id before anything is opened (`themis vet` builds
+    # the router here without check_config; `themis serve` has already refused it in check_config).
+    check_tracer_manifest(config)
     gate = config["gate"]
     if gate.get("synthetic_only") is not True:
         raise ValueError("synthetic-only deployment required")

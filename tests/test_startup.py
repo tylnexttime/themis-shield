@@ -20,14 +20,17 @@ SECRET_LOOKING = "SYNTHETIC-VALUE-THAT-MUST-NOT-BE-PRINTED-0042"
 GATE = (
     '[gate]\nsynthetic_only = {synthetic}\nrequester_identity = "{requester}"\n'
     'operator_identity = "{operator}"\n'
+    # DD-61: the one documented step every start needs, the reviewed PII-Tracer revision (40 hex).
+    '[detection]\ntracer_artefact_manifest_id = "perplexity-ai/PII-Tracer@{commit}"\n'
 )
+COMMIT = "0123456789abcdef" * 2 + "01234567"
 
 
 def _config(tmp_path, *, synthetic="true", requester="synthetic-requester-01",
             operator="synthetic-operator-01", extra=""):
     path = tmp_path / "gate.toml"
     path.write_text(
-        GATE.format(synthetic=synthetic, requester=requester, operator=operator) + extra,
+        GATE.format(synthetic=synthetic, requester=requester, operator=operator, commit=COMMIT) + extra,
         encoding="utf-8",
     )
     return path
