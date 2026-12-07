@@ -118,13 +118,29 @@ def ocr_image(image, max_pixels: int | None = None) -> list[tuple[str, float]]:
     result = _get_engine()(np.asarray(image))
     if result is None or getattr(result, "txts", None) is None:
         return []
-    lines = []
+    boxes = []
     for box, text, score in zip(result.boxes, result.txts, result.scores):
-        top = min(p[1] for p in box)
-        left = min(p[0] for p in box)
-        lines.append((round(top / 12), left, text, float(score)))
-    lines.sort()
-    return [(text, score) for _, _, text, score in lines]
+        ys, xs = [p[1] for p in box], [p[0] for p in box]
+        boxes.append((min(ys), max(ys), min(xs), text, float(score)))
+    return join_rows(boxes)
+
+
+def join_rows(boxes) -> list[tuple[str, float]]:
+    """The engine returns one box per word or phrase. Boxes on one visual row (a box whose vertical middle lies within
+    the row's first box) are one line, joined with spaces, left to right; the line's score is its lowest box's.
+    One line per box split a name over lines ("Signed by\\nRavi\\nExample"), and no detector saw the name."""
+    rows: list[list] = []
+    for top, bottom, left, text, score in sorted(boxes, key=lambda b: (b[0], b[2])):
+        middle = (top + bottom) / 2
+        if rows and rows[-1][0] <= middle <= rows[-1][1]:
+            rows[-1][2].append((left, text, score))
+        else:
+            rows.append([top, bottom, [(left, text, score)]])
+    lines = []
+    for _, _, items in rows:
+        items.sort()
+        lines.append((" ".join(text for _, text, _ in items), min(score for _, _, score in items)))
+    return lines
 
 
 def add_ocr(result: Extraction, address: str, lines: list[tuple[str, float]], picture: str | None = None) -> None:
