@@ -117,6 +117,10 @@ def _run_posix(command, env, request: bytes, limits: Limits):
         if soft == infinity or soft > cap:
             raise OSError("RLIMIT_AS did not take")
 
+    # R5-14: RLIMIT_AS counts reserved address space, not resident memory, and glibc gives each thread its own malloc
+    # arena (up to 64 MB reserved each): OCR's intra-op threads could reach the cap far below 1.5 GB resident. Two
+    # arenas keep the reservation close to what is used.
+    env = {**env, "MALLOC_ARENA_MAX": "2"}
     try:
         proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, preexec_fn=_limit, cwd=_PACKAGE_ROOT)

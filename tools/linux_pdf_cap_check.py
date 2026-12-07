@@ -14,6 +14,12 @@ must be read. The last line printed is exactly one of
 
 and the exit code is 0 or 1. Options: --cap-mb (default the shipped cap), --bomb-mb (default 2560), --seconds (the
 child's time limit, default 120). If the cap does NOT hold, the child may take memory up to the bomb's size.
+
+--scanned adds a third PDF (review 5, R5-14): one image-only page, a scanned letter, which loads OCR in the child under
+the same cap. RLIMIT_AS counts every reservation (malloc arenas per thread, thread stacks, mapped libraries and
+models), so a legitimate scanned page could be refused far below 1.5 GB resident; the child runs with
+MALLOC_ARENA_MAX=2 for that reason. The scanned PDF must not be refused; the run prints what was held and whether OCR
+found the page's text. It needs Pillow and the OCR extras.
 """
 
 from __future__ import annotations
@@ -72,6 +78,44 @@ def build_pdfs(folder: Path, bomb_mb: int = 2560) -> tuple[Path, Path]:
     return bomb, good
 
 
+def build_scanned(folder: Path) -> Path:
+    """An image-only page (R5-14): GOOD_TEXT drawn large on a grey A4 scan at 150 dpi, embedded as a JPEG."""
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+    image = Image.new("L", (1240, 1754), 255)
+    try:
+        font = ImageFont.load_default(size=36)
+    except TypeError:                                # Pillow before 10.1: a fixed small font
+        font = ImageFont.load_default()
+    ImageDraw.Draw(image).text((90, 200), GOOD_TEXT, fill=0, font=font)
+    jpeg = io.BytesIO()
+    image.save(jpeg, "JPEG", quality=90)
+    data = jpeg.getvalue()
+    content = b"q 612 0 0 792 0 0 cm /Im1 Do Q"
+    return _write(folder / "scanned.pdf", {
+        1: b"<< /Type /Catalog /Pages 2 0 R >>", 2: b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        3: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 4 0 R >> >> "
+           b"/Contents 5 0 R >>",
+        4: (b"<< /Type /XObject /Subtype /Image /Width 1240 /Height 1754 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+            b"/Filter /DCTDecode /Length %d >>\nstream\n" % len(data)) + data + b"\nendstream",
+        5: b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"})
+
+
+def check_scanned(extract, render, limits, scanned: Path, clock=time.monotonic) -> tuple[bool, str, list[str]]:
+    """R5-14: the scanned PDF is read under the cap (OCR loaded in the child), not refused."""
+    started = clock()
+    try:
+        result = extract(scanned, limits)
+    except Exception as error:
+        reason = str(error) if type(error).__name__ == "FormatError" else f"{type(error).__name__}: {error}"
+        return False, f"FAIL: scanned PDF refused with {reason!r} under the cap", [
+            f"scanned: refused {reason!r} after {clock() - started:.1f} s"]
+    held = sorted({u.reason for u in getattr(result, "unreadable", [])})
+    found = "Quarterly report" in render(result)
+    return True, "scanned: read under the cap", [
+        f"scanned: read after {clock() - started:.1f} s, held: {held}, OCR found the text: {found}"]
+
+
 # ------------------------------------------------------------------------------------------------------- the check
 def check(extract, render, limits, bomb: Path, good: Path, clock=time.monotonic) -> tuple[bool, str, list[str]]:
     """Run ``extract`` on both PDFs. Returns (passed, final line, detail lines). ``extract`` raises
@@ -110,6 +154,7 @@ def main(argv: list[str] | None = None, platform: str = os.name) -> int:
     parser.add_argument("--cap-mb", type=int, default=None, help="RLIMIT_AS for the child (default: the shipped cap)")
     parser.add_argument("--bomb-mb", type=int, default=2560, help="what the bomb inflates to, in MB")
     parser.add_argument("--seconds", type=float, default=120, help="the child's time limit")
+    parser.add_argument("--scanned", action="store_true", help="also read a scanned (image-only) page under the cap")
     args = parser.parse_args(argv)
     if platform != "posix":
         print("FAIL: not a POSIX machine (this checks the RLIMIT_AS path; Windows uses a Job Object)")
@@ -133,6 +178,12 @@ def main(argv: list[str] | None = None, platform: str = os.name) -> int:
         bomb, good = build_pdfs(Path(folder), args.bomb_mb)
         print(f"bomb {bomb.stat().st_size // 1024} KB on disk, good {good.stat().st_size} bytes")
         passed, line, details = check(extract, render, limits, bomb, good)
+        if passed and args.scanned:
+            scanned_ok, scanned_line, scanned_details = check_scanned(extract, render, limits,
+                                                                      build_scanned(Path(folder)))
+            details += scanned_details
+            if not scanned_ok:
+                passed, line = False, scanned_line
     for detail in details:
         print(detail)
     print(line)
