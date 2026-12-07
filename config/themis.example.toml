@@ -70,14 +70,19 @@ business_timezone = "UTC"            # IANA name used for approval deadlines
 
 [runtime]
 # Optional JSON runtime settings (engine_path, models_dir, catalogue_file,
-# data_dir, gpu_index, role_models, ...). Empty uses per-user defaults.
+# data_dir, gpu_index, role_models, ...; the fields of RuntimeSettings in
+# themis_shield/runtime/settings.py). Empty uses per-user defaults. This is
+# where models_dir and engine_path go: this table reads only settings_file,
+# catalogue, engines_dir, marian_profiles_dir, marian_objective and
+# strata_api_key_env, and ignores any other key without a word.
 settings_file = ""
 # Optional catalogue profile name (<profiles dir>/catalogue/<name>.json).
 # Strata and Marian-planned entries are declared there; see the shipped
 # "example" catalogue profile (themis_shield/profiles/catalogue/example.json).
 # Empty = the default finder pair, Gemma 4 E4B + Gemma 4 26B (what every
 # published result measured). "qwen4-pair" = the opt-in Qwen4 pair (0.6):
-# needs llama.cpp b12994 under engines_dir, ~32 GB disk, ~7.2 GB GPU memory;
+# needs llama.cpp b12994 at <engines dir>/engine-b12994/llama-server.exe,
+# ~32 GB disk, ~7.2 GB GPU memory and the README's memory requirements;
 # use it with finder_prompt = "v3" (README, "Choosing the finder pair").
 catalogue = ""
 
@@ -86,7 +91,9 @@ catalogue = ""
 # Alternative engines: a catalogue entry may set "engine_path" (relative, e.g.
 # "patched/llama-server") to run a different llama-server build, such as one
 # with Marian's expert-cache patches. It is resolved inside this directory.
-# Empty = the directory of the default engine (<app data>/engine).
+# Empty = the directory of the default engine (<app data>/engine). Set it to
+# the folder that CONTAINS the engine's folder: for the Qwen4 pair,
+# "D:/llama" for D:/llama/engine-b12994/llama-server.exe, not ".../engine-b12994".
 engines_dir = ""
 #
 # Marian planner (optional extra: pip install "themis-shield[marian]"; Marian
@@ -109,6 +116,9 @@ strata_api_key_env = "STRATA_API_KEY"
 [detection]
 # Empty uses <models dir>/pii-tracer.
 tracer_model_directory = ""
+# The PII-Tracer revision you downloaded and read, recorded with results, e.g.
+# "perplexity-ai/PII-Tracer@<40-hex commit>" (README step 2). The gate does not
+# check it yet: replace this placeholder, or it records nothing.
 tracer_artefact_manifest_id = "<your-reviewed-artefact-manifest>"
 # Identifier rule packs: "core" is always on; add "au" (TFN, Medicare, ABN,
 # USI, Australian phones) and/or "intl" (E.164 phones, IBAN) as needed.

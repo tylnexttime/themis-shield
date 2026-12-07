@@ -23,8 +23,8 @@ cell, slide or paragraph and return a de-identified file of the same type.
    extractor would release a document whose only personal data is its author.
 2. **Fail closed on what cannot be read.** An embedded object, an image, an encrypted part, a Power BI data model, a
    part over a size limit or a part in an unknown format is reported as **unreadable** with its address and reason.
-   The gate must hold a file with any unreadable part (never release it as if the part were empty). Images are
-   unreadable until the picture work is done (see "Not yet").
+   The gate must hold a file with any unreadable part (never release it as if the part were empty). Pictures are
+   OCR'd for their text and the picture itself is still held (`picture-not-checked`; see "Stage zero: OCR").
 3. **Untrusted input.** Files come from anywhere. The limits (`formats.Limits`, defaults in brackets):
 
    | What | Limit | When it is exceeded |
@@ -47,8 +47,9 @@ cell, slide or paragraph and return a de-identified file of the same type.
    off, never written, never `ATTACH`ed; views and triggers are read as SQL text, never run. No macro, formula, query
    or PDF script is executed. **Any error an adapter did not expect is a refusal** with the fixed reason
    `adapter-error` (never a crash that stops a `themis vet` run, never a pass); reason codes never carry file content.
-4. **Standard library only.** `zipfile`, `xml.etree`, `csv`, `json`, `sqlite3`. No new dependency, no licence
-   question (a well-known PDF library is AGPL, which does not fit Apache-2.0).
+4. **Standard library only for every non-picture format.** `zipfile`, `xml.etree`, `csv`, `json`, `sqlite3`. PDFs and
+   pictures need the optional `ocr` extra (Apache-2.0, MIT and BSD licences, no AGPL: a well-known PDF library is AGPL,
+   which does not fit Apache-2.0).
 5. **No part of a package is skipped silently.** Office and OpenDocument parts that the adapter does not read itself
    are read as plain text (a pivot cache keeps a full copy of its source rows even after the source sheet is
    deleted; chart and external-link caches, Word document variables, custom XML, the glossary, slide layouts, legacy
@@ -92,8 +93,10 @@ the open rest are listed in the CHANGELOG and DEV-DEBT (DD-49 to DD-53). Two rul
 Scanned PDFs and pictures are read **before** markings, rules or finders run, so their text is checked like any other.
 
 - **Engine:** RapidOCR 3.9.2 with the PP-OCRv6 small models shipped inside its wheel (Apache-2.0), on ONNX Runtime
-  (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise; `THEMIS_OCR_DEVICE=cpu` forces the CPU,
-  for example while a finder model holds the GPU). PDFs through pypdfium2
+  (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise; `THEMIS_OCR_DEVICE=cpu` forces the CPU).
+  The OCR engine is created once per process and keeps its GPU memory until the process ends, so **with an 8 GB GPU
+  set `THEMIS_OCR_DEVICE=cpu` for `themis serve` and `themis vet`**, which load finder models on the same GPU; leave
+  it on the GPU only for `themis extract`. PDFs through pypdfium2
   (Apache-2.0/BSD), not PyMuPDF (AGPL). Installed with the optional `ocr` extra; **no download at run time**: the
   three model files are pinned by sha256 and OCR refuses to run if they differ (`themis extract --ocr-status`).
 - **PDF:** document properties; each page's own text layer; annotations (comments, notes, form values) and their
