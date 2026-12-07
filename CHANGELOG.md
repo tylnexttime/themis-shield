@@ -15,7 +15,9 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   angle-bracketed or shipped placeholder values stop `themis serve` and `themis vet` with `TRACER_MANIFEST_PLACEHOLDER`.
   The minimal example needs one documented step (the reviewed commit) before it starts.
 - **Alt text goes with its picture** (DD-63; decided by the coordinator, 08/12): held or released with the picture in
-  every mode, linked through the image relationships in Word, PowerPoint, Excel and ODF.
+  every mode, linked through the image relationships in Word, PowerPoint, Excel and ODF. A drawing showing several
+  pictures (a group, an SVG with its raster alternate) follows the most restrictive of their decisions (DD-64; decided
+  by the coordinator, 08/12).
 - **PDF form fields without widgets are read** (DD-52): the AcroForm field tree and every /Metadata stream, through a
   bounded PDF object parser; an unreadable tree is held. Encrypted fillable forms are now held.
 - **The POSIX PDF memory cap fails closed** (DD-53): if the limit cannot be set the PDF is refused
