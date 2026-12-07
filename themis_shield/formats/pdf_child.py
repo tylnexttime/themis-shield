@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from .base import Extraction, FormatError, Limits, Surface, Unreadable
+from .base import Extraction, FormatError, Limits, Surface, Unreadable, clean_text
 
 _PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])      # the folder that holds themis_shield/
 _BOOT = ("import sys; sys.path.insert(0, sys.argv[1]); "
@@ -70,7 +70,8 @@ def _parse(stdout: bytes, code: int, breached: bool) -> Extraction:
         raise FormatError(TOO_COSTLY)
     result = Extraction(str(answer.get("format", "pdf")))
     for address, text, kind, *picture in answer["surfaces"]:
-        result.surfaces.append(Surface(address, text, kind, _sha(picture)))
+        text = clean_text(str(text))               # R5-02: the child cleans in add(); cleaned again here, defensively
+        result.surfaces.append(Surface(clean_text(str(address)), text, kind, _sha(picture)))
         result.chars += len(text)
     for address, reason, *picture in answer["unreadable"]:
         result.unreadable.append(Unreadable(address, reason, _sha(picture)))

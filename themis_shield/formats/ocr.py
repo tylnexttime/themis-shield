@@ -754,10 +754,13 @@ class _Stream:
 
 
 def _text(value: bytes) -> str:
-    """A PDF text string: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding."""
+    """A PDF text string: UTF-16BE, UTF-16LE (R5-02: some writers use FF FE, against the standard) or UTF-8 with a
+    byte order mark, else PDFDocEncoding."""
     value = bytes(value)
     if value[:2] == b"\xfe\xff":
         return value[2:].decode("utf-16-be", errors="replace")
+    if value[:2] == b"\xff\xfe":
+        return value[2:].decode("utf-16-le", errors="replace")
     if value[:3] == b"\xef\xbb\xbf":
         return value[3:].decode("utf-8", errors="replace")
     return "".join(_PDFDOC.get(byte, chr(byte)) for byte in value)

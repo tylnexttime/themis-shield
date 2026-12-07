@@ -64,6 +64,21 @@ class Surface:
     #                     among them (DD-63/DD-64). Read it through picture_shas().
 
 
+# R5-02: characters that render as nothing (NUL and the other C0 controls except tab, newline and carriage return; the
+# zero-width space, non-joiner and joiner, the word joiner and the zero-width no-break space). Removed from every
+# surface's text and address before anything reads it, so no value can reach a release that becomes readable only
+# once they are dropped (a UTF-16 value read byte by byte, "M\x00a\x00r\x00a"). Offsets and character counts are
+# taken from the cleaned text everywhere (render, layout, the clean package), so they stay consistent; the raw text
+# is kept nowhere.
+_INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f​-‍⁠﻿]")
+
+
+def clean_text(text: str) -> str:
+    """``text`` with NUL, the other C0 controls (tab, newline and carriage return kept) and zero-width characters
+    removed (R5-02)."""
+    return _INVISIBLE.sub("", text)
+
+
 def picture_shas(value) -> tuple[str, ...]:
     """A Surface.picture (None, one sha256, or a tuple of them) as a tuple of sha256s."""
     if value is None:
@@ -117,9 +132,9 @@ class Extraction:
         check_deadline()
         if text is None:
             return
-        text = str(text)
+        text = clean_text(str(text))
         if text.strip():
-            self.surfaces.append(Surface(address, text, kind, picture))
+            self.surfaces.append(Surface(clean_text(str(address)), text, kind, picture))
             self.chars += len(text)
             limits = ACTIVE_LIMITS.get() or DEFAULT_LIMITS
             if len(self.surfaces) > limits.max_surfaces:
