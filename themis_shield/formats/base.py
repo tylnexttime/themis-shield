@@ -172,6 +172,71 @@ def parse_xml(data: bytes) -> ET.Element:
         raise FormatError("bad-xml") from None
 
 
+class StopStream(Exception):
+    """Raised by a stream_xml callback to stop reading the part early (a limit was reached)."""
+
+
+def _check_declarations_stream(archive: zipfile.ZipFile, name: str) -> None:
+    """parse_xml's DOCTYPE/ENTITY refusal, fed in 1 MB chunks so a large part is never held whole."""
+    checker = expat.ParserCreate()
+    checker.StartDoctypeDeclHandler = _refuse
+    checker.EntityDeclHandler = _refuse
+    checker.UnparsedEntityDeclHandler = _refuse
+    try:
+        with archive.open(name) as stream:
+            while chunk := stream.read(1 << 20):
+                checker.Parse(chunk, False)
+        checker.Parse(b"", True)
+    except _Declared:
+        raise FormatError("xml-declarations") from None
+    except (expat.ExpatError, ValueError, LookupError):
+        raise FormatError("bad-xml") from None
+
+
+def stream_xml(archive: zipfile.ZipFile, name: str, on_start, on_end, on_tail=None, keep=frozenset()) -> None:
+    """Read one XML part as a stream, in bounded memory (DEV-DEBT DD-44).
+
+    ``on_start(element, stack)`` sees an element's attributes; ``on_end(element, stack)`` sees its text and, for an
+    element in ``keep`` (a spreadsheet cell, a shared string), its whole subtree. ``on_tail(element, text)`` gets the
+    text after an element. Every element is removed from the tree as soon as it has been seen (a kept element when it
+    ends, with its subtree), so memory depends on the largest kept element, not on the part. A callback raises
+    StopStream to stop early. The declaration check runs first, as a separate streaming pass."""
+    _check_declarations_stream(archive, name)
+    if isinstance(archive, TrackingZip):
+        archive.read_names.add(name)
+    stack: list = []
+    keeping = 0
+    pending = None
+    try:
+        with archive.open(name) as stream:
+            for event, element in ET.iterparse(stream, events=("start", "end")):
+                if pending is not None:        # its tail is complete now: report it, then drop the element
+                    if on_tail is not None and pending.tail and pending.tail.strip():
+                        on_tail(pending, pending.tail)
+                    if stack:
+                        try:
+                            stack[-1].remove(pending)
+                        except ValueError:
+                            pass
+                    pending = None
+                if event == "start":
+                    stack.append(element)
+                    if element.tag in keep:
+                        keeping += 1
+                    on_start(element, stack)
+                else:
+                    stack.pop()
+                    on_end(element, stack)
+                    if element.tag in keep:
+                        keeping -= 1
+                    if keeping == 0:
+                        pending = element
+    except StopStream:
+        return
+    except ET.ParseError:
+        raise FormatError("bad-xml") from None
+
+
 def zip_xml(archive: zipfile.ZipFile, name: str) -> ET.Element | None:
     try:
         return parse_xml(_read_parsed(archive, name))
@@ -344,6 +409,41 @@ _NOT_TEXT_ATTR = re.compile(
     r"^(rId\d+|\{?[0-9A-Fa-f-]{32,38}\}?|[-+]?[\d.,%]+|true|false|https?://schemas\..*|urn:.*|[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?)$")
 
 
+def _part_text_stream(archive: zipfile.ZipFile, name: str, limits: Limits) -> str:
+    """_part_text in bounded memory: the part is streamed, its text total checked as it grows."""
+    lines: list[str] = []
+    total = [0]
+
+    def keep(text: str) -> None:
+        lines.append(text)
+        total[0] += len(text)
+        if total[0] > limits.max_text_chars:
+            raise FormatError("too-much-text")
+
+    def on_start(element, _stack):
+        for value in element.attrib.values():
+            value = value.strip()
+            if len(value) > 1 and re.search(r"[^\W\d_]", value) and not _NOT_TEXT_ATTR.match(value):
+                keep(value)
+
+    def on_end(element, _stack):
+        if element.text and element.text.strip():
+            keep(element.text.strip())
+
+    def on_tail(_element, text):
+        keep(text.strip())
+
+    try:
+        stream_xml(archive, name, on_start, on_end, on_tail)
+    except FormatError as error:
+        if str(error) != "bad-xml":
+            raise
+        # Legacy VML drawings are not well-formed XML: read the text between the tags, if the part is small enough to
+        # hold whole.
+        return _part_text(_read_parsed(archive, name))
+    return "\n".join(lines)
+
+
 def _part_text(data: bytes) -> str:
     """Element text and the attribute values that can carry text (pivot caches keep values in attributes)."""
     try:
@@ -380,6 +480,7 @@ def read_other_parts(archive: zipfile.ZipFile, result: Extraction, done, held) -
         if name in done or held.search(name) or STRUCTURAL_PARTS.search(name):
             continue
         if _XMLISH.search(name):
-            result.add(f"part {name}", _part_text(_read_parsed(archive, name)), "other")
+            result.add(f"part {name}", _part_text_stream(archive, name, getattr(archive, "limits", DEFAULT_LIMITS)),
+                       "other")
         else:
             result.hold(name, "unknown-part")

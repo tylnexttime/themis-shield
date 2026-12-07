@@ -46,6 +46,9 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   is refused over 32 MB before it is read, and the text and surface totals stop extraction as soon as they are crossed:
   one file peaks under about 600 MB (measured under a job memory cap), where a 256 MB part could need about 4.5 GB.
   The cost: a sheet over about 300,000 rows is refused, not read (DEV-DEBT DD-44).
+- **Streaming (branch `candidate/0.6-stream`, not merged):** Excel sheets, the shared string table and the parts no
+  adapter reads itself are parsed as a stream, so the 32 MB limit no longer applies to them: a 64 MB sheet is read at
+  181 MB peak; the text and surface totals still bound a file.
 
 ### Qwen4 finder pair (opt-in)
 

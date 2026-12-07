@@ -33,7 +33,8 @@ cell, slide or paragraph and return a de-identified file of the same type.
    | Zip members, total uncompressed, one member, ratio (members over 1 MB) | 20,000; 1 GB; 256 MB; 200 to 1 | refused (`zip-*`); inside a Power BI query package: that part held |
    | A zip member longer than its header says | CPython never reads past the declared size; the CRC check fails | refused (`adapter-error`) |
    | XML DOCTYPE or ENTITY declaration, in any encoding | checked by expat itself, not only the bytes (UTF-16 spells the bytes differently) | refused (`xml-declarations`) |
-   | Anything parsed or decoded whole: an XML or JSON part, a text, CSV, JSON or XML file, a Power Query file | 32 MB (ElementTree costs about 18 times the XML size: a 31 MB sheet peaked at 554 MB of commit) | refused (`part-too-large`, `text-too-large`) before it is read |
+   | Excel sheets, the shared string table and every package part no adapter reads itself | **streamed** (DD-44): each cell or element is freed as soon as it is read, after a streaming DOCTYPE/ENTITY check; bounded by the member size and the text totals below (a 64 MB sheet: 181 MB peak commit) | as the totals below |
+   | Anything else parsed or decoded whole: other XML or JSON parts, a text, CSV, JSON or XML file, a Power Query file | 32 MB (ElementTree costs about 18 times the XML size) | refused (`part-too-large`, `text-too-large`) before it is read |
    | JSON or XML nesting | 64 levels walked; deeper than Python's parser can go | held (`too-deep`) / refused |
    | Cells (spreadsheets, databases) | 5,000,000 | the rest held (`over-limit`), once per sheet or table |
    | One picture, or a PDF page rendered for OCR | 50,000,000 pixels, checked from the header before decoding; a page that would render under 72 dpi | held (`image-too-large`, `page-too-large`) |

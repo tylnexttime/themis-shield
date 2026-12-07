@@ -13,7 +13,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from .base import Extraction, Limits, open_zip, read_other_parts, zip_xml
+from .base import Extraction, FormatError, Limits, StopStream, open_zip, read_other_parts, stream_xml, zip_xml
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -168,55 +168,20 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
     with open_zip(path, limits) as archive:
         workbook = zip_xml(archive, "xl/workbook.xml")
         rels = _rels(archive, "xl/workbook.xml")
-        shared = []
-        sst = zip_xml(archive, "xl/sharedStrings.xml")
-        if sst is not None:
-            for si in sst.iter(S + "si"):
-                shared.append("".join(t.text or "" for t in si.iter(S + "t")))
+        shared = _shared_strings(archive, limits)
         for dn in workbook.iter(S + "definedName"):
             result.add(f"defined name {dn.get('name')}", dn.text, "formula")
             result.add("defined name", dn.get("name"), "schema")
-        cells = 0
+        counter = _CellCounter()
         for sheet in workbook.iter(S + "sheet"):
             name, state = sheet.get("name", "?"), sheet.get("state", "visible")
             label = f'sheet "{name}"' + ("" if state == "visible" else f" ({state})")
             result.add(f"{label} name", name, "hidden" if state != "visible" else "schema")
             part = rels.get(sheet.get(R + "id"))
-            root = zip_xml(archive, part) if part else None
-            if root is None:
+            if not part or part not in archive.namelist():
                 result.hold(label, "sheet-missing")
                 continue
-            hidden_cols = [(_int(col.get("min")), _int(col.get("max"))) for col in root.iter(S + "col")
-                           if col.get("hidden") in ("1", "true")]
-            header: dict[str, str] = {}
-            over = False
-            for row in root.iter(S + "row"):
-                row_hidden = row.get("hidden") in ("1", "true")
-                parts = []
-                for c in row.iter(S + "c"):
-                    cells += 1
-                    if cells > limits.max_cells:
-                        over = True
-                        break
-                    col, number = _cell_ref(c.get("r"))
-                    value = _cell_value(c, shared)
-                    formula = c.find(S + "f")
-                    if formula is not None and formula.text:
-                        result.add(f"{label}!{c.get('r')} formula", formula.text, "formula")
-                    if value is None or not value.strip():
-                        continue
-                    if number == 1:
-                        header[col] = value
-                    tag = header.get(col, col)
-                    index = _col_index(col)
-                    hidden = row_hidden or any(low <= index <= high for low, high in hidden_cols)
-                    parts.append(f"{c.get('r')} {tag}: {value}" + (" (hidden)" if hidden else ""))
-                if parts:
-                    result.add(f"{label}!row {row.get('r')}", " | ".join(parts),
-                               "hidden" if state != "visible" or row_hidden else "body")
-                if over:
-                    result.hold(f"{label} from row {row.get('r')}", "over-limit")
-                    break
+            _stream_sheet(archive, part, label, state, shared, counter, result, limits)
             for rid, target in _rels(archive, part).items():
                 if "comments" in target and target in archive.namelist():
                     _xlsx_comments(archive, target, label, result)
@@ -235,6 +200,77 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
         unreadable_parts(archive, result)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
+
+
+class _CellCounter:
+    cells = 0
+
+
+def _shared_strings(archive, limits: Limits) -> list[str]:
+    """The shared string table, streamed (it can be most of a large workbook); its total is bounded like text."""
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" not in archive.namelist():
+        return shared
+    total = [0]
+
+    def on_end(element, _stack):
+        if element.tag == S + "si":
+            text = "".join(t.text or "" for t in element.iter(S + "t"))
+            shared.append(text)
+            total[0] += len(text)
+            if total[0] > limits.max_text_chars:
+                raise FormatError("too-much-text")
+
+    stream_xml(archive, "xl/sharedStrings.xml", lambda e, s: None, on_end, keep={S + "si"})
+    return shared
+
+
+def _stream_sheet(archive, part, label, state, shared, counter, result, limits) -> None:
+    """One worksheet, streamed row by row and cell by cell (DD-44): memory depends on the largest cell, not the sheet."""
+    hidden_cols: list[tuple[int, int]] = []
+    header: dict[str, str] = {}
+    row: dict = {"hidden": False, "r": None, "parts": [], "chars": 0}
+
+    def on_start(element, _stack):
+        if element.tag == S + "row":
+            row.update(hidden=element.get("hidden") in ("1", "true"), r=element.get("r"), parts=[], chars=0)
+        elif element.tag == S + "col" and element.get("hidden") in ("1", "true"):
+            hidden_cols.append((_int(element.get("min")), _int(element.get("max"))))
+
+    def on_end(element, _stack):
+        if element.tag == S + "c":
+            counter.cells += 1
+            if counter.cells > limits.max_cells:
+                if row["parts"]:
+                    _emit(row)
+                result.hold(f"{label} from row {row['r']}", "over-limit")
+                raise StopStream
+            col, number = _cell_ref(element.get("r"))
+            value = _cell_value(element, shared)
+            formula = element.find(S + "f")
+            if formula is not None and formula.text:
+                result.add(f"{label}!{element.get('r')} formula", formula.text, "formula")
+            if value is None or not value.strip():
+                return
+            if number == 1:
+                header[col] = value
+            index = _col_index(col)
+            hidden = row["hidden"] or any(low <= index <= high for low, high in hidden_cols)
+            text = f"{element.get('r')} {header.get(col, col)}: {value}" + (" (hidden)" if hidden else "")
+            row["parts"].append(text)
+            row["chars"] += len(text)
+            if row["chars"] > limits.max_text_chars:        # one row cannot grow past the text bound either
+                raise FormatError("too-much-text")
+        elif element.tag == S + "row":
+            _emit(row)
+
+    def _emit(current):
+        if current["parts"]:
+            result.add(f"{label}!row {current['r']}", " | ".join(current["parts"]),
+                       "hidden" if state != "visible" or current["hidden"] else "body")
+            current["parts"] = []
+
+    stream_xml(archive, part, on_start, on_end, keep={S + "c"})
 
 
 def _int(value) -> int:

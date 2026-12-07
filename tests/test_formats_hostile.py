@@ -332,11 +332,43 @@ def test_odf_mimetype_is_bounded_before_it_is_read(tmp_path):
 # file's extraction bounded; they are tested with small limits here, and measured at the defaults under a 2 GB job
 # memory cap (C:/dev/themis-work/candidate-0.6/tools/jobcap.py).
 def test_a_part_over_the_parsed_limit_is_refused_before_it_is_parsed(tmp_path):
-    rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 200))
-    path = _xlsx(tmp_path / "big.xlsx", f"<worksheet {S}><sheetData>{rows}</sheetData></worksheet>")
+    body = "".join(f"<w:p><w:r><w:t>Paragraph {i}</w:t></w:r></w:p>" for i in range(200))
+    path = _docx(tmp_path / "big.docx", **{"word/document.xml": f"<w:document {W}><w:body>{body}</w:body></w:document>"})
     assert extract(path).surfaces                                  # fine at the default limit
     with pytest.raises(FormatError, match="part-too-large"):
         extract(path, Limits(max_parsed_bytes=2_000))
+
+
+# ------------------------------------------------------------------------------ streamed parts (DD-44, 07/12/2026)
+def test_sheets_shared_strings_and_other_parts_are_streamed_past_the_parsed_limit(tmp_path):
+    rows = "".join(f'<row r="{i}"><c r="A{i}" t="s"><v>{i % 3}</v></c><c r="B{i}"><v>{i}</v></c></row>'
+                   for i in range(1, 400))
+    strings = ('<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               + "".join(f"<si><t>Person {i}</t></si>" for i in range(3)) + "</sst>")
+    records = ('<pivotCacheRecords xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               + "".join(f'<r><s v="Mara Lindahl {i}"/></r>' for i in range(300)) + "</pivotCacheRecords>")
+    path = _xlsx(tmp_path / "big.xlsx", f"<worksheet {S}><sheetData>{rows}</sheetData></worksheet>",
+                 **{"xl/sharedStrings.xml": strings, "xl/pivotCache/pivotCacheRecords1.xml": records})
+    small = Limits(max_parsed_bytes=2_000)                          # every one of the three parts is larger
+    text = _texts(extract(path, small))
+    assert 'sheet "Data"!row 399 :: A399 Person 1: Person 0 | B399 1: 399' in text
+    assert "Mara Lindahl 299" in text
+    assert text == _texts(extract(path))                           # the same result at the default limits
+
+
+def test_a_streamed_sheet_still_refuses_declarations_and_bounds_text(tmp_path):
+    doc = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE a [<!ENTITY e "x">]>' + f"<worksheet {S}><sheetData/></worksheet>"
+    with pytest.raises(FormatError, match="xml-declarations"):
+        extract(_xlsx(tmp_path / "decl.xlsx", doc.encode("utf-16")))
+    row = "".join(f'<c r="A{i}" t="inlineStr"><is><t>{"x" * 50}</t></is></c>' for i in range(1, 100))
+    path = _xlsx(tmp_path / "wide.xlsx", f'<worksheet {S}><sheetData><row r="1">{row}</row></sheetData></worksheet>')
+    with pytest.raises(FormatError, match="too-much-text"):          # one row cannot grow past the bound
+        extract(path, Limits(max_text_chars=1_000))
+    strings = ('<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+               + "".join(f"<si><t>{'y' * 50}</t></si>" for i in range(100)) + "</sst>")
+    path = _xlsx(tmp_path / "sst.xlsx", f"<worksheet {S}><sheetData/></worksheet>", **{"xl/sharedStrings.xml": strings})
+    with pytest.raises(FormatError, match="too-much-text"):
+        extract(path, Limits(max_text_chars=1_000))
 
 
 def test_a_text_file_over_the_parsed_limit_is_refused(tmp_path):
