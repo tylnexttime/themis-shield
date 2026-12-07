@@ -82,6 +82,10 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   UD-IQ4_XS behind the fast-finder role id, Gemma 4 26B-A4B UD-IQ3_XXS behind the thorough one, both in mmap mode on
   llama.cpp b12994 (Qwen4 needs b12969 or later) as an alternative engine under `[runtime] engines_dir`. Needs about
   32 GB of free disk for Qwen4 (two files: 20.5 GB model, 11.5 GB per-layer embedding) and about 7.2 GB of GPU memory.
+  **Memory (measured 07/12/2026):** each finder server about 8 GB private, the gate or evaluation process about 3.3
+  GB; the scheduler needs 12 GB (Qwen4) or 11 GB (Gemma 26B) of both available RAM and commit headroom to load, and 2
+  GB to keep serving. A system-managed pagefile does not grow in time, so on a 32 GB machine a fixed minimum pagefile
+  (about 16 GB) is a requirement (README, "Memory requirements of the Qwen4 pair"; DEV-DEBT DD-54).
 - **Alternative engines may use the model's own MTP head** (`--spec-type draft-mtp`, `--spec-draft-n-max` 1-4; the
   depth needs the type): exact at temperature 0. Measured on an 8 GB laptop GPU with Qwen4: decode 35.4 -> 51.5 tok/s
   with 2 drafted tokens. Not used for the split S figures.

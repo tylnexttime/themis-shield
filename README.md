@@ -740,6 +740,27 @@ the pair, not a guarantee. The profile file explains every value
 change. To speed Qwen4 up, its `engine_args` can enable the model's own multi-token-prediction head
 (`--spec-type draft-mtp --spec-draft-n-max 2`: 35 to 51 tokens/s on our laptop; exact at temperature 0).
 
+**Memory requirements of the Qwen4 pair** (measured 07/12/2026 on a 32 GB laptop, Windows, one model server at a
+time, the evaluation harness as the client):
+
+- each finder server takes **7.9 to 8.2 GB** of private memory once loaded (Qwen4 and Gemma 26B, both mmap, with the
+  fixed memory flags); the gate or evaluation process beside it about **3.3 GB**;
+- the scheduler admits a load only when both available RAM and commit headroom (commit limit minus committed) are at
+  least the entry's `est_ram_gb` plus a 2 GB margin: **12 GB for Qwen4, 11 GB for Gemma 26B**; a loaded server is
+  re-checked before every request against the 2 GB margin alone, and a request is refused (its stage fails closed,
+  so the document is blocked, never released) when either falls below it;
+- on that laptop, with the rest of the machine holding 18.7 GB committed, the commit limit was 33.6 GB (a
+  system-managed pagefile of 2.2 GB): loads were admitted at 11.4 to 11.5 GB of free commit, then left 2.6 to 3.5
+  GB of commit and 0.9 to 1.8 GB of available RAM, too little to run;
+- **a system-managed pagefile does not grow in time:** Windows grows it only when a request passes the limit, and the
+  scheduler refuses before it allocates, so the limit stays where it is (a pagefile forced to grow shrank back within
+  30 seconds).
+
+So on a **32 GB machine a fixed minimum pagefile (about 16 GB, set by an administrator) is a requirement**, not a
+tuning hint, and other heavy programs should be closed during a run. The default Gemma pair needs at least as much:
+its 26B is tried in full mode first (CPU-side weights pinned; estimate 16 GB, so 18 GB must be free) and falls back to
+its mmap variant (8.5 GB) only when that is refused.
+
 ### Marian: measured launch settings for llama.cpp
 
 [Marian](https://github.com/tylnexttime/marian) (Apache-2.0) is our sibling project. It measures what your machine
