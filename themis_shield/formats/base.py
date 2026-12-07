@@ -70,13 +70,16 @@ class Surface:
 # once they are dropped (a UTF-16 value read byte by byte, "M\x00a\x00r\x00a"). Offsets and character counts are
 # taken from the cleaned text everywhere (render, layout, the clean package), so they stay consistent; the raw text
 # is kept nowhere.
-_INVISIBLE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f​-‍⁠﻿]")
+_INVISIBLE = re.compile("[\x00-\x08\x0e-\x1b\u200b-\u200d\u2060\ufeff]")
+# Form feed, vertical tab and the four C0 separators (FS, GS, RS, US) separate words: they become a space, so two words
+# they divide are never joined into one that a detector does not see.
+_SEPARATORS = re.compile("[\x0b\x0c\x1c-\x1f]")
 
 
 def clean_text(text: str) -> str:
     """``text`` with NUL, the other C0 controls (tab, newline and carriage return kept) and zero-width characters
-    removed (R5-02)."""
-    return _INVISIBLE.sub("", text)
+    removed, and form feed, vertical tab and the C0 separators turned into a space (R5-02)."""
+    return _INVISIBLE.sub("", _SEPARATORS.sub(" ", text))
 
 
 def picture_shas(value) -> tuple[str, ...]:

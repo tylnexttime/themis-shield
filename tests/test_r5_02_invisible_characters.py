@@ -28,7 +28,7 @@ NAME = "Mara Lindahl"                       # the fake finders find and replace 
 
 def _dropped(text: str) -> str:
     """The text as a reader would see it once controls and zero-width characters are dropped."""
-    return re.sub("[\x00-\x08\x0b\x0c\x0e-\x1f\u200b-\u200d\u2060\ufeff]", "", text)
+    return re.sub("[\x00-\x1f\u200b-\u200d\u2060\ufeff]", "", text)
 
 
 def _form_pdf(value_token: bytes) -> bytes:
@@ -65,13 +65,21 @@ def test_the_name_is_not_released_once_controls_are_dropped(tmp_path, token, mod
 
 def test_extraction_add_removes_controls_and_zero_width_characters_only():
     result = Extraction("text")
-    result.add("cell ​A1", "M\x00a​r‌a‍ L⁠i﻿n\x01d\x1fa\x0bh\x0cl\tone\ntwo\rthree")
+    result.add("cell \u200bA1", "M\x00a\u200br\u200ca\u200d L\u2060i\ufeffn\x01d\x1bahl\tone\ntwo\rthree")
     surface = result.surfaces[0]
     assert surface.text == "Mara Lindahl\tone\ntwo\rthree"
     assert surface.address == "cell A1"
     assert result.chars == len(surface.text)                   # counted on the cleaned text
-    result.add("only controls", "\x00\x01​")               # nothing left to read: no surface
+    result.add("only controls", "\x00\x01\u200b")   # nothing left to read: no surface
     assert len(result.surfaces) == 1
+
+
+def test_separators_become_a_space_so_two_words_are_never_joined():
+    # Form feed, vertical tab and the C0 separators divide words; dropping them would join "Mara" and "Lindahl".
+    for separator in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x1f"):
+        result = Extraction("text")
+        result.add("cell A1", "Mara" + separator + "Lindahl")
+        assert result.surfaces[0].text == "Mara Lindahl", repr(separator)
 
 
 def test_other_formats_are_cleaned_too(tmp_path):
