@@ -12,8 +12,12 @@ sign-offs in part 7 are always people's. The record is evidence for a decision, 
 The rules the record keeps:
 - Counts, never values. No document text, finding value, file name or codebook entry is written into it, and the
   serialised record is checked against every value the run protected before it is saved.
-- One record per release. The release is identified by the sha256 of its documents' content hashes, so changed
-  content is a new release and needs a new record.
+- One record per release. Changed content is a new release and needs a new record.
+- No hash of original, held or withheld content (DEV-DEBT DD-62, review 4 R4-02). Beside the de-identified copy, a
+  hash of the original is an offline oracle: hash a guessed name into a placeholder's place, or every short code, and
+  compare. The record holds hashes of derived (released) text only. The input hashes a person needs to resolve an
+  ASK or decide a picture go to the operator-only record (``OPERATOR_RECORD``), written only when asked for, into
+  local-only/, never into release/ or the package, and never signed.
 - Unresolved ASKs make the record "incomplete"; nothing in it ever says "approved".
 """
 
@@ -31,7 +35,16 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from . import __version__
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"          # 2: no input, checked or picture hashes in the record (DD-62)
+# The operator-only record (DD-62): the hashes of original, checked and picture content that a resolutions file names.
+# Local only: never in release/ or the package, never signed. Written only with --operator-record.
+OPERATOR_RECORD = "operator-only-record.json"
+OPERATOR_SCHEMA_VERSION = "1"
+OPERATOR_NOTE = ("OPERATOR ONLY. This is not the vetting record: never sign, release, package or send it. It holds "
+                 "sha256 hashes of the original and held content (documents as read, text checked after the picture "
+                 "decisions, pictures' bytes); beside the de-identified release they would let anyone test guesses "
+                 "(a name in a placeholder's place, a short code). Use it to write a resolutions file, keep it with "
+                 "the codebook and document-index.json, and destroy it with them.")
 ROUTES = ("cloud-deidentified", "local-only")
 RESOLUTIONS = ("release", "exclude")
 # Pictures (docs/FORMATS.md, "Pictures"). assist needs a local vision model that is not built yet: it applies review.
@@ -199,7 +212,8 @@ class DocumentOutcome:
     resolution: dict | None = None
     derived_sha256: str | None = None
     marking: str | None = None
-    pictures: list[dict] = field(default_factory=list)   # sha256, bytes, reasons, decision: never a name or content
+    # number, sha256, bytes, reasons, decision: never a name or content. The sha256 is for the operator-only record.
+    pictures: list[dict] = field(default_factory=list)
     # sha256 of the text actually checked after the picture decisions (only for a document with pictures): a
     # resolution must name it, so a person's release does not survive a change of picture decisions (R4-06).
     checked_sha256: str | None = None
@@ -218,13 +232,23 @@ class DocumentOutcome:
         return self.resolution["resolution"] == "release" and self.pictures_undecided > 0
 
     def view(self) -> dict:
+        """The record's row: no hash of the original, the checked text or a picture (DD-62); derived hash only."""
         return {
-            "index": self.index, "sha256": self.sha256, "chars": self.chars, "marking": self.marking,
+            "index": self.index, "chars": self.chars, "marking": self.marking,
             "decision": self.decision,
             "reasons": list(self.reasons), "findings_by_label": dict(sorted(self.label_counts.items())),
             "resolution": self.resolution, "derived": self.derived_sha256 is not None,
-            "derived_sha256": self.derived_sha256, "pictures": [dict(item) for item in self.pictures],
-            "checked_sha256": self.checked_sha256,
+            "derived_sha256": self.derived_sha256,
+            "pictures": [{key: value for key, value in item.items() if key != "sha256"} for item in self.pictures],
+        }
+
+    def operator_view(self) -> dict:
+        """The operator-only record's row: the hashes a resolutions file names (DD-62)."""
+        return {
+            "index": self.index, "sha256": self.sha256, "checked_sha256": self.checked_sha256,
+            "decision": self.decision, "unresolved": self.unresolved,
+            "pictures": [{"number": item.get("number"), "sha256": item["sha256"], "bytes": item["bytes"],
+                          "decision": item["decision"]} for item in self.pictures],
         }
 
 
@@ -253,7 +277,6 @@ def build_record(
         "generated_utc": generated.isoformat(timespec="seconds"),
         "part1_identity": {
             "asset": release.asset, "object": release.object, "release_id": release.release_id,
-            "release_sha256": release_sha256([item.sha256 for item in documents]),
             "documents": len(documents), "references": list(release.references),
             "purpose": release.purpose, "route": release.route,
         },
@@ -296,6 +319,35 @@ def build_record(
     }
 
 
+def build_operator_record(release: ReleaseInfo, documents: Sequence[DocumentOutcome], *,
+                          generated_utc: datetime | None = None) -> dict:
+    """The operator-only record (DD-62): the input, checked and picture hashes the vetting record leaves out, and a
+    resolutions template for what is still held. Local only, never signed. Pure: it reads nothing and writes nothing."""
+    generated = (generated_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    template_documents, template_pictures = {}, {}
+    for item in documents:
+        if item.unresolved:
+            entry = {"sha256": item.sha256, "resolution": None, "by_role": None, "note": ""}
+            if item.checked_sha256 is not None:
+                entry["checked_sha256"] = item.checked_sha256
+            template_documents[str(item.index)] = entry
+        for picture in item.pictures:
+            if picture["decision"] is None:
+                template_pictures.setdefault(picture["sha256"], {"decision": None, "by_role": None, "note": ""})
+    return {
+        "schema": "themis-shield/operator-only-record", "schema_version": OPERATOR_SCHEMA_VERSION,
+        "note": OPERATOR_NOTE, "generated_utc": generated.isoformat(timespec="seconds"),
+        "release_id": release.release_id,
+        "release_sha256": release_sha256([item.sha256 for item in documents]),
+        "documents": [item.operator_view() for item in documents],
+        # Fill in resolution / decision and by_role, then pass it as --resolutions. A null is refused, so an unfilled
+        # entry can never release anything. A document's checked_sha256 changes with its picture decisions: after
+        # deciding pictures, run again with --operator-record and resolve the document against the new value.
+        "resolutions_template": {"release_id": release.release_id, "documents": template_documents,
+                                 "pictures": template_pictures},
+    }
+
+
 def assert_value_free(serialised: str, originals: Iterable[str]) -> None:
     """Refuse a record that contains any protected value (case-insensitive) of MIN_RECORD_CHECK_CHARS or more."""
     haystack = serialised.casefold()
@@ -325,7 +377,8 @@ def render_markdown(record: Mapping[str, Any]) -> str:
         "## 1. Identity",
         "",
         f"- Asset `{p1['asset']}` · object `{p1['object']}` · release `{p1['release_id']}`",
-        f"- Release content sha256 `{p1['release_sha256']}` ({p1['documents']} documents)",
+        f"- {p1['documents']} documents. No hash of original or held content is written here (DEV-DEBT DD-62): "
+        "hashes of the content as read are in the operator-only record, kept local, never signed or released",
         f"- References: {', '.join(f'`{r}`' for r in p1['references']) or 'none'}",
         f"- Purpose: {p1['purpose']}",
         f"- Requested route: {p1['route']}",
@@ -356,23 +409,24 @@ def render_markdown(record: Mapping[str, Any]) -> str:
         f"- Derived release: `{_blank(p3['derived']['release_id'])}`, {p3['derived']['documents']} documents, "
         f"sha256 `{p3['derived']['release_sha256'] or '-'}`",
         "",
-        "| Document | sha256 (first 12) | Decision | Reasons | Resolution | Derived |",
-        "|---|---|---|---|---|---|",
+        "| Document | Decision | Reasons | Resolution | Derived sha256 (first 12) |",
+        "|---|---|---|---|---|",
     ]
     for item in p3["documents"]:
         resolution = item["resolution"]
         lines.append(
-            f"| {item['index']} | `{item['sha256'][:12]}` | {item['decision']} | {', '.join(item['reasons']) or '-'} "
+            f"| {item['index']} | {item['decision']} | {', '.join(item['reasons']) or '-'} "
             f"| {resolution['resolution'] + ' by ' + resolution['by_role'] if resolution else '-'} "
-            f"| {'yes' if item['derived'] else 'no'} |"
+            f"| {'`' + item['derived_sha256'][:12] + '`' if item['derived'] else 'no'} |"
         )
     pictures = [(item["index"], picture) for item in p3["documents"] for picture in item.get("pictures") or ()]
     if pictures:
-        lines += ["", "Pictures (by sha256 and size only; a person's decision is keyed by the sha256):", "",
-                  "| Document | Picture sha256 | Bytes | Reasons | Decision |", "|---|---|---|---|---|"]
+        lines += ["", "Pictures (by number in the document and size only; a person's decision is keyed by the "
+                  "picture's sha256, which only the operator-only record holds):", "",
+                  "| Document | Picture | Bytes | Reasons | Decision |", "|---|---|---|---|---|"]
         for index, picture in pictures:
             decision = (f"{picture['decision']} by {picture['by_role']}" if picture["decision"] else "**held**")
-            lines.append(f"| {index} | `{picture['sha256']}` | {picture['bytes']} | "
+            lines.append(f"| {index} | {picture['number']} | {picture['bytes']} | "
                          f"{', '.join(picture['reasons']) or '-'} | {decision} |")
     if p3["unresolved_asks"]:
         lines += ["", f"**Unresolved ASKs:** documents {', '.join(map(str, p3['unresolved_asks']))}. The record stays "
@@ -598,7 +652,8 @@ def read_release(folder: Path, layouts: dict | None = None) -> list[tuple]:
 
 
 def load_resolutions(path: Path | None) -> dict[int, dict]:
-    """``{"documents": {"<index>": {"sha256": ..., "resolution": "release"|"exclude", "by_role": ..., "note": ...}}}``"""
+    """``{"documents": {"<index>": {"sha256": ..., "resolution": "release"|"exclude", "by_role": ..., "note": ...}}}``.
+    The sha256 (and, for a document with pictures, checked_sha256) come from the operator-only record (DD-62)."""
     if path is None:
         return {}
     data = _resolutions_json(path)
@@ -642,7 +697,8 @@ def _resolutions_json(path) -> dict:
 
 def load_picture_decisions(path: Path | None, release_id: str | None = None) -> dict[str, dict]:
     """``{"pictures": {"<sha256>": {"decision": "clear"|"withhold", "by_role": ..., "note": ...}}}``, in the same
-    resolutions file. One decision per picture, keyed by its sha256 as the vetting record lists it: the same picture
+    resolutions file. One decision per picture, keyed by its sha256 as the operator-only record lists it (never the
+    vetting record, DD-62): the same picture
     (the same bytes) anywhere in the release gets the same decision. Redact and replace-with-text are designed but
     not built (they need the local vision model or a review screen): refused with that reason."""
     if path is None:
@@ -689,7 +745,7 @@ def _picture_units(extraction, applied: str, decisions: Mapping[str, dict]):
     reasons for pictures still without a decision, hold reasons not about a picture)."""
     from .formats.base import render_package_with_layout
     views, decided, withheld = [], set(), set()
-    for picture in extraction.pictures:
+    for number, picture in enumerate(extraction.pictures, start=1):
         reasons = sorted({item.reason for item in extraction.unreadable if item.picture == picture.sha256})
         if applied == "block":
             decision = {"decision": "withhold", "by_role": "mode:block", "note": ""}
@@ -699,7 +755,7 @@ def _picture_units(extraction, applied: str, decisions: Mapping[str, dict]):
             decided.add(picture.sha256)
             if decision["decision"] == "withhold":
                 withheld.add(picture.sha256)
-        views.append({"sha256": picture.sha256, "bytes": picture.size, "reasons": reasons,
+        views.append({"number": number, "sha256": picture.sha256, "bytes": picture.size, "reasons": reasons,
                       "decision": decision["decision"] if decision else None,
                       "by_role": decision["by_role"] if decision else None,
                       "note": decision["note"] if decision else None})
@@ -761,6 +817,7 @@ def vet_release(
     picture_decisions: Mapping[str, dict] | None = None,
     layouts: Mapping[str, tuple] | None = None,
     package: bool = False,
+    operator_record: bool = False,
 ) -> dict:
     """Vet a release with the router's own pipeline; write the derived documents, the record and a local index.
 
@@ -771,7 +828,9 @@ def vet_release(
 
     ``out_dir/release/`` holds the derived documents (``doc-0001.<ext>``; names never travel), ``out_dir/local-only/
     document-index.json`` maps positions back to file names and must stay with the codebook, and
-    ``out_dir/vetting-record.{json,md}`` is the record. The codebook goes to ``codebook_vault`` (the CLI opens a
+    ``out_dir/vetting-record.{json,md}`` is the record, with no hash of original or held content (DD-62). With
+    ``operator_record`` those hashes, which a resolutions file names, go to ``out_dir/local-only/`` + OPERATOR_RECORD
+    (never signed, never released, never packaged). The codebook goes to ``codebook_vault`` (the CLI opens a
     dedicated vault file per release; the chat vault's four-hour idle expiry would make a release unrestorable).
     """
     from .catalogues.gate import decide_with_catalogue, final_sweep
@@ -795,7 +854,11 @@ def vet_release(
     hashes = [sha256_text(text) if text is not None else hashlib.sha256(b"").hexdigest() + ":unreadable"
               for _, text, _parts in documents]
     release_hash = release_sha256(hashes)
-    conversation_id = f"vet-{release_hash[:16]}"
+    # The codebook handle is printed in the record, so it is never a piece of a content hash (DD-62): it comes from
+    # the release's identifiers, which the record names anyway. The same release in the same codebook keeps its
+    # placeholders (the clean package is deterministic for the same codebook).
+    conversation_id = "vet-" + hashlib.sha256("\n".join(
+        ("themis-vet-codebook", release.asset, release.object, release.release_id)).encode("utf-8")).hexdigest()[:16]
     vault = router.vault if codebook_vault is None else codebook_vault
     allocator = TokenAllocator(conversation_id, vault)
     outcomes, derived_texts, checks, cuts = [], {}, [], {}
@@ -975,6 +1038,11 @@ def vet_release(
     markdown = render_markdown(record)
     names = [item[0] for item in documents]
     assert_value_free(serialised + markdown, originals)
+    operator_serialised = None
+    if operator_record:
+        operator_serialised = json.dumps(build_operator_record(release, outcomes, generated_utc=now), indent=1,
+                                         ensure_ascii=False)
+        assert_value_free(operator_serialised, originals)
     # The package is built and checked BEFORE anything is written (review 4, R4-05): a refusal leaves nothing behind.
     package_bytes = (_clean_package_bytes(record, outcomes, documents, derived_texts, cuts, originals)
                      if package else None)
@@ -987,6 +1055,8 @@ def vet_release(
                 "derived release.",
         "release_sha256": release_hash, "documents": {str(i): name for i, name in enumerate(names, 1)},
     }, indent=1, ensure_ascii=False), encoding="utf-8")
+    if operator_serialised is not None:
+        (out_dir / "local-only" / OPERATOR_RECORD).write_text(operator_serialised + "\n", encoding="utf-8")
     (out_dir / "vetting-record.json").write_text(serialised + "\n", encoding="utf-8")
     (out_dir / "vetting-record.md").write_text(markdown, encoding="utf-8")
     if package_bytes is not None:
@@ -1060,6 +1130,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--package", action="store_true",
                         help="also write clean-package.zip: manifest, surfaces and clean text of the released documents")
+    parser.add_argument("--operator-record", action="store_true",
+                        help=f"also write local-only/{OPERATOR_RECORD}: the document and picture sha256s a resolutions "
+                             "file names (operator only; never sign, release or send it)")
     args = parser.parse_args(argv)
     from . import integration, startup
     from .router import GateFailure
@@ -1088,6 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
                 config_sha256=hashlib.sha256(Path(config_path).read_bytes()).hexdigest(),
                 gate_versions=integration.configure_versions(config), pictures_mode=mode,
                 picture_decisions=decisions, layouts=layouts, package=args.package,
+                operator_record=args.operator_record,
             )
     except (VettingError, startup.StartupRefused, OSError, ValueError, PermissionError) as error:
         print(f"themis vet refused: {error}", file=__import__("sys").stderr)
@@ -1099,8 +1173,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{record['status']}: RELEASE {run['decisions']['RELEASE']}, ASK {run['decisions']['ASK']}, "
           f"BLOCK {run['decisions']['BLOCK']}; {run['derived']['documents']} derived documents")
     print(f"record: {args.out / 'vetting-record.md'} (and .json)")
+    operator_path = args.out / "local-only" / OPERATOR_RECORD
+    if args.operator_record:
+        print(f"operator-only record (hashes for a resolutions file; never sign, release or send it): {operator_path}")
     if run["unresolved_asks"]:
         print(f"unresolved ASKs: documents {', '.join(map(str, run['unresolved_asks']))}; resolve them in a "
               "resolutions file and run again into a new folder")
+        if args.operator_record:
+            print(f"the hashes the resolutions file needs, and a template, are in {operator_path}")
+        else:
+            print("the vetting record holds no hash of original content (DD-62): run again with --operator-record "
+                  f"to write the hashes the resolutions file needs to {operator_path} (operator only)")
         return 3
     return 0

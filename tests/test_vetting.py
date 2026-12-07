@@ -46,17 +46,23 @@ def documents():
     return list(zip(NAMES, (CONTACTS, CLEAN, MARKED, KEY, None, UNSURE)))
 
 
-def run(tmp_path, *, resolutions=None, docs=None, release=RELEASE, codebook=None):
+def run(tmp_path, *, resolutions=None, docs=None, release=RELEASE, codebook=None, operator_record=False):
     h = harness(tmp_path)
     h.router.targets = replace(h.router.targets, llm_client=UnsureFinders())
     out = tmp_path / "out"
     record = vet_release(h.router, docs or documents(), release, out, resolutions=resolutions,
-                         codebook_vault=codebook, now=NOW)
+                         codebook_vault=codebook, now=NOW, operator_record=operator_record)
     return h, out, record
 
 
 def by_index(record):
     return {item["index"]: item for item in record["part3_run"]["documents"]}
+
+
+def operator_index(out):
+    """The input hashes a resolutions file names: only in the operator-only record (DD-62)."""
+    data = json.loads((out / "local-only" / vetting.OPERATOR_RECORD).read_text(encoding="utf-8"))
+    return {item["index"]: item for item in data["documents"]}
 
 
 def test_each_document_gets_the_gates_own_decision(tmp_path):
@@ -109,7 +115,7 @@ def test_unresolved_asks_leave_the_record_incomplete(tmp_path):
 
 @pytest.mark.parametrize("choice, derived", [("release", True), ("exclude", False)])
 def test_a_persons_resolution_settles_an_ask(tmp_path, choice, derived):
-    first = by_index(run(tmp_path / "a")[2])[6]["sha256"]
+    first = operator_index(run(tmp_path / "a", operator_record=True)[1])[6]["sha256"]
     resolution = {6: {"sha256": first, "resolution": choice, "by_role": "data custodian", "note": "checked"}}
     _, out, record = run(tmp_path / "b", resolutions=resolution)
     doc = by_index(record)[6]
@@ -267,10 +273,10 @@ def test_a_sensitive_statement_is_held_for_ask_and_substituted_when_released(tmp
     text = "Ravi Example is waiting for a hip replacement."
     h = harness(tmp_path / "a")
     h.router.targets = replace(h.router.targets, llm_client=HealthFinders())
-    record = vet_release(h.router, [("a.txt", text)], RELEASE, tmp_path / "a" / "out", now=NOW)
+    record = vet_release(h.router, [("a.txt", text)], RELEASE, tmp_path / "a" / "out", now=NOW, operator_record=True)
     doc = by_index(record)[1]
     assert doc["decision"] == "ASK" and "BLOCK:substitution-failed" not in doc["reasons"]
-    resolution = {1: {"sha256": doc["sha256"], "resolution": "release", "by_role": "data custodian", "note": ""}}
+    resolution = {1: {"sha256": operator_index(tmp_path / "a" / "out")[1]["sha256"], "resolution": "release", "by_role": "data custodian", "note": ""}}
     h = harness(tmp_path / "b")
     h.router.targets = replace(h.router.targets, llm_client=HealthFinders())
     vet_release(h.router, [("a.txt", text)], RELEASE, tmp_path / "b" / "out", resolutions=resolution, now=NOW)

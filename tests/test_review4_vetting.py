@@ -51,7 +51,7 @@ def _vet(tmp_path, docs, *, mode="review", decisions=None, resolutions=None, out
     h.router.targets = replace(h.router.targets, llm_client=finders or Finders())
     target = tmp_path / out
     record = vet_release(h.router, docs, RELEASE, target, resolutions=resolutions, now=NOW, pictures_mode=mode,
-                         picture_decisions=decisions, layouts=layouts, package=True)
+                         picture_decisions=decisions, layouts=layouts, package=True, operator_record=True)
     members = {}
     if (target / "clean-package.zip").exists():
         with zipfile.ZipFile(target / "clean-package.zip") as archive:
@@ -65,6 +65,12 @@ def _decide(**by_sha):
 
 def _doc(record, index=1):
     return {d["index"]: d for d in record["part3_run"]["documents"]}[index]
+
+
+def _op(target, index=None):
+    """The input hashes, which only the operator-only record holds (DD-62): one document, or all."""
+    data = json.loads((target / "local-only" / vetting.OPERATOR_RECORD).read_text(encoding="utf-8"))
+    return data["documents"] if index is None else {d["index"]: d for d in data["documents"]}[index]
 
 
 # -------------------------------------------------------------------------------------------------------- R4-01
@@ -83,9 +89,9 @@ def test_r4_01_a_marking_only_in_a_withheld_picture_still_decides_the_route(tmp_
 def test_r4_02_the_manifest_holds_no_hash_of_any_input(tmp_path):
     docs = [("a.txt", "Ravi Example chairs the synthetic timetable committee.\n"),
             ("b.txt", "SECRET\nThe synthetic door code is 4821.\n")]
-    record, _, members = _vet(tmp_path, docs)
+    record, target, members = _vet(tmp_path, docs)
     manifest = members["manifest.json"]
-    for doc in record["part3_run"]["documents"]:
+    for doc in _op(target):
         assert doc["sha256"] not in manifest
     assert "input_sha256" not in manifest
     for text in (t for _, t in docs):
@@ -147,9 +153,9 @@ def test_r4_06_a_resolution_does_not_survive_a_change_of_picture_decisions(tmp_p
     item = _item("desk.docx", _picture_docx("Ravi Example leads the synthetic night desk.", "Personal privacy"),
                  layouts)
     from test_vetting import UnsureFinders
-    first, _, _ = _vet(tmp_path, [item], decisions=_decide(**{SHA_P: "withhold"}), layouts=layouts, out="one",
-                       finders=UnsureFinders())
-    doc = _doc(first)
+    first, first_target, _ = _vet(tmp_path, [item], decisions=_decide(**{SHA_P: "withhold"}), layouts=layouts,
+                                  out="one", finders=UnsureFinders())
+    doc = _op(first_target, 1)
     resolution = {1: {"sha256": doc["sha256"], "checked_sha256": doc["checked_sha256"], "resolution": "release",
                       "by_role": "data custodian", "note": ""}}
     again, _, _ = _vet(tmp_path, [item], decisions=_decide(**{SHA_P: "withhold"}), resolutions=resolution,

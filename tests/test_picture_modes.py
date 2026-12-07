@@ -74,12 +74,18 @@ def _vet(tmp_path: Path, docs, *, mode="review", decisions=None, resolutions=Non
     h.router.targets = replace(h.router.targets, llm_client=Finders())
     target = tmp_path / out
     record = vet_release(h.router, docs, RELEASE, target, resolutions=resolutions, now=NOW, pictures_mode=mode,
-                         picture_decisions=decisions)
+                         picture_decisions=decisions, operator_record=True)
     return record, target
 
 
 def _doc(record, index=1):
     return {item["index"]: item for item in record["part3_run"]["documents"]}[index]
+
+
+def _op(target: Path, index=1):
+    """A document's hashes, which only the operator-only record holds (DD-62)."""
+    data = json.loads((target / "local-only" / vetting.OPERATOR_RECORD).read_text(encoding="utf-8"))
+    return {item["index"]: item for item in data["documents"]}[index]
 
 
 def _derived(target: Path, index=1) -> str | None:
@@ -117,17 +123,18 @@ def test_review_lists_each_picture_value_free_and_holds_the_document(tmp_path):
     doc = _doc(record)
     assert doc["decision"] == "ASK" and "ASK:picture-held:image-not-decodable" in doc["reasons"]
     assert not any(reason.startswith("ASK:file-parts-not-read") for reason in doc["reasons"])
-    assert [(p["sha256"], p["bytes"], p["reasons"], p["decision"]) for p in doc["pictures"]] == [
-        (SHA_A, len(PIC_A), ["image-not-decodable"], None), (SHA_B, len(PIC_B), ["image-not-decodable"], None)]
-    assert set(doc["pictures"][0]) == {"sha256", "bytes", "reasons", "decision", "by_role", "note"}
+    assert [(p["number"], p["bytes"], p["reasons"], p["decision"]) for p in doc["pictures"]] == [
+        (1, len(PIC_A), ["image-not-decodable"], None), (2, len(PIC_B), ["image-not-decodable"], None)]
+    assert set(doc["pictures"][0]) == {"number", "bytes", "reasons", "decision", "by_role", "note"}
+    assert [(p["number"], p["sha256"]) for p in _op(target)["pictures"]] == [(1, SHA_A), (2, SHA_B)]
     assert record["status"] == "incomplete" and record["part3_run"]["unresolved_asks"] == [1]
     assert _derived(target) is None
 
 
 def test_a_document_resolution_alone_does_not_release_undecided_pictures(tmp_path):
     docs = _release(tmp_path, {"minutes.docx": _docx(CLEAN, {"image1.png": PIC_A})})
-    first, _ = _vet(tmp_path, docs, out="first")
-    resolution = {1: {"sha256": _doc(first)["sha256"], "checked_sha256": _doc(first)["checked_sha256"],
+    first, first_target = _vet(tmp_path, docs, out="first")
+    resolution = {1: {"sha256": _op(first_target)["sha256"], "checked_sha256": _op(first_target)["checked_sha256"],
                       "resolution": "release", "by_role": "data custodian", "note": ""}}
     record, target = _vet(tmp_path, docs, resolutions=resolution, out="second")
     assert _doc(record)["resolution"]["resolution"] == "release"
@@ -139,8 +146,9 @@ def test_clear_and_withhold_by_sha256_release_the_document(tmp_path):
     record, target = _vet(tmp_path, docs, decisions=_decide(**{SHA_A: "clear", SHA_B: "withhold"}))
     doc = _doc(record)
     assert doc["decision"] == "RELEASE" and record["status"] == "ready-for-review"
-    assert [(p["sha256"], p["decision"], p["by_role"]) for p in doc["pictures"]] == [
-        (SHA_A, "clear", "data custodian"), (SHA_B, "withhold", "data custodian")]
+    assert [(p["number"], p["decision"], p["by_role"]) for p in doc["pictures"]] == [
+        (1, "clear", "data custodian"), (2, "withhold", "data custodian")]
+    assert [p["sha256"] for p in _op(target)["pictures"]] == [SHA_A, SHA_B]
     derived = _derived(target)
     assert CLEAN in derived
     assert "⟦IMG:2⟧ picture withheld" in derived            # markers are numbered as the record lists the pictures
@@ -148,8 +156,8 @@ def test_clear_and_withhold_by_sha256_release_the_document(tmp_path):
     assert "parts not read" not in derived                   # both holds are settled by the decisions
     assert vetting.WITHHELD_SENTINEL not in derived
     # The document's identity is the file as read, not the decisions: it does not change between runs.
-    again, _ = _vet(tmp_path, docs, out="again")
-    assert _doc(again)["sha256"] == doc["sha256"]
+    _, again = _vet(tmp_path, docs, out="again")
+    assert _op(again)["sha256"] == _op(target)["sha256"]
 
 
 @pytest.mark.parametrize("decisions", [
@@ -224,7 +232,8 @@ def test_the_record_never_holds_a_pictures_path_name_or_text(tmp_path):
     _, target = _vet(tmp_path, docs, decisions=_decide(**{SHA_A: "withhold"}))
     text = _record_text(target)
     assert "Mereana" not in text and "Tipene" not in text and "word/media" not in text and ".png" not in text
-    assert SHA_A in text
+    # DD-62: the picture's sha256 is in the operator-only record, never in the record people sign.
+    assert SHA_A not in text and _op(target)["pictures"][0]["sha256"] == SHA_A
 
 
 @needs_ocr
