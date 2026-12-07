@@ -182,8 +182,8 @@ never to releasing anything. With no Operator available (an unattended batch), p
   local vault (the codebook's own SQLite, AES-GCM, as for text values), keyed by the picture's placeholder. A plain
   "inputs" folder of sensitive pictures would be the biggest leak on the machine. Restoration on the way back swaps
   tokens for values in text, and (once write-back exists) puts the original picture back into a returned file.
-- **The record stays value-free:** a picture appears in the vetting record by its sha256, size and decision, never its
-  content.
+- **The record stays value-free:** a picture appears in the vetting record by its number and size and decision, never
+  its content or its sha256 (the sha256 is in the operator-only record only: DD-62).
 - **Nothing is learned automatically.** "This logo was cleared before" can only come from the reviewed false-positive
   catalogue (by the picture's hash, with review and expiry), never from an earlier job's decision.
 
@@ -205,14 +205,15 @@ picture's printed tokens resolve exactly like a text placeholder.
     So today the default behaves exactly as `review`.
   - `review`: every picture is held (`ASK:picture-held:<reason>`, one per reason: `picture-not-checked`,
     `ocr-low-confidence`, `image-too-large`, `image-not-decodable`, `ocr-unavailable`, `picture-frames-not-read`,
-    `image` for an EMF/WMF/SVG). A person decides each one in the resolutions file, by the sha256 the record lists:
+    `image` for an EMF/WMF/SVG). A person decides each one in the resolutions file, by the sha256 the operator-only record
+    lists (`themis vet --operator-record` writes `local-only/operator-only-record.json`; DD-62):
     `"pictures": {"<sha256>": {"decision": "clear" | "withhold", "by_role": "...", "note": "..."}}` (beside
     `"documents"`), with `"release_id"` naming this release (a file for another release is refused; review 4, R4-11).
     The same picture anywhere in the release takes the same decision; two entries for one picture, any key given
     twice, or a file that is not a JSON object are refused. Every picture unit needs a decision, also one with no hold
     of its own (`ASK:picture-held:undecided`). A document is released only when every picture in it has a decision
     **and** its text is resolved as before. For a document with pictures, the resolution must also name the
-    `checked_sha256` the record lists (the text actually checked after the picture decisions): a resolution given
+    `checked_sha256` the operator-only record lists (the text actually checked after the picture decisions): a resolution given
     under other picture decisions is stale and ignored (R4-06). A decision for a sha256 not in the release is
     ignored, and a check in part 6 says how many.
   - `block`: every picture is withheld with no person needed (`by_role` `mode:block`); a decision file's picture
@@ -230,16 +231,16 @@ picture's printed tokens resolve exactly like a text placeholder.
 - **A picture in text form is no unit** (a data: URI, a base64 or hex image in a text, a JSON value or an XML part):
   nobody can clear or withhold it alone, so it holds the document for a person (`ASK:file-parts-not-read:
   embedded-picture`), or blocks it in `block` mode (`BLOCK:embedded-picture`), whatever its case or line breaks.
-- **The record stays value-free.** Each picture is listed under its document (index) by sha256, size, reasons and
-  decision (and the deciding role and note, as for document resolutions); never its name, part path, address or
-  text. The document's own sha256 is the package as read, so it does not change when picture decisions change.
+- **The record stays value-free.** Each picture is listed under its document (index) by number, size, reasons and
+  decision (and the deciding role and note, as for document resolutions); never its sha256, name, part path, address
+  or text. Its alt text is tagged to it and held or released with it in every mode (DD-63). The document's own sha256 is the package as read, so it does not change when picture decisions change.
 
 **Not built:** the local vision model (`assist` proper); the Operator's **redact** and **replace with text**
 decisions (they need the vision model or a review screen: the resolutions file refuses them with that reason);
 quarantining originals in the codebook vault (the originals simply stay where they are, and vet never copies them);
 releasing a picture file itself; stripping metadata from a released picture (no picture is released) and reading a
-picture's own metadata (EXIF, XMP, PNG text chunks) as text; tagging a picture's alt text to the picture, so that
-withholding it withholds the alt text too (DEV-DEBT). **Not identified:** a PDF page that was not rendered (OCR not installed, or
+picture's own metadata (EXIF, XMP, PNG text chunks) as text; tagging the alt text of a drawing that shows more
+than one picture (DEV-DEBT DD-64; a drawing with one picture is tagged since 08/12, DD-63). **Not identified:** a PDF page that was not rendered (OCR not installed, or
 `page-too-large`) has no sha256, so it stays a plain held part (`ASK:file-parts-not-read:<reason>`) needing a
 document resolution, in every mode.
 

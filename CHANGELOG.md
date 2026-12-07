@@ -4,6 +4,29 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## Unreleased
 
+### Open gaps closed (08/12/2026, candidate/0.6-next; decisions marked "decided by the coordinator, 08/12")
+
+- **The vetting record holds no hash of original, held or checked content** (DD-62; decided by the coordinator,
+  08/12). Beside the de-identified copy such a hash was an offline oracle (confirm a guessed name, brute-force a short
+  held text). The hashes the resolutions need are in an operator-only record, written only with
+  `themis vet --operator-record`, to `local-only/operator-only-record.json`, never into `release/` or a package. The
+  record's schema is now version 2; the codebook handle no longer derives from input hashes.
+- **A placeholder PII-Tracer manifest id is refused** (DD-61; decided by the coordinator, 08/12): empty, missing,
+  angle-bracketed or shipped placeholder values stop `themis serve` and `themis vet` with `TRACER_MANIFEST_PLACEHOLDER`.
+  The minimal example needs one documented step (the reviewed commit) before it starts.
+- **Alt text goes with its picture** (DD-63; decided by the coordinator, 08/12): held or released with the picture in
+  every mode, linked through the image relationships in Word, PowerPoint, Excel and ODF.
+- **PDF form fields without widgets are read** (DD-52): the AcroForm field tree and every /Metadata stream, through a
+  bounded PDF object parser; an unreadable tree is held. Encrypted fillable forms are now held.
+- **The POSIX PDF memory cap fails closed** (DD-53): if the limit cannot be set the PDF is refused
+  (`pdf-cap-unavailable`); `tools/linux_pdf_cap_check.py` checks it on Linux in one command. Run on Ubuntu 26.04,
+  Python 3.13 (08/12/2026): a 2.5 GB bomb refused under a 1.5 GB cap in 2.7 s, a good PDF read; with the cap raised the
+  same bomb was read, so the cap does the refusing. Not yet run on Python 3.12 or macOS.
+- **Deleted rows inside SQLite pages still in use are held** (DD-50): free space is compared with the live cells' own
+  bytes, so stale copies left by page splits are not mistaken for deleted data; a deleted or shrunk row holds the
+  database (`residue-deleted-data`). Measured: 300 random shapes, 0 false holds, 0 misses.
+- DD-54 (the scheduler's warm re-check) is analysed and a change proposed on its own branch, not merged.
+
 Candidate 0.6 (integration branch `candidate/0.6`, 07/12/2026): file adapters, the Qwen4 finder pair as an option,
 finder prompt v3.1 as an option. **The default build's detection does not change:** Gemma 4 E4B + Gemma 4 26B, finder
 prompt v2, the empty-finder hold on. Its llama-server memory flags do (below). Not tagged yet.
