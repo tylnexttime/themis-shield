@@ -12,6 +12,7 @@ import posixpath
 import re
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import bisect
 
@@ -104,33 +105,113 @@ def unreadable_parts(archive: zipfile.ZipFile, result: Extraction) -> None:
 # unit, with the sha256 of its bytes (ocr_embedded_images). A drawing with no picture (a shape, a chart) keeps its
 # alt text untagged, as before; one that shows several (a group, an SVG and its raster: DD-64) is tagged with all of
 # them and follows the most restrictive decision among them.
+#
+# Review 5: a relationship Target is matched to its zip member exactly, else percent-decoded, with backslashes read as
+# slashes, or ignoring case (R5-04). Fail-closed fallback (R5-03, R5-04, R5-16): text carried by an element or part
+# that references a picture which cannot be resolved (a relationship id with no relationship, or a Target that names
+# no member) follows the strictest decision among ALL the file's picture units, never untagged. A reference that
+# resolves to another part (a chart, a diagram) or is external is no picture of this file: no tag, as before.
 class _Pictures:
     """The media parts drawings show, by relationship id; sha256 computed once per part."""
 
     def __init__(self, archive: zipfile.ZipFile):
         self.archive = archive
-        self._rels: dict[str, dict[str, str]] = {}
+        self._relations: dict[str, dict[str, tuple[str, bool]]] = {}
         self._sha: dict[str, str] = {}
+        self._lower: dict[str, str] | None = None
+        self._all: tuple[str, ...] | None = None
 
-    def targets(self, part: str) -> dict[str, str]:
-        if part not in self._rels:
-            self._rels[part] = _rels(self.archive, part)
-        return self._rels[part]
+    def relations(self, part: str) -> dict[str, tuple[str, bool]]:
+        """Relationship id -> (its Target as written, whether it is external)."""
+        if part not in self._relations:
+            folder, name = posixpath.split(part)
+            root = zip_xml(self.archive, posixpath.join(folder, "_rels", name + ".rels"))
+            out = {}
+            for rel in root.iter(REL + "Relationship") if root is not None else ():
+                out[rel.get("Id")] = (rel.get("Target", ""), rel.get("TargetMode") == "External")
+            self._relations[part] = out
+        return self._relations[part]
+
+    def member(self, part: str, target: str) -> str | None:
+        """The zip member a Target names: exactly, else percent-decoded and with backslashes as slashes, else ignoring
+        case (R5-04). None when it names none."""
+        if not target or not target.strip():
+            return None
+        folder = posixpath.split(part)[0]
+        names = self.archive.NameToInfo
+        candidates = []
+        for raw in dict.fromkeys((target, unquote(target))):
+            for form in dict.fromkeys((raw, raw.replace("\\", "/"))):
+                joined = form.lstrip("/") if form.startswith("/") else posixpath.join(folder, form)
+                candidates.append(posixpath.normpath(joined).lstrip("/"))
+        for candidate in candidates:
+            if candidate in names:
+                return candidate
+        if self._lower is None:
+            self._lower = {}
+            for name in names:
+                self._lower.setdefault(name.lower(), name)
+        for candidate in candidates:
+            if candidate.lower() in self._lower:
+                return self._lower[candidate.lower()]
+        return None
 
     def is_picture(self, target: str) -> bool:
         return (bool(_MEDIA.search(target)) and "vbaProject" not in target and bool(_IMAGE_NAME.search(target))
                 and target in self.archive.NameToInfo)
 
+    def _sha_of(self, name: str) -> str:
+        if name not in self._sha:
+            self._sha[name] = member_sha256(self.archive, name)
+        return self._sha[name]
+
+    def resolve(self, part: str, rid: str | None) -> tuple[str, str | None]:
+        """("picture", its sha256), or ("other" | "external" | "unresolved" | "none", None)."""
+        if not rid or not rid.strip():
+            return "none", None
+        relation = self.relations(part).get(rid)
+        if relation is None:
+            return "unresolved", None
+        target, external = relation
+        if external:
+            return "external", None
+        name = self.member(part, target)
+        if name is None:
+            return "unresolved", None
+        if not self.is_picture(name):
+            return "other", None
+        return "picture", self._sha_of(name)
+
     def sha256(self, part: str, rid: str | None) -> str | None:
-        target = self.targets(part).get(rid) if rid else None
-        if not target or not self.is_picture(target):
-            return None
-        if target not in self._sha:
-            self._sha[target] = member_sha256(self.archive, target)
-        return self._sha[target]
+        state, sha = self.resolve(part, rid)
+        return sha if state == "picture" else None
+
+    def shows_picture(self, part: str) -> bool:
+        return any(self.resolve(part, rid)[0] == "picture" for rid in self.relations(part))
+
+    def all_shas(self) -> tuple[str, ...]:
+        """sha256 of every picture unit of the file (each media picture part), sorted."""
+        if self._all is None:
+            self._all = tuple(sorted({self._sha_of(name) for name in self.archive.namelist()
+                                      if not name.endswith("/") and self.is_picture(name)}))
+        return self._all
+
+    def fallback(self):
+        """The tag for text whose picture cannot be resolved: every picture unit of the file (the strictest decision
+        among them), or None when the file has none."""
+        shas = self.all_shas()
+        return None if not shas else shas[0] if len(shas) == 1 else shas
 
 
 _ALT_ATTRS = ("descr", "title", "name")
+O_RELID = "{urn:schemas-microsoft-com:office:office}relid"     # VML's own relationship reference (o:relid)
+
+
+def _references(element):
+    """The relationship ids an element carries (r:embed, r:id, r:link, r:pict, VML o:relid ...)."""
+    for key, value in element.attrib.items():
+        if key.startswith(R) or key == O_RELID:
+            yield value
 
 
 def _alt_links(pictures: _Pictures, part: str, root) -> dict:
@@ -154,17 +235,31 @@ def _alt_links(pictures: _Pictures, part: str, root) -> dict:
         # Every picture the drawing shows: any relationship reference (r:embed, r:id) below it that resolves to a
         # picture part: a:blip, its SVG alternate (asvg:svgBlip r:embed in the blip's extension list), v:imagedata,
         # v:fill, and each picture of a group. External pictures (r:link) resolve to no part (_rels skips them).
-        shas = set()
+        shas, unresolved = set(), False
         for element in owner.iter():
-            for key, value in element.attrib.items():
-                if key.startswith(R):
-                    shas.add(pictures.sha256(part, value))
-        shas.discard(None)
+            for value in _references(element):
+                state, sha = pictures.resolve(part, value)
+                if state == "picture":
+                    shas.add(sha)
+                elif state == "unresolved":
+                    unresolved = True
+        if unresolved:                       # R5-04 fallback: every picture of the file (none: nothing to follow)
+            shas.update(pictures.all_shas())
+        if not shas:
+            continue
+        # One picture: its sha256. Several (a group, or an SVG with its raster): all of them, sorted; the alt text
+        # follows the most restrictive decision among them (DD-64).
+        tag = next(iter(shas)) if len(shas) == 1 else tuple(sorted(shas))
         keys = tuple(key for key in node.attrib if _local(key) in _ALT_ATTRS + ("alt",))
-        if shas and keys:
-            # One picture: its sha256. Several (a group, or an SVG with its raster): all of them, sorted; the alt
-            # text follows the most restrictive decision among them (DD-64).
-            links[node] = (keys, shas.pop() if len(shas) == 1 else tuple(sorted(shas)))
+        if keys:
+            links[node] = (keys, tag)
+        # R5-16: the picture's hyperlink tooltip (a:hlinkClick / a:hlinkHover under the docPr or cNvPr) describes it
+        # too.
+        for child in node.iter():
+            if child is not node and child not in links:
+                tips = tuple(key for key in child.attrib if _local(key) == "tooltip")
+                if tips:
+                    links[child] = (tips, tag)
     return links
 
 
@@ -202,23 +297,34 @@ def _generic_text(root, skip: dict) -> str:
 
 def linked_other_parts(archive: zipfile.ZipFile, result: Extraction, pictures: _Pictures) -> None:
     """Parts no adapter reads that show a picture (an Excel drawing, a slide layout or master, a VML drawing): read
-    here, before read_other_parts, so their alt text is tagged with its picture. A part that does not parse is left
-    to read_other_parts, untouched (it is not marked read)."""
+    here, before read_other_parts, so their alt text is tagged with its picture. Such a part is never left to the
+    untagged generic reader (R5-05): one too large to parse is held ("picture-part-too-large"), one that is not
+    well-formed XML (a legacy VML drawing) is read as text between the tags, tagged with every picture of the file.
+    A part that also references a picture which does not resolve is read here too (R5-04 fallback). A part refused
+    for another reason (declarations, too deep) is left to read_other_parts, which refuses the file as before."""
     limits = getattr(archive, "limits", None)
     for name in sorted(archive.namelist()):
         if (name.endswith("/") or name in getattr(archive, "read_names", ()) or _RELS_NAME.search(name)
                 or STRUCTURAL_PARTS.search(name) or _MEDIA.search(name) or not _XML_NAME.search(name)):
             continue
-        if not any(pictures.is_picture(target) for target in pictures.targets(name).values()):
+        states = {pictures.resolve(name, rid)[0] for rid in pictures.relations(name)}
+        if "picture" not in states and not ("unresolved" in states and pictures.all_shas()):
             continue
         info = archive.getinfo(name)
         if limits is not None and info.file_size > limits.max_parsed_bytes:
+            result.hold(f"part {name}", "picture-part-too-large")
+            archive.read_names.add(name)
             continue
         with zipfile.ZipFile.open(archive, name) as handle:
             data = handle.read()
         try:
             root = parse_xml(data)
-        except FormatError:
+        except FormatError as error:
+            if str(error) != "bad-xml":
+                continue
+            from .base import _part_text
+            result.add(f"part {name}", _part_text(data), "other", pictures.fallback())
+            archive.read_names.add(name)
             continue
         links = _alt_links(pictures, name, root)
         if not links:
@@ -227,6 +333,94 @@ def linked_other_parts(archive: zipfile.ZipFile, result: Extraction, pictures: _
         skip = {node: frozenset(_local(k) for k in keys) for node, (keys, _) in links.items()}
         result.add(f"part {name}", _generic_text(root, skip), "other")
         archive.read_names.add(name)
+
+
+_RICH_VALUES = "xl/richData/rdrichvalue.xml"
+_RICH_STRUCTURES = "xl/richData/rdrichvaluestructure.xml"
+_RICH_RELS = "xl/richData/richValueRel.xml"
+_LOCAL_IMAGE_KEY = "_rvRel:LocalImageIdentifier"
+
+
+def _parsed_member(archive: zipfile.ZipFile, name: str):
+    """A member parsed without marking it read (it stays for read_other_parts); None if absent, too large or not
+    well-formed."""
+    limits = getattr(archive, "limits", None)
+    if name not in archive.NameToInfo or (limits is not None
+                                          and archive.getinfo(name).file_size > limits.max_parsed_bytes):
+        return None
+    with zipfile.ZipFile.open(archive, name) as handle:
+        data = handle.read()
+    try:
+        return parse_xml(data)
+    except FormatError:
+        return None
+
+
+def rich_value_pictures(archive: zipfile.ZipFile, result: Extraction, pictures: _Pictures) -> None:
+    """R5-03: Excel 365 "Place in cell" pictures are rich values. Each value of a structure with a
+    "_rvRel:LocalImageIdentifier" key names, by that index, a relationship of richValueRel.xml, and through it the
+    picture; its "Text" value is the picture's alt text. Every value of such a rich value is tagged with its picture;
+    one whose picture cannot be resolved (no structure, a bad index, a missing relationship) with every picture of the
+    file (the fail-closed fallback). A rich value of another structure is no picture: untagged. A file with no picture
+    unit is left to read_other_parts, as before. Call after sweep_read_parts (the value part is marked read here)."""
+    if _RICH_VALUES not in archive.NameToInfo or _RICH_VALUES in getattr(archive, "read_names", ()):
+        return
+    fallback = pictures.fallback()
+    if fallback is None:
+        return
+    limits = getattr(archive, "limits", None)
+    if limits is not None and archive.getinfo(_RICH_VALUES).file_size > limits.max_parsed_bytes:
+        result.hold(f"part {_RICH_VALUES}", "picture-part-too-large")
+        archive.read_names.add(_RICH_VALUES)
+        return
+    with zipfile.ZipFile.open(archive, _RICH_VALUES) as handle:
+        data = handle.read()
+    try:
+        root = parse_xml(data)
+    except FormatError as error:
+        if str(error) != "bad-xml":
+            return                               # left to read_other_parts, which refuses the file as before
+        from .base import _part_text
+        result.add(f"part {_RICH_VALUES}", _part_text(data), "other", fallback)
+        archive.read_names.add(_RICH_VALUES)
+        return
+    by_index: list[str | None] = []
+    rels = _parsed_member(archive, _RICH_RELS)
+    for element in rels if rels is not None else ():
+        if _local(element.tag) == "rel":
+            state, sha = pictures.resolve(_RICH_RELS, element.get(R + "id"))
+            by_index.append(sha if state == "picture" else None)
+    structures: list[list[str]] | None = None
+    tree = _parsed_member(archive, _RICH_STRUCTURES)
+    if tree is not None:
+        structures = [[key.get("n", "") for key in item if _local(key.tag) == "k"]
+                      for item in tree if _local(item.tag) == "s"]
+    number = 0
+    for element in root:
+        if _local(element.tag) != "rv":
+            text = _generic_text(element, {})
+            if text:
+                result.add(f"part {_RICH_VALUES}", text, "other")
+            continue
+        number += 1
+        values = [item.text or "" for item in element if _local(item.tag) == "v"]
+        try:
+            keys = structures[int(element.get("s", ""))] if structures is not None else None
+        except (ValueError, IndexError):
+            keys = None
+        tag = fallback
+        if keys is not None and _LOCAL_IMAGE_KEY not in keys:
+            tag = None                               # not a picture
+        elif keys is not None:
+            try:
+                index = int(values[keys.index(_LOCAL_IMAGE_KEY)])
+                tag = (by_index[index] if index >= 0 else None) or fallback
+            except (ValueError, IndexError):
+                tag = fallback
+        text = _generic_text(element, {})
+        if text:
+            result.add(f"rich value {number}", text, "alt-text" if tag else "other", tag)
+    archive.read_names.add(_RICH_VALUES)
 
 
 def _text_of(element, parents, para_tag: str, text_tags: tuple[str, ...]) -> str:
@@ -369,6 +563,7 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
         # Streamed parts are swept while they stream (_stream_sheet); never parsed whole a second time.
         pictures = _Pictures(archive)
         sweep_read_parts(archive, result, _COVERED, skip=frozenset(streamed), exclude=_sweep_exclude(pictures))
+        rich_value_pictures(archive, result, pictures)         # in-cell pictures: alt text tagged (R5-03)
         linked_other_parts(archive, result, pictures)          # drawings: alt text tagged with its picture (DD-63)
         read_other_parts(archive, result, archive.read_names, _MEDIA)
     return result
@@ -544,7 +739,7 @@ def _slide_text(result: Extraction, root, address: str, kind: str, links=None) -
     for node in root.iter():
         if node in links:
             keys, sha = links[node]
-            for attr in ("descr", "title"):
+            for attr in ("descr", "title", "tooltip"):        # tooltip: a picture's hyperlink (R5-16)
                 if node.get(attr):
                     result.add(f"{address} shape {attr}", node.get(attr), "alt-text", sha)
         elif _local(node.tag) == "cNvPr":

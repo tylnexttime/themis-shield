@@ -251,3 +251,31 @@ def test_tool_check_end_to_end_with_this_platforms_cap(tmp_path):
     passed, line, details = tool.check(extract, render, Limits(max_pdf_child_bytes=256 * 1024 * 1024,
                                                                max_pdf_seconds=120), bomb, good)
     assert passed, (line, details)
+
+
+# ------------------------------------------------------------------------------------------- review 5, R5-14
+def test_review5_the_posix_child_runs_with_two_malloc_arenas(posix, tmp_path):
+    """RLIMIT_AS counts reservations: glibc's per-thread malloc arenas (OCR's threads) are limited to two."""
+    _run(tmp_path)
+    env = FakePopen.instances[0].kwargs["env"]
+    assert env["MALLOC_ARENA_MAX"] == "2" and env["PATH"] == "x"
+
+
+def test_review5_tool_scanned_step_passes_when_read_and_fails_when_refused():
+    from themis_shield.formats import render
+    tool = _tool()
+    read = lambda path, limits: _extraction("Quarterly report", ["picture-not-checked"])   # noqa: E731
+    passed, line, details = tool.check_scanned(read, render, Limits(), Path("scanned.pdf"), clock=_Clock())
+    assert passed and "OCR found the text: True" in details[0]
+
+    def refused(path, limits):
+        raise FormatError("pdf-too-costly")
+    passed, line, details = tool.check_scanned(refused, render, Limits(), Path("scanned.pdf"), clock=_Clock())
+    assert not passed and line == "FAIL: scanned PDF refused with 'pdf-too-costly' under the cap"
+
+
+def test_review5_tool_builds_an_image_only_page(tmp_path):
+    pytest.importorskip("PIL")
+    scanned = _tool().build_scanned(tmp_path)
+    data = scanned.read_bytes()
+    assert data.startswith(b"%PDF-1.7") and b"/DCTDecode" in data and b"BT " not in data

@@ -27,6 +27,25 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 - **Deleted rows inside SQLite pages still in use are held** (DD-50): free space is compared with the live cells' own
   bytes, so stale copies left by page splits are not mistaken for deleted data; a deleted or shrunk row holds the
   database (`residue-deleted-data`). Measured: 300 random shapes, 0 false holds, 0 misses.
+- **Review 5 fixes** (fix/review5):
+  - A PDF text in UTF-16LE (FF FE) is decoded, and every surface loses NUL, other C0 controls and zero-width
+    characters before it is checked (R5-02, DD-52).
+  - Excel in-cell pictures' alt text is tagged with its picture (R5-03, DD-63).
+  - Percent-encoded, backslash or other-case picture references resolve (R5-04, DD-63).
+  - Alt text whose picture cannot be resolved follows every picture of the file, never untagged (DD-63).
+  - A picture-linked part too large to parse is held, not read untagged (R5-05, DD-63).
+  - A picture's hyperlink tooltip is tagged with it (R5-16, DD-63).
+  - An integer update beside a text no longer holds a SQLite database (R5-06, DD-50).
+  - The SQLite residue scan packs its runs: a 52 MB probe database peaks at 424 MB, was refused at 1.5 GB
+    (R5-07, DD-50).
+  - A SQLite page reached by nothing holds the file (R5-08, DD-50).
+  - The freed-cell parser checks the time budget and bounds a header (R5-09, DD-50).
+  - A deep chain of PDF object streams, or any other parser error, holds the part, not the PDF (R5-10, DD-52).
+  - A PNG predictor width is checked against the data before allocating (R5-11, DD-52).
+  - An encrypted PDF is held for XMP only when it shows metadata; its encrypted XMP is never read as text
+    (R5-12, DD-52).
+  - The POSIX PDF child runs with MALLOC_ARENA_MAX=2; the Linux check has an optional scanned page (R5-14, DD-53).
+  - A manifest id with `@` needs a full 40-hex commit; full-width angle brackets are refused (R5-15, DD-61).
 - DD-54 (the scheduler's warm re-check) is analysed and a change proposed on its own branch, not merged.
 
 Candidate 0.6 (integration branch `candidate/0.6`, 07/12/2026): file adapters, the Qwen4 finder pair as an option,

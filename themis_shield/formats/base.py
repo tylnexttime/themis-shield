@@ -64,6 +64,24 @@ class Surface:
     #                     among them (DD-63/DD-64). Read it through picture_shas().
 
 
+# R5-02: characters that render as nothing (NUL and the other C0 controls except tab, newline and carriage return; the
+# zero-width space, non-joiner and joiner, the word joiner and the zero-width no-break space). Removed from every
+# surface's text and address before anything reads it, so no value can reach a release that becomes readable only
+# once they are dropped (a UTF-16 value read byte by byte, "M\x00a\x00r\x00a"). Offsets and character counts are
+# taken from the cleaned text everywhere (render, layout, the clean package), so they stay consistent; the raw text
+# is kept nowhere.
+_INVISIBLE = re.compile("[\x00-\x08\x0e-\x1b\u200b-\u200d\u2060\ufeff]")
+# Form feed, vertical tab and the four C0 separators (FS, GS, RS, US) separate words: they become a space, so two words
+# they divide are never joined into one that a detector does not see.
+_SEPARATORS = re.compile("[\x0b\x0c\x1c-\x1f]")
+
+
+def clean_text(text: str) -> str:
+    """``text`` with NUL, the other C0 controls (tab, newline and carriage return kept) and zero-width characters
+    removed, and form feed, vertical tab and the C0 separators turned into a space (R5-02)."""
+    return _INVISIBLE.sub("", _SEPARATORS.sub(" ", text))
+
+
 def picture_shas(value) -> tuple[str, ...]:
     """A Surface.picture (None, one sha256, or a tuple of them) as a tuple of sha256s."""
     if value is None:
@@ -117,9 +135,9 @@ class Extraction:
         check_deadline()
         if text is None:
             return
-        text = str(text)
+        text = clean_text(str(text))
         if text.strip():
-            self.surfaces.append(Surface(address, text, kind, picture))
+            self.surfaces.append(Surface(clean_text(str(address)), text, kind, picture))
             self.chars += len(text)
             limits = ACTIVE_LIMITS.get() or DEFAULT_LIMITS
             if len(self.surfaces) > limits.max_surfaces:

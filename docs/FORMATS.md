@@ -58,6 +58,13 @@ cell, slide or paragraph and return a de-identified file of the same type.
    content types, manifests). A part that is neither XML nor one of those is held (`unknown-part`).
 6. **The format is decided from the bytes, not the name.** The extension must agree with the file's signature (a zip
    with the right content types, an SQLite header); a mismatch is refused, not guessed.
+7. **Characters that render as nothing are removed before anything reads a surface** (review 5, R5-02): NUL, the
+   other C0 controls except tab, newline and carriage return, and the zero-width characters U+200B to U+200D,
+   U+2060 and U+FEFF, from every surface's text and address, in every format (`Extraction.add`, the PDF child's
+   answer, the file name). A value that is readable only once they are dropped (a UTF-16 value read byte by byte,
+   a name split by zero-width spaces) is checked as the reader will see it. Offsets, character counts and the clean
+   package are all taken from the cleaned text. Form feed, vertical tab and the four C0 separators (U+001C to
+   U+001F) divide words, so they become a space instead: two words are never joined into one a detector does not see.
 
 ## Second review (07/12/2026)
 
@@ -84,7 +91,7 @@ the open rest are listed in the CHANGELOG and DEV-DEBT (DD-49 to DD-53). Two rul
 | Excel | `.xlsx` `.xlsm` `.xltx` | every sheet including hidden and very hidden, cell values (shared and inline strings), formulas, cell comments and threaded comments, sheet names, defined names, properties | Hidden state is part of the address |
 | PowerPoint | `.pptx` `.pptm` `.potx` | slide text, tables, speaker notes, comments, alt text, slide titles, properties | Media reported unreadable |
 | OpenDocument | `.odt` `.ods` `.odp` | content, annotations, meta | Google Docs, Sheets and Slides export to these and to the Office formats |
-| SQLite | `.db` `.sqlite` `.sqlite3` and any file with the SQLite header | schema (table and column names), every text and number cell with table, row and column; full-text-search shadow tables flagged as copies; BLOB columns reported (an embedding vector can be partly inverted to text) | Free pages, `-wal` and `-journal` files can hold deleted rows: reported as a residue risk, never read as content |
+| SQLite | `.db` `.sqlite` `.sqlite3` and any file with the SQLite header | schema (table and column names), every text and number cell with table, row and column; full-text-search shadow tables flagged as copies; BLOB columns reported (an embedding vector can be partly inverted to text) | Free pages, `-wal` and `-journal` files can hold deleted rows: reported as a residue risk, never read as content. Deleted data inside pages in use is held (DD-50; only a freed record's text and BLOB values are compared, so an integer update is not held, R5-06). A page reached by nothing (no b-tree, no overflow chain of a live cell, not on the freelist, not a pointer-map or the lock-byte page) holds the file: `pages reached by nothing (N)` (R5-08) |
 | Power BI | `.pbix` `.pbit` | report layout (page and visual titles, text boxes, filters with their literal values), the Power Query (M) code, the model schema (`.pbit`), the report's metadata | The compressed data model (`DataModel`) is **unreadable**: a `.pbix` with data is held. A project folder (`.pbip`, TMDL) is plain text and reads as text files |
 | Google shortcuts | `.gdoc` `.gsheet` `.gslides` | nothing: these are pointers to a cloud file | Refused with "export the file first" (to docx, xlsx, pptx, ODF, PDF or CSV) |
 
@@ -233,7 +240,7 @@ picture's printed tokens resolve exactly like a text placeholder.
   embedded-picture`), or blocks it in `block` mode (`BLOCK:embedded-picture`), whatever its case or line breaks.
 - **The record stays value-free.** Each picture is listed under its document (index) by number, size, reasons and
   decision (and the deciding role and note, as for document resolutions); never its sha256, name, part path, address
-  or text. Its alt text is tagged to it and held or released with it in every mode (DD-63). The document's own sha256 is the package as read, so it does not change when picture decisions change.
+  or text. Its alt text is tagged to it and held or released with it in every mode (DD-63): Office and ODF drawings, VML, Excel in-cell pictures (rich values), and a picture's hyperlink tooltip; references are matched percent-decoded, with backslashes and ignoring case. **Fallback (review 5):** text carried by an element or part that references a picture which cannot be resolved follows the strictest decision among all the file's picture units, never untagged; a picture-linked part too large to parse is held (`picture-part-too-large`). The document's own sha256 is the package as read, so it does not change when picture decisions change.
 
 **Not built:** the local vision model (`assist` proper); the Operator's **redact** and **replace with text**
 decisions (they need the vision model or a review screen: the resolutions file refuses them with that reason);

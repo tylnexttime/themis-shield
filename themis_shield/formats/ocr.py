@@ -513,8 +513,20 @@ def _pdf_objects(path: Path, result: Extraction, limits: Limits, has_form: bool)
         data = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
     try:
         objects = _PdfObjects(data, limits)
-        _xmp_metadata(data, objects, result, limits)
-        _form_fields(objects, result, has_form)
+        # R5-10: whatever else goes wrong in one part (a RecursionError, a MemoryError, a ValueError) holds that part,
+        # as _Unread does; it never refuses the whole PDF. The time budget (FormatError "over-time") still refuses.
+        try:
+            _xmp_metadata(data, objects, result, limits)
+        except FormatError:
+            raise
+        except Exception:
+            result.hold("XMP metadata (not read)", "xmp-metadata")
+        try:
+            _form_fields(objects, result, has_form)
+        except FormatError:
+            raise
+        except Exception:
+            result.hold("form fields (field tree)", "form-field-not-read")
     finally:
         objects = None
         data.close()
@@ -533,6 +545,7 @@ def _xmp_metadata(data, objects: "_PdfObjects", result: Extraction, limits: Limi
     from .base import _part_text
     found = 0
     read_at: set[int] = set()
+    sealed = _metadata_encrypted(objects)
     for match in _STREAM.finditer(data):
         start = match.start()
         head = data[max(0, start - 8192):start + 2]
@@ -544,6 +557,9 @@ def _xmp_metadata(data, objects: "_PdfObjects", result: Extraction, limits: Limi
         where = f"XMP metadata {found}"
         body_start = match.end()
         read_at.add(body_start)
+        if sealed:                     # R5-12: its bytes are ciphertext; read, they would check nothing
+            result.hold(where, "xmp-metadata")
+            continue
         length = _LENGTH.search(head)
         if length and body_start + int(length.group(1)) <= len(data):
             body = data[body_start:body_start + int(length.group(1))]
@@ -579,7 +595,10 @@ def _xmp_metadata(data, objects: "_PdfObjects", result: Extraction, limits: Limi
         if catalog_ref is not None:
             targets.append(catalog_ref)
     except _Unread:
-        result.hold("XMP metadata (document catalog)", "xmp-metadata")
+        # R5-12: an encrypted file keeps its catalog in an encrypted object stream, so the catalog cannot be read
+        # whether or not it has metadata: held only when the file shows an XMP stream or a /Metadata reference.
+        if not _objects_encrypted(objects) or found or _METADATA_REF.search(data):
+            result.hold("XMP metadata (document catalog)", "xmp-metadata")
     for match in _METADATA_REF.finditer(data):
         number = int(match.group(1))
         if number not in targets:
@@ -604,6 +623,26 @@ def _xmp_metadata(data, objects: "_PdfObjects", result: Extraction, limits: Limi
             continue
         count += 1
         result.add(where, _part_text(decoded), "metadata")
+
+
+def _objects_encrypted(objects: "_PdfObjects") -> bool:
+    """The trailer has /Encrypt (True too when that cannot be told)."""
+    try:
+        return objects.encrypted
+    except _Unread:
+        return True
+
+
+def _metadata_encrypted(objects: "_PdfObjects") -> bool:
+    """R5-12: an encrypted file's metadata streams are encrypted too, unless its /Encrypt dictionary says
+    /EncryptMetadata false. When that cannot be read: encrypted."""
+    try:
+        if not objects.encrypted:
+            return False
+        handler = objects.get(objects.trailer.get("Encrypt"))
+        return not (isinstance(handler, dict) and objects.get(handler.get("EncryptMetadata")) is False)
+    except _Unread:
+        return True
 
 
 # --------------------------------------------------------------------------------------- the AcroForm field tree
@@ -699,6 +738,7 @@ def _field_texts(objects: "_PdfObjects", value, depth: int = 0) -> list[str]:
 # together: Limits.max_parsed_bytes) and time (check_deadline). Anything it cannot read fully raises _Unread, and the
 # caller holds the part: it never guesses.
 MAX_PDF_OBJECTS = 1_000_000      # cross-reference entries, objects loaded, objects in one object stream
+MAX_OBJSTM_DEPTH = 16            # object streams loading one another (a /Length kept in the next one: R5-10)
 MAX_XREF_SECTIONS = 1_000        # /Prev chain length
 MAX_PDF_NESTING = 128            # arrays and dictionaries inside one object
 _WS = re.compile(rb"(?:[\x00\t\n\x0c\r ]|%[^\r\n]*)*")
@@ -754,10 +794,13 @@ class _Stream:
 
 
 def _text(value: bytes) -> str:
-    """A PDF text string: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding."""
+    """A PDF text string: UTF-16BE, UTF-16LE (R5-02: some writers use FF FE, against the standard) or UTF-8 with a
+    byte order mark, else PDFDocEncoding."""
     value = bytes(value)
     if value[:2] == b"\xfe\xff":
         return value[2:].decode("utf-16-be", errors="replace")
+    if value[:2] == b"\xff\xfe":
+        return value[2:].decode("utf-16-le", errors="replace")
     if value[:3] == b"\xef\xbb\xbf":
         return value[3:].decode("utf-8", errors="replace")
     return "".join(_PDFDOC.get(byte, chr(byte)) for byte in value)
@@ -771,8 +814,8 @@ def _png_unpredict(data: bytes, columns: int, colors: int, bits: int) -> bytes:
     """Undo the PNG predictors (FlateDecode /Predictor 10 to 15): each row starts with its filter type."""
     bpp = max(1, colors * bits // 8)
     width = (columns * colors * bits + 7) // 8
-    if width <= 0:
-        raise _Unread
+    if width <= 0 or width >= len(data):
+        raise _Unread                    # R5-11: a row wider than the data itself, checked before anything is allocated
     out = bytearray()
     previous = bytearray(width)
     for at in range(0, len(data), width + 1):
@@ -1087,8 +1130,8 @@ class _PdfObjects:
 
     def _from_objstm(self, stream_number: int, index: int, number: int):
         if stream_number not in self.objstms:
-            if stream_number in self.loading:
-                raise _Unread
+            if stream_number in self.loading or len(self.loading) >= MAX_OBJSTM_DEPTH:
+                raise _Unread                              # a loop, or a chain too deep to follow (R5-10)
             self.loading.add(stream_number)
             try:
                 stream = self._load(stream_number)

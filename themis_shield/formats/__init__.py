@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .base import (
     FormatError, Extraction, Limits, Picture, Surface, Unreadable, DEFAULT_LIMITS, detect_format, render,
-    render_package,
+    render_package, clean_text,
 )
 
 __all__ = ["FormatError", "Extraction", "Limits", "Picture", "Surface", "Unreadable", "DEFAULT_LIMITS",
@@ -68,6 +68,6 @@ def extract(path, limits: Limits = DEFAULT_LIMITS) -> Extraction:
     finally:
         ACTIVE_LIMITS.reset(token)
         ACTIVE_DEADLINE.reset(clock)
-    extraction.surfaces.insert(0, Surface("file name", path.name, "name"))
+    extraction.surfaces.insert(0, Surface("file name", clean_text(path.name), "name"))   # R5-02
     extraction.check(limits)
     return extraction
