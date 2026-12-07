@@ -121,6 +121,13 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
 
 ### Documentation: install documents corrected after an install review (07/12/2026)
 
+- **Code fixes from the same review (candidate/0.6-next, DEV-DEBT DD-55 to DD-59):** start-up checks every part of a
+  split model and names the engine it looked for; `CANARY_FAILED` and `ENGINE_MISSING` say what to read in the detail;
+  unknown `[runtime]` keys are refused (`CONFIG_INVALID`); `themis runtime --config <file>` sees what the gate sees;
+  the vetting record quotes 0.4.0's split G or 0.5.0's split H as its method baseline (not 0.3.0's split D), names the
+  finder pair and prompt, and says when no frozen evaluation covers them; the web app judges a model by its own engine.
+  Also: OCR boxes on one visual row are one line (a name drawn into a picture was split over lines and not detected).
+
 - **README, the example configs, OPERATOR-GUIDE, FORMATS, VETTING-RECORD and SECURITY corrected after an install
   review (07/12/2026, 23 findings):** the memory requirements (a fixed ~16 GB pagefile for both pairs, required but
   not yet shown to be sufficient; 7.6 GB of free GPU memory, not "8 GB of VRAM") now come before step 1; `git clone

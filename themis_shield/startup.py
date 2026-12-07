@@ -9,6 +9,7 @@ exit code stays non-zero.
 from __future__ import annotations
 
 import importlib.util
+import re
 import socket
 from pathlib import Path
 import tomllib
@@ -69,17 +70,23 @@ REASONS = {
         "[detection] tracer_model_directory."
     ),
     "ENGINE_MISSING": (
-        "llama-server was not found where the runtime expects it (default <app data>/engine); "
-        "set engine_path in the runtime settings file."
+        "llama-server was not found for a finder model. The default engine is <app data>/engine/llama-server.exe "
+        "(or engine_path in a runtime settings file); an alternative engine named by the catalogue (the detail, "
+        "for example engine-b12994/llama-server.exe) is looked up under [runtime] engines_dir, which is the folder "
+        "that CONTAINS it (default <app data>/engine)."
     ),
     "MODEL_MISSING": (
-        "A finder model file named in the catalogue is missing from the models directory "
-        "(see `themis runtime list`)."
+        "A finder model file named in the catalogue is missing from the models directory (the detail names it; "
+        "every part of a split model must be there). `themis runtime --config <your config> list` shows what "
+        "the gate looks for."
     ),
     "CANARY_FAILED": (
         "The detector canary failed: a detector returned less than its known answer on the fixed synthetic "
-        "canary documents (wrong weights, a tokenizer mismatch or an inference-engine template change). "
-        "Check the named detector, or set [canary] enabled = false only for diagnosis."
+        "canary documents. Either the detector could not run at all (read the detail: stage-failed:"
+        "not-enough-memory is GPU or RAM, see the README's memory requirements; stage-failed:runtime or "
+        "target-unavailable is usually the engine: missing DLLs or CUDA runtime, the Visual C++ runtime, a "
+        "missing part of a split model), or it ran and answered wrongly (wrong weights, a tokenizer mismatch "
+        "or an inference-engine template change). Set [canary] enabled = false only for diagnosis."
     ),
     "STARTUP_FAILED": "Startup failed for another reason; check the configuration and dependencies.",
 }
@@ -224,9 +231,20 @@ def check_models(router: Any, *, module_present=_module_present) -> None:
         if entry.runtime != "llamacpp":
             continue
         if not Path(settings.engine_for(entry)).is_file():
-            raise StartupRefused("ENGINE_MISSING")
-        if not (Path(settings.models_dir) / entry.file).is_file():
-            raise StartupRefused("MODEL_MISSING", Path(entry.file).name)
+            raise StartupRefused("ENGINE_MISSING", getattr(entry, "engine_path", None) or "default engine")
+        for part in split_model_parts(entry.file):
+            if not (Path(settings.models_dir) / part).is_file():
+                raise StartupRefused("MODEL_MISSING", Path(part).name)
+
+
+def split_model_parts(file: str) -> list[str]:
+    """Every file of a model: a split GGUF names its first part (-00001-of-00003.gguf); the others must be there too
+    (DD-55: a missing second Qwen4 file passed the start and failed at load, reported as a canary failure)."""
+    match = re.fullmatch(r"(.*-)(\d{5})-of-(\d{5})(\.gguf)", file)
+    if match is None or int(match.group(3)) > 99:
+        return [file]
+    head, width, total, suffix = match.group(1), len(match.group(2)), int(match.group(3)), match.group(4)
+    return [f"{head}{n:0{width}d}-of-{match.group(3)}{suffix}" for n in range(1, total + 1)]
 
 
 def check_canary(router: Any):

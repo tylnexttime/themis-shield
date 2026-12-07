@@ -168,10 +168,28 @@ def _serve(settings: RuntimeSettings, catalogue: Catalogue, model_id: str) -> No
             path.unlink(missing_ok=True)
 
 
+def settings_from_args(args) -> RuntimeSettings:
+    """--config goes through the gate's own runtime_settings() (DD-57: without it, `themis runtime list` showed the
+    built-in catalogue and the default engine folder whatever the gate was configured with)."""
+    if args.config is not None:
+        if args.settings is not None or args.catalogue is not None:
+            raise ValueError("--config cannot be combined with --settings or --catalogue")
+        from ..integration import load_config, runtime_settings
+        return runtime_settings(load_config(args.config))
+    settings = RuntimeSettings.load(args.settings)
+    if args.catalogue is not None:
+        settings = replace(settings, catalogue_file=args.catalogue)
+    return settings
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="themis runtime", description="Local model runtime control.")
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--catalogue", type=Path)
+    parser.add_argument("--config", type=Path,
+                        help="the gate configuration (config/local.toml): read its [runtime] section exactly as "
+                             "`themis serve` does (settings file, catalogue profile, engines_dir); not with "
+                             "--settings or --catalogue")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="catalogue entries with speed and memory labels")
     sub.add_parser(
@@ -183,9 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("calibrate", help="measure one llama.cpp entry on this device").add_argument("id")
     args = parser.parse_args(argv)
     try:
-        settings = RuntimeSettings.load(args.settings)
-        if args.catalogue is not None:
-            settings = replace(settings, catalogue_file=args.catalogue)
+        settings = settings_from_args(args)
         catalogue = Catalogue.load(settings.catalogue_file)
         store = CalibrationStore(settings.storage_dir / "calibration.json")
         if args.command == "list":

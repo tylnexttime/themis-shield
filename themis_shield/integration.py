@@ -258,12 +258,32 @@ RUNTIME_PATH_KEYS = ("engines_dir", "marian_profiles_dir")
 RUNTIME_TEXT_KEYS = ("marian_objective", "strata_api_key_env")
 
 
+def _model_available(settings: RuntimeSettings, entry) -> bool:
+    """What the web app shows as available: the entry's own engine (an alternative engine where it names one, as the
+    start-up check uses; DD-59) and every part of its model file."""
+    from .inference import TargetUnavailable
+    from .startup import split_model_parts
+    if entry.runtime != "llamacpp":
+        return False
+    try:
+        engine = settings.engine_for(entry)
+    except TargetUnavailable:
+        return False
+    return Path(engine).is_file() and all((settings.models_dir / part).is_file()
+                                          for part in split_model_parts(entry.file))
+
+
 def runtime_settings(config: Mapping[str, Any]) -> RuntimeSettings:
     """Runtime settings file, an optional ``[runtime] catalogue`` profile and
     the back-end keys of ``[runtime]`` (non-empty values override the file)."""
     from dataclasses import replace
 
     section = config.get("runtime") or {}
+    # DD-56: an unknown key here (models_dir, engine_path: they belong in the runtime settings file) was ignored
+    # without a word; refused now, like [policy], [legend], [typed] and [hooks] (CONFIG_INVALID at start-up).
+    unknown = set(section) - {"settings_file", "catalogue"} - set(RUNTIME_PATH_KEYS) - set(RUNTIME_TEXT_KEYS)
+    if unknown:
+        raise ValueError("unknown [runtime] settings")
     settings = RuntimeSettings.load(
         Path(section["settings_file"]).expanduser() if section.get("settings_file") else None
     )
@@ -379,11 +399,7 @@ def build_router(config_path):
             Path(config["capacity"]["file"]).expanduser()
             if config.get("capacity", {}).get("file") else None
         )
-        router.model_available = lambda entry: (
-            entry.runtime == "llamacpp"
-            and settings.engine_path.is_file()
-            and (settings.models_dir / entry.file).is_file()
-        )
+        router.model_available = lambda entry: _model_available(settings, entry)
         # v0.3 catalogues ([known_miss], [false_positives], [tripwire]): all off unless enabled.
         from .catalogues.gate import configure as configure_catalogues
         configure_catalogues(router, config, protector_factory=lambda: build_protector(vault_config))

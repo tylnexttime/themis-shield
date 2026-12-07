@@ -71,7 +71,40 @@ METHOD_BASELINES: dict[str, dict[str, Any]] = {
             "indirect sensitive statements (sensitive-statement R_any 0.740; 0.665 on the harder half)",
         ],
     },
+    # DD-58: the later frozen results, quoted as published. Splits G and H measured the default build only (typed
+    # tier off); a record with the typed tier on is given these figures and told that.
+    "0.4.0": {
+        "evaluated": "12/11/2026", "frozen_kit": "eval-kit-v0.6-frozen", "split": "G",
+        "cases": 180, "gold_spans": 2716, "clean_cases": 65, "verdict": "FAIL",
+        "results": "eval/RESULTS-v0.6.md",
+        "by_typed_tier": {
+            "off": {"released_leaks": 0, "r_any": 0.9915, "r_full": 0.9540, "sensitive_r_any": 0.939,
+                    "clean_friction": 0.308},
+        },
+        "known_gaps": [
+            "sensitive statements (R_any 0.939; UNION 0.853, FAMILY_VIOLENCE 0.913, CRIMINAL 0.915; negative "
+            "statements 39 of 43)",
+            "clean-document friction 0.308 (fiction about invented people held, configuration files blocked as secrets)",
+        ],
+    },
+    "0.5.0": {
+        "evaluated": "14/11/2026", "frozen_kit": "eval-kit-v0.7-frozen", "split": "H",
+        "cases": 158, "gold_spans": 2588, "clean_cases": 54, "verdict": "FAIL",
+        "results": "eval/RESULTS-v0.7.md",
+        "by_typed_tier": {
+            "off": {"released_leaks": 0, "r_any": 0.9818, "r_full": 0.9513, "sensitive_r_any": 0.913,
+                    "clean_friction": 0.278},
+        },
+        "known_gaps": [
+            "sensitive statements (R_any 0.913, 316 of 346)",
+            "clean-document friction 0.278 (15 of 54 clean documents held)",
+            "indirectly worded sensitive statements about one person (SECURITY.md, Known limits: released in clear "
+            "in 43% of notes naming the person only by role, internal split S)",
+        ],
+    },
 }
+# The finder configuration every published frozen result was measured with.
+EVALUATED_FINDERS = {"catalogue": "built-in", "prompt": "v2"}
 
 
 class VettingError(ValueError):
@@ -82,14 +115,27 @@ def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
 
 
-def method_baseline(version: str = __version__, *, typed_enabled: bool = False) -> dict:
-    """The baseline for this version, or the latest evaluated one below it (``inherited_from`` says which)."""
+def method_baseline(version: str = __version__, *, typed_enabled: bool = False, finder: Mapping | None = None) -> dict:
+    """The baseline for this version, or the latest evaluated one below it (``inherited_from`` says which). With a
+    finder configuration other than the evaluated one (``finder``: catalogue and prompt), the record says that no
+    frozen evaluation covers it (DD-58)."""
     evaluated = sorted((v for v in METHOD_BASELINES if _version_key(v) <= _version_key(version)), key=_version_key)
     if not evaluated:
         return {"available": False, "note": f"no frozen evaluation covers themis-shield {version}"}
     source = evaluated[-1]
     entry = METHOD_BASELINES[source]
-    arm = entry["by_typed_tier"]["on" if typed_enabled else "off"]
+    arms = entry["by_typed_tier"]
+    measured = "on" if typed_enabled and "on" in arms else "off"
+    arm = arms[measured]
+    notes = []
+    if typed_enabled and measured == "off":
+        notes.append(f"split {entry['split']} measured the typed tier off only; these figures are that arm")
+    if finder is not None and any(finder.get(k) != v for k, v in EVALUATED_FINDERS.items()):
+        notes.append("no frozen evaluation covers this finder configuration (catalogue "
+                     f"{finder.get('catalogue')}, prompt {finder.get('prompt')}); every published frozen result used "
+                     "the built-in Gemma pair with prompt v2. Nearest published for the Qwen4 pair with prompt v3: "
+                     "split S, internal and synthetic, not a frozen exam (SECURITY.md, Known limits)")
+    extra = {"notes": notes} if notes else {}
     return {
         "available": True, "evaluated_version": source,
         "inherited_from": None if source == version else source,
@@ -97,6 +143,7 @@ def method_baseline(version: str = __version__, *, typed_enabled: bool = False) 
         **{key: entry[key] for key in ("evaluated", "frozen_kit", "split", "cases", "gold_spans", "clean_cases",
                                        "verdict", "results", "known_gaps")},
         **arm,
+        **extra,
     }
 
 
@@ -224,7 +271,8 @@ def build_record(
         },
         "part4_effectiveness": {
             "method_baseline": method_baseline(gate.get("version", __version__),
-                                               typed_enabled=bool(gate.get("typed_tier"))),
+                                               typed_enabled=bool(gate.get("typed_tier")),
+                                               finder=gate.get("finder")),
             "this_release": {"spot_check": None, "quasi_identifiers": None, "small_cells": None, "linkage": None,
                              "residual_risk": None, "acceptance_criterion": None, "completed_by": None,
                              "peer_checked_by": None},
@@ -337,6 +385,7 @@ def render_markdown(record: Mapping[str, Any]) -> str:
             f"clean-document friction {base['clean_friction']:.3f} ({base['results']})",
             "- Known gaps: " + "; ".join(base["known_gaps"]),
         ]
+        lines += [f"- **Note:** {note}." for note in base.get("notes", ())]
     else:
         lines.append(f"- {base['note']}")
     lines += [
@@ -642,6 +691,15 @@ def _put_markers(derived: str, order: Sequence[str]) -> str | None:
     return derived
 
 
+def _finder_configuration(router) -> dict:
+    """Which finder pair and prompt this run used (DD-58): the catalogue profile's name, or "built-in"."""
+    from .detectors import llm_finder
+    settings = getattr(router, "runtime_settings", None)
+    catalogue_file = getattr(settings, "catalogue_file", None)
+    return {"catalogue": Path(catalogue_file).stem if catalogue_file else "built-in",
+            "prompt": llm_finder.finder_prompt_version()}
+
+
 def _label(finding) -> str:
     primary = getattr(finding, "primary_label", None)
     return str(getattr(primary, "value", primary) or "UNKNOWN")
@@ -842,6 +900,7 @@ def vet_release(
         "known_miss": getattr(router, "known_miss", None) is not None,
         "synthetic_only": True,
         "pictures": mode,
+        "finder": _finder_configuration(router),
     }
     tokens = sorted(mapping)
     protector = getattr(vault, "_protector", None)
@@ -928,7 +987,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="themis vet",
-        description="Vet a data release (a folder of text files): de-identify it with the gate's own pipeline and "
+        description="Vet a data release (a folder of files: text, Office, PDF, SQLite and more; docs/FORMATS.md): "
+                    "de-identify it with the gate's own pipeline and "
                     "write a value-free vetting record. Exit 0 = ready for review, 3 = incomplete (unresolved ASKs).",
     )
     parser.add_argument("folder", type=Path)

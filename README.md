@@ -562,10 +562,10 @@ tokenizer or a template, but most install mistakes end there too (DEV-DEBT DD-55
 Qwen4 file, the Visual C++ runtime); a `pii-tracer` detail is the PII-Tracer install (torch, or the folder's
 revision). `--skip-model-check` starts without local models, but every request that needs them is then blocked.
 
-`themis runtime` (`list`, `status`) does not read `config\local.toml` (DEV-DEBT DD-57). For the Qwen4 pair, give it
-the catalogue file, and `--settings <file>` if you use a runtime settings file:
-`.\.venv\Scripts\themis.exe runtime --catalogue .\themis_shield\profiles\catalogue\qwen4-pair.json list`.
-`[runtime] engines_dir` from the TOML is not seen by it, so its view of alternative engines can differ from the gate's.
+`themis runtime` (`list`, `status`) sees what the gate sees only when given the gate's configuration:
+`.\.venv\Scripts\themis.exe runtime --config config\local.toml list` (it reads `[runtime]` as `themis serve` does:
+the settings file, the catalogue profile and `engines_dir`). Without `--config` it shows the built-in catalogue and the
+default engine folder.
 
 Other entry points: `themis extract FILE` (what the gate reads from a file: `--summary` for counts only),
 `themis profiles` (shipped and external profiles), `themis runtime status` (models, back ends,
