@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from .base import Extraction, FormatError, Limits, Surface, Unreadable
@@ -36,7 +37,11 @@ last_peak_bytes = 0                  # peak job commit of the last child (Window
 # ------------------------------------------------------------------------------------------------------------ parent
 def run(path: Path, limits: Limits) -> Extraction:
     """Extract a PDF in a capped child. Same contract as an adapter: an Extraction, or FormatError(reason)."""
-    request = json.dumps({"path": str(Path(path).resolve()), "limits": dataclasses.asdict(limits)}).encode("utf-8")
+    from .base import ACTIVE_DEADLINE
+    deadline = ACTIVE_DEADLINE.get()            # the file's time budget (DD-49) carries into the child (check_deadline)
+    seconds = limits.max_seconds if deadline is None else max(deadline - time.monotonic(), 0.0)
+    request = json.dumps({"path": str(Path(path).resolve()), "limits": dataclasses.asdict(limits),
+                          "seconds": seconds}).encode("utf-8")
     command = [sys.executable, "-I", "-c", _BOOT, _PACKAGE_ROOT]
     env = dict(os.environ)                       # THEMIS_OCR_DEVICE and the thread caps pass through
     env.pop("PYTHONPATH", None)
@@ -227,9 +232,10 @@ def child_main() -> None:
     try:
         request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         limits = Limits(**request["limits"])
-        from .base import ACTIVE_LIMITS
+        from .base import ACTIVE_DEADLINE, ACTIVE_LIMITS
         from .ocr import extract_pdf_here
         ACTIVE_LIMITS.set(limits)
+        ACTIVE_DEADLINE.set(time.monotonic() + float(request.get("seconds", limits.max_seconds)))
         result = extract_pdf_here(Path(request["path"]), limits)
         answer = {"format": result.format,
                   "surfaces": [[s.address, s.text, s.kind, s.picture] for s in result.surfaces],
