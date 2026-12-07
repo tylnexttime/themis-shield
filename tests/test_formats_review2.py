@@ -393,3 +393,28 @@ def test_dd_49_every_format_has_a_time_budget(tmp_path, monkeypatch, name):
     _slow_clock(monkeypatch, 1.0)                                   # every check costs a "second"
     with pytest.raises(FormatError, match="over-time"):
         extract(path, Limits(max_seconds=20))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the held-open guard is Windows-only; elsewhere a swap is only seen")
+def test_dd_51_a_release_file_cannot_be_swapped_while_it_is_read(tmp_path, monkeypatch):
+    import themis_shield.formats as formats
+    from themis_shield.vetting import read_release
+    release = tmp_path / "rel"
+    release.mkdir()
+    (release / "report.bin").write_bytes(b"\x00\x01 data")
+    (release / "notes.txt").write_text("Agenda.", encoding="utf-8")
+    attempts = []
+
+    def swap_then_fail(path, *args, **kwargs):
+        # Another process tries to put something else (a link to ~/.ssh, say) in the file's place mid-read.
+        try:
+            os.replace(path, path.with_name("moved.bin"))
+            attempts.append("swapped")
+        except PermissionError:
+            attempts.append("refused")
+        raise formats.FormatError("unknown-format")
+
+    monkeypatch.setattr(formats, "extract", swap_then_fail)
+    items = read_release(release)
+    assert attempts == ["refused"]
+    assert ("notes.txt", "Agenda.", ()) in items

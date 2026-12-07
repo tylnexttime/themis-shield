@@ -327,6 +327,82 @@ def render_markdown(record: Mapping[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------------------------------------------------
+class _HeldFile:
+    """Hold one release file open while it is checked and read (DEV-DEBT DD-51, review 2 R2-29).
+
+    The walk decides "not a link" and the read happens later: a file swapped for a link in between would be read. On
+    Windows the file is opened once without following a reparse point, with a share mode that lets others read it
+    but not write, rename or delete it, so it stays the file that was checked until it has been read (the adapters
+    open it again by path, for reading, which the share mode allows). The link and hard-link checks are made on that
+    handle. Elsewhere it is opened with O_NOFOLLOW and checked with fstat (a swap there can only be seen, not stopped)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.link: str | None = None
+        self._handle = None
+        self._fd = None
+        if os.name == "nt":
+            self._open_windows()
+        else:
+            self._fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            if os.fstat(self._fd).st_nlink > 1:
+                self.link = "hard-link"
+
+    def _open_windows(self) -> None:
+        import ctypes
+        import ctypes.wintypes as wt
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wt.HANDLE
+        k32.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+        k32.GetFileInformationByHandle.argtypes = [wt.HANDLE, ctypes.c_void_p]
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+
+        class INFO(ctypes.Structure):
+            _fields_ = [("attributes", wt.DWORD), ("created", wt.FILETIME), ("accessed", wt.FILETIME),
+                        ("written", wt.FILETIME), ("volume", wt.DWORD), ("size_high", wt.DWORD),
+                        ("size_low", wt.DWORD), ("links", wt.DWORD), ("index_high", wt.DWORD),
+                        ("index_low", wt.DWORD)]
+        generic_read, share_read, open_existing = 0x80000000, 0x1, 3
+        open_reparse_point, reparse_attribute = 0x00200000, 0x400
+        handle = k32.CreateFileW(str(self.path), generic_read, share_read, None, open_existing,
+                                 open_reparse_point, None)
+        if not handle or handle == wt.HANDLE(-1).value:
+            raise OSError(ctypes.get_last_error(), "cannot open release file")
+        self._handle, self._k32 = handle, k32
+        info = INFO()
+        if not k32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            self.close()
+            raise OSError(ctypes.get_last_error(), "cannot inspect release file")
+        if info.attributes & reparse_attribute:
+            self.link = "link"
+        elif info.links > 1:
+            self.link = "hard-link"
+
+    def read(self) -> bytes:
+        if self._fd is None:
+            import msvcrt
+            self._fd = msvcrt.open_osfhandle(self._handle, os.O_RDONLY)
+            self._handle = None              # the descriptor owns the handle now; closing it closes both
+        chunks = []
+        while chunk := os.read(self._fd, 1 << 20):
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    def close(self) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        if self._handle is not None:
+            self._k32.CloseHandle(self._handle)
+            self._handle = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+
 def _release_files(folder: Path):
     """(path, link reason or None) for every file under the folder, sorted, without following any link: a symlink or
     junction (file or directory) is reported, never entered; a file with more than one hard link is reported too."""
@@ -381,24 +457,33 @@ def read_release(folder: Path) -> list[tuple]:
                 inside = False
             result.append((relative, None, (link,) if inside else ("link-outside-release",)))
             continue
-        if path.suffix.lower() in TEXT_SUFFIXES:
-            try:
-                text = path.read_bytes().decode("utf-8-sig")
-            except UnicodeDecodeError:
-                text, parts = None, ("not-utf8-text",)
-            except OSError:                   # locked or vanished: this file is blocked, the run goes on (R2-29)
-                text, parts = None, ("os-error",)
-            if text is not None and text.count("\x00") > max(4, len(text) // 100):
-                # UTF-16 without a byte-order mark decodes as "UTF-8" with a NUL between letters: no pattern would
-                # match, and the values would be released (R2-01).
-                text, parts = None, ("text-encoding",)
-        else:
-            try:
-                extraction = extract(path)
-                text = render(extraction)
-                parts = tuple(sorted({item.reason for item in extraction.unreadable}))
-            except FormatError as error:
-                text, parts = None, (str(error),)
+        try:
+            guard = _HeldFile(path)
+        except OSError:                       # locked or vanished: this file is blocked, the run goes on (R2-29)
+            result.append((relative, None, ("os-error",)))
+            continue
+        with guard:
+            if guard.link:                    # became a link after the walk saw it (DD-51)
+                result.append((relative, None, (guard.link,)))
+                continue
+            if path.suffix.lower() in TEXT_SUFFIXES:
+                try:
+                    text = guard.read().decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    text, parts = None, ("not-utf8-text",)
+                except OSError:
+                    text, parts = None, ("os-error",)
+                if text is not None and text.count("\x00") > max(4, len(text) // 100):
+                    # UTF-16 without a byte-order mark decodes as "UTF-8" with a NUL between letters: no pattern
+                    # would match, and the values would be released (R2-01).
+                    text, parts = None, ("text-encoding",)
+            else:
+                try:
+                    extraction = extract(path)    # the adapters reopen the path to read; the guard keeps it this file
+                    text = render(extraction)
+                    parts = tuple(sorted({item.reason for item in extraction.unreadable}))
+                except FormatError as error:
+                    text, parts = None, (str(error),)
         result.append((relative, text, parts))
     if not result:
         raise VettingError("release folder is empty")
