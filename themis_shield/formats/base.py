@@ -23,11 +23,13 @@ class Limits:
     max_zip_total_bytes: int = 1024 * 1024 * 1024      # uncompressed, all members
     max_member_bytes: int = 256 * 1024 * 1024          # uncompressed, one member (a held picture or video may be big)
     max_ratio: int = 200                                # uncompressed / compressed, members over 1 MB
-    # Anything parsed or decoded whole (an XML or JSON part, a text, CSV, JSON or XML file). Measured 07/12/2026 under a
-    # job memory cap: ElementTree plus the surfaces cost about 18 times the XML size (16 MB -> 320 MB peak commit,
-    # 32 MB -> 594 MB, 64 MB -> 1,145 MB), so 32 MB keeps one file well under 1 GB. A sheet part of 32 MB is about
-    # 300,000 rows; larger is refused (fail closed), never parsed.
-    max_parsed_bytes: int = 32 * 1024 * 1024
+    # Anything still parsed or decoded whole (a Word, PowerPoint or ODF body, a JSON or XML file, a text or CSV file):
+    # the BACKSTOP. Excel sheets, shared strings and other parts are streamed and do not meet it. Measured 07/12/2026
+    # under a 2 GB job memory cap, worst case first: a Word body of 64 MB peaks at 1,086 MB of commit (32 MB: 562 MB,
+    # about 17 times the XML); CSV, JSON and text stop on the surface and text totals before 64 MB (64 MB of CSV: 617 MB,
+    # of text: 162 MB). 64 MB keeps the worst file near 1.1 GB, under the PDF child's 1.5 GB cap; 128 MB would need
+    # about 2.2 GB beside a resident 26B model on a 32 GB laptop. Over it: refused (fail closed), never parsed.
+    max_parsed_bytes: int = 64 * 1024 * 1024
     # Checked on every add, so extraction stops as soon as a file crosses them, not after it has built everything.
     max_surfaces: int = 1_000_000
     max_text_chars: int = 64 * 1024 * 1024

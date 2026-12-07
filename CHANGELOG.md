@@ -43,7 +43,8 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
   page, more than 2,000 PDF pages and XFA forms are bounded or held; `themis vet` never follows a symlink or junction
   out of the release folder (a junction was followed before; this was also true of 0.5.1's text-only reader).
 - **Memory bounds (07/12/2026):** anything parsed or decoded whole (an XML or JSON part, a text, CSV, JSON or XML file)
-  is refused over 32 MB before it is read, and the text and surface totals stop extraction as soon as they are crossed:
+  is refused over a limit before it is read (64 MB since the streaming merge: a backstop; it was 32 MB), and the text
+  and surface totals stop extraction as soon as they are crossed:
   one file peaks under about 600 MB (measured under a job memory cap), where a 256 MB part could need about 4.5 GB.
   The cost: a sheet over about 300,000 rows is refused, not read (DEV-DEBT DD-44).
 - **Second, independent review (07/12/2026; 30 findings, `tests/test_formats_review2.py` and
@@ -70,9 +71,10 @@ switch the default pair to v3. `tests/test_finder_pair_choice.py` pins all of th
     a picture; duplicate member names and "folders" carrying data are refused; a binary renamed to a text extension
     is refused; `themis vet` never walks a junction (one back into the release read every file once per level),
     reports hard links, and blocks a file it cannot open instead of stopping the run.
-- **Streaming (branch `candidate/0.6-stream`, not merged):** Excel sheets, the shared string table and the parts no
-  adapter reads itself are parsed as a stream, so the 32 MB limit no longer applies to them: a 64 MB sheet is read at
-  181 MB peak; the text and surface totals still bound a file.
+- **Streaming (merged 07/12/2026 on the coordinator's decision for Chris):** Excel sheets, the shared string table and
+  the parts no adapter reads itself are parsed as a stream, so the whole-parse limit no longer applies to them: a 64 MB
+  sheet is read at about 180 MB peak; the text and surface totals still bound a file. The whole-parse limit stays as a
+  backstop for what is still read whole, raised from 32 to 64 MB.
 
 ### Qwen4 finder pair (opt-in)
 
