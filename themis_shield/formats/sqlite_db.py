@@ -18,9 +18,12 @@ Full-text-search content tables are read, marked as copies: a stale copy can dif
 
 from __future__ import annotations
 
+import bisect
+import heapq
 import re
 import sqlite3
 import time
+from array import array
 from pathlib import Path
 
 from .base import Extraction, FormatError, Limits, check_deadline
@@ -74,7 +77,10 @@ def extract(path: Path, limits: Limits) -> Extraction:
             roots = [row[0] for row in con.execute("SELECT rootpage FROM sqlite_master")]
         except sqlite3.DatabaseError:
             raise FormatError("bad-sqlite") from None
-        residue = _residue_pages(path, roots, limits)
+        stats: dict = {}
+        residue = _residue_pages(path, roots, limits, stats=stats)
+        if stats.get("unreached"):              # R5-08: in no tree, on no freelist: can hold older rows
+            result.hold(f"pages reached by nothing ({stats['unreached']})", "residue-deleted-data")
         if residue is None:
             result.hold("free space inside pages in use (not checked: over the limits)", "residue-deleted-data")
         elif residue:
@@ -218,6 +224,10 @@ _SCAN_BYTES = 8 << 30              # bytes of live runs searched for one databas
 _ONE, _ZERO = bytes((1,)), bytes((0,))
 _TREE_TYPES = {2: 12, 5: 12, 10: 8, 13: 8}   # page type -> b-tree page header size (interior 12, leaf 8)
 _MAX_DEPTH = 64
+_MAX_COLUMNS = 2000                # SQLITE_MAX_COLUMN (default): serial types in one record header (R5-09)
+_MAX_HEADER = 9 * _MAX_COLUMNS + 9  # bytes in one record header: a varint is at most 9 bytes
+_BATCH = 1 << 18                   # pieces sorted at a time before they are packed into a buffer (R5-07)
+_PENDING_BYTE = 0x40000000         # the lock-byte page holds this file offset (never used for data)
 
 
 class _BadPage(Exception):
@@ -226,6 +236,92 @@ class _BadPage(Exception):
 
 class _OverBudget(Exception):
     pass
+
+
+class _Packed:
+    """Distinct byte strings, sorted, kept in ONE buffer (each followed by _SEP) with an array of offsets (R5-07). The
+    old scan kept every distinct run as its own bytes object, in a set and twice in sorted lists: about 190 bytes per
+    4-character run, 3 GB at the 64 M character bound, in the gate's own process. Here a run costs its bytes, one
+    separator and one 4- or 8-byte offset; pieces are sorted _BATCH at a time and the sorted batches merged, so at most
+    one batch is ever held as objects. ``buffer`` doubles as the joined text for substring searches."""
+
+    def __init__(self):
+        self._batch: list[bytes] = []
+        self._chunks: list[tuple[bytearray, array]] = []
+        self.chars = 0                  # bytes in the packed chunks (distinct within each chunk): the size cap
+        self.pending_chars = 0          # bytes added since the last flush (duplicates counted)
+        self.buffer = bytearray()
+        self.offsets = array("Q")
+
+    def add(self, piece: bytes) -> None:
+        self._batch.append(piece)
+        self.pending_chars += len(piece)
+        if len(self._batch) >= _BATCH:
+            self._flush()
+
+    def _flush(self) -> None:
+        if not self._batch:
+            return
+        buffer, offsets = _pack(sorted(set(self._batch)))
+        self._batch = []
+        self.pending_chars = 0
+        self.chars += len(buffer) - len(offsets) + 1
+        self._chunks.append((buffer, offsets))
+
+    def compact(self) -> None:
+        """Merge every chunk into one (a piece in several chunks is then counted once in ``chars``)."""
+        self._flush()
+        if len(self._chunks) > 1:
+            chunks, self._chunks = self._chunks, []
+            merged = heapq.merge(*(_unpack(buffer, offsets) for buffer, offsets in chunks))
+            del chunks
+            buffer, offsets = _pack(_distinct(merged))
+            self._chunks = [(buffer, offsets)]
+            self.chars = len(buffer) - len(offsets) + 1
+
+    def finish(self) -> "_Packed":
+        """Merge every chunk into one sorted, distinct buffer."""
+        self.compact()
+        if self._chunks:
+            self.buffer, self.offsets = self._chunks.pop()
+        return self
+
+    def __len__(self) -> int:
+        return len(self.offsets) - 1 if self.offsets else 0
+
+    def __getitem__(self, index: int) -> bytes:
+        return bytes(self.buffer[self.offsets[index]:self.offsets[index + 1] - 1])
+
+    def __iter__(self):
+        return _unpack(self.buffer, self.offsets)
+
+    def starts(self, text: bytes) -> bool:
+        """Some piece starts with ``text`` (binary search)."""
+        i = bisect.bisect_left(range(len(self)), text, key=self.__getitem__)
+        return i < len(self) and self[i].startswith(text)
+
+
+def _pack(pieces) -> tuple[bytearray, array]:
+    buffer, offsets = bytearray(), array("Q")
+    for piece in pieces:
+        offsets.append(len(buffer))
+        buffer += piece
+        buffer += _SEP
+    offsets.append(len(buffer))
+    return buffer, offsets
+
+
+def _unpack(buffer: bytearray, offsets: array):
+    for i in range(len(offsets) - 1):
+        yield bytes(buffer[offsets[i]:offsets[i + 1] - 1])
+
+
+def _distinct(pieces):
+    previous = None
+    for piece in pieces:
+        if piece != previous:
+            yield piece
+            previous = piece
 
 
 def _u16(data, at):
@@ -357,63 +453,90 @@ def _ends_with_cell(region: bytes, page_type: int, usable: int) -> bool:
     return False
 
 
-def _serials(region: bytes, at: int, stop: int):
-    """The serial types from ``at`` to exactly ``stop``; None if they do not end there."""
-    types = []
+def _serials(region: bytes, at: int, stop: int, room: int):
+    """The serial types from ``at`` to exactly ``stop``; None if they do not end there, if there are more than
+    _MAX_COLUMNS of them, or if their values would need more than ``room`` bytes (R5-09: each start of a crafted block
+    is parsed only as far as a record could fit)."""
+    types, body = [], 0
     while at < stop:
         parsed = _varint(region, at)
-        if parsed is None or _serial_size(parsed[0]) is None:
+        if parsed is None:
+            return None
+        size = _serial_size(parsed[0])
+        if size is None:
+            return None
+        body += size
+        if body > room or len(types) >= _MAX_COLUMNS:
             return None
         types.append(parsed[0])
         at = parsed[1]
     return types if at == stop else None
 
 
-def _record_fits(region: bytes, body: int, types, codec: str, stop: int) -> bool:
-    """The body from ``body`` holds exactly these values up to ``stop``, every text value valid."""
-    if body + sum(_serial_size(serial) for serial in types) != stop:
-        return False
+def _values(region: bytes, body: int, types, codec: str):
+    """(begin, end) of the record's TEXT and BLOB values from ``body``; None if a text value is not valid in the
+    database's encoding. Integer, real and null values are not text (R5-06)."""
+    out = []
     for serial in types:
         size = _serial_size(serial)
-        if serial >= 13 and serial % 2:
-            try:
-                region[body:body + size].decode(codec)
-            except UnicodeDecodeError:
-                return False
+        if serial >= 12 and size:
+            if serial % 2:
+                try:
+                    region[body:body + size].decode(codec)
+                except UnicodeDecodeError:
+                    return None
+            out.append((body, body + size))
         body += size
-    return True
+    return out
 
 
 def _freed_cell(region: bytes, codec: str):
-    """Where a free block's body ends as a freed cell ends: the number of bytes after the last record (0 to 3: SQLite
-    adds a fragment that follows a freed cell to its block), or None when no record ends there (the block's end was
-    cut: SQLite gives the end of a free block to a new cell). A record ends there when, from some byte, a record
-    header (hdrlen, then at least two serial types ending exactly hdrlen bytes on) is followed by exactly that much
-    body, its text values valid in the database's encoding. The block's own header overwrote the first 4 bytes of its
-    first cell, hdrlen included in a small cell: then the serial types left (at least two) may start the block's body
-    and fill it exactly. Several fits: the most bytes after (the reading that cuts least)."""
-    fits = set()
-    for start in range(len(region) - 2):
+    """Where a free block's body ends as a freed cell ends: (after, start, values), or None when no record ends there
+    (the block's end was cut: SQLite gives the end of a free block to a new cell). ``after``: the bytes after the last
+    record (0 to 3: SQLite adds a fragment that follows a freed cell to its block); ``start``: where the record's header
+    starts; ``values``: (begin, end) of its TEXT and BLOB values, the only bytes of it compared with live data (R5-06:
+    the byte of a small integer next to a text is no text). A record ends there when, from some byte, a record header
+    (hdrlen, then at least two serial types ending exactly hdrlen bytes on) is followed by exactly that much body, its
+    text values valid in the database's encoding. The block's own header overwrote the first 4 bytes of its first
+    cell, hdrlen included in a small cell: then the serial types left (at least two) may start the block's body and
+    fill it exactly. Several fits: the most bytes after (the reading that cuts least), then the first.
+    Bounded (R5-09): hdrlen at most _MAX_HEADER, a header parsed only while its values still fit, and the time budget
+    checked as the starts are tried."""
+    best = None
+    end = len(region)
+    for start in range(end - 2):
+        if not start & 255:
+            check_deadline()
         parsed = _varint(region, start)
-        if parsed is None or not 2 <= parsed[0] <= len(region) - start:
+        if parsed is None or not 2 <= parsed[0] <= min(end - start, _MAX_HEADER):
             continue
-        types = _serials(region, parsed[1], start + parsed[0])
+        body = start + parsed[0]
+        types = _serials(region, parsed[1], body, end - body)
         if types is None or len(types) < 2:
             continue
-        for after in range(4):
-            if _record_fits(region, start + parsed[0], types, codec, len(region) - after):
-                fits.add(after)
-    at, types = 0, []
-    while at < len(region):
-        parsed = _varint(region, at)
-        if parsed is None or _serial_size(parsed[0]) is None:
-            break
-        types.append(parsed[0])
-        at = parsed[1]
-        if len(types) >= 2 and _record_fits(region, at, types, codec, len(region)):
-            fits.add(0)
-            break
-    return max(fits) if fits else None
+        after = end - body - sum(_serial_size(serial) for serial in types)
+        if not 0 <= after <= 3 or (best is not None and after <= best[0]):
+            continue
+        values = _values(region, body, types, codec)
+        if values is not None:
+            best = (after, start, values)
+    if best is None:
+        at, types, total = 0, [], 0
+        while at < end and len(types) < _MAX_COLUMNS:
+            parsed = _varint(region, at)
+            if parsed is None or _serial_size(parsed[0]) is None:
+                break
+            types.append(parsed[0])
+            total += _serial_size(parsed[0])
+            at = parsed[1]
+            if at + total > end:
+                break
+            if len(types) >= 2 and at + total == end:
+                values = _values(region, at, types, codec)
+                if values is not None:
+                    best = (0, 0, values)
+                    break
+    return best
 
 
 def _free_regions(data: bytes, layout, page_size: int, usable: int):
@@ -429,9 +552,87 @@ def _free_regions(data: bytes, layout, page_size: int, usable: int):
     return regions
 
 
-def _residue_pages(path: Path, roots, limits: Limits, report=None):
+def _overflow_start(data: bytes, offset: int, page_type: int, usable: int):
+    """(first overflow page, bytes on overflow pages) of the cell at ``offset``, or None when it has none."""
+    at = offset
+    if page_type == 5:
+        return None                                    # table interior: a child and a rowid, no payload
+    if page_type == 2:
+        at += 4                                        # index interior: the child pointer first
+    parsed = _varint(data, at)
+    if parsed is None:
+        raise _BadPage
+    payload, at = parsed
+    if page_type == 13:
+        parsed = _varint(data, at)                     # the rowid
+        if parsed is None:
+            raise _BadPage
+        at = parsed[1]
+        most = usable - 35
+    else:
+        most = (usable - 12) * 64 // 255 - 23
+    if payload <= most:
+        return None
+    least = (usable - 12) * 32 // 255 - 23
+    spill = least + (payload - least) % (usable - 4)
+    local = spill if spill <= most else least
+    if at + local + 4 > usable:
+        raise _BadPage
+    return int.from_bytes(data[at + local:at + local + 4], "big"), payload - local
+
+
+def _unreached(handle, head: bytes, reached: bytearray, overflow, page_size: int, usable: int, pages: int) -> int:
+    """R5-08: the number of pages reached by nothing: not a b-tree page (``reached``), not an overflow page of a live
+    cell, not on the freelist (trunks and leaves), not a pointer-map page, not the lock-byte page. Such a page (left by
+    a crash, a tool, or on purpose) can hold rows of an older version that neither the freelist count nor the residue
+    scan reads, so it holds the file. An overflow chain that leaves the file or meets a page twice refuses it."""
+
+    def read(number: int, size: int) -> bytes:
+        handle.seek((number - 1) * page_size)
+        data = handle.read(size)
+        if len(data) != size:
+            raise _BadPage
+        return data
+
+    for count, (page, remaining) in enumerate(overflow):
+        if not count & 1023:
+            check_deadline()
+        while remaining > 0:
+            if not 1 <= page <= pages or reached[page]:
+                raise _BadPage
+            reached[page] = 1
+            remaining -= usable - 4
+            page = int.from_bytes(read(page, 4), "big")
+    trunk, trunks = int.from_bytes(head[32:36], "big"), 0
+    while trunk and 1 <= trunk <= pages and trunks <= pages:
+        check_deadline()
+        trunks += 1
+        reached[trunk] = 1
+        data = read(trunk, 8)
+        leaves = min(int.from_bytes(data[4:8], "big"), usable // 4 - 2)
+        if leaves > 0:
+            listed = read(trunk, 8 + 4 * leaves)[8:]
+            for i in range(0, len(listed), 4):
+                leaf = int.from_bytes(listed[i:i + 4], "big")
+                if 1 <= leaf <= pages:
+                    reached[leaf] = 1
+        trunk = int.from_bytes(data[:4], "big")
+    lock = _PENDING_BYTE // page_size + 1
+    if lock <= pages:
+        reached[lock] = 1
+    if int.from_bytes(head[52:56], "big"):            # auto_vacuum: pointer-map pages
+        step = usable // 5 + 1
+        for page in range(2, pages + 1, step):
+            page += page == lock
+            if page <= pages:
+                reached[page] = 1
+    return reached.count(0, 1)
+
+
+def _residue_pages(path: Path, roots, limits: Limits, report=None, stats=None):
     """The number of b-tree pages whose free space holds data that is not a copy of a live cell; None if over the
-    limits (not checked). Raises FormatError("bad-sqlite") for a page that does not hold together."""
+    limits (not checked). Raises FormatError("bad-sqlite") for a page that does not hold together. ``stats``, a dict:
+    receives "unreached", the number of pages reached by nothing (R5-08; not set when over the limits)."""
     from bisect import bisect_left
     try:
         roots = [1] + [int(r) for r in roots if r]
@@ -454,37 +655,50 @@ def _residue_pages(path: Path, roots, limits: Limits, report=None):
             codec = {1: "utf-8", 2: "utf-16-le", 3: "utf-16-be"}[encoding]
             handle.seek(0, 2)
             pages = handle.tell() // page_size
-            # Pass 1: the printable runs of every live cell, and the first bytes of every live cell.
-            live = set()
-            size = 0
-            heads = []
+            # Pass 1: the printable runs of every live cell, and the first bytes of every live cell; every page the
+            # trees reach (and the overflow pages of their cells), for the unreached-page check (R5-08).
+            reached = bytearray(pages + 1)
+            forward, backward, heads = _Packed(), _Packed(), _Packed()
+            cells_seen = compacted = 0
             with_free = []
+            overflow = []
             for number, data, layout in _tree_pages(handle, roots, page_size, usable, pages):
+                reached[number] = 1
                 cells, blocks = layout[2], layout[5]
                 ends = sorted(set(cells) | {at for at, _size in blocks} | {usable})
                 for offset in cells:
                     end = ends[bisect_left(ends, offset + 1)]
                     cell = data[offset:end]
-                    heads.append(cell[:_HEAD])
+                    heads.add(cell[:_HEAD])
+                    cells_seen += 1
                     for match in runs.finditer(cell):
                         piece = match.group()
-                        if piece not in live:
-                            live.add(piece)
-                            size += len(piece)
-                if size > limits.max_text_chars or len(heads) > limits.max_cells:
+                        forward.add(piece)
+                        backward.add(piece[::-1])
+                    first = _overflow_start(data, offset, data[layout[0]], usable)
+                    if first:
+                        overflow.append(first)
+                if forward.chars + forward.pending_chars > max(limits.max_text_chars, compacted):
+                    forward.compact()                       # distinct runs only, as before
+                    if forward.chars > limits.max_text_chars:
+                        return None
+                    compacted = forward.chars * 5 // 4      # not again until it has grown a quarter
+
+                if cells_seen > limits.max_cells:
                     return None
                 if blocks or layout[4] < layout[3]:
                     with_free.append(number)
-            heads.sort()
-            forward = sorted(live)
-            backward = sorted(piece[::-1] for piece in live)
-            del live
+            if stats is not None:
+                stats["unreached"] = _unreached(handle, head, reached, overflow, page_size, usable, pages)
+            heads.finish()
+            if forward.finish().chars > limits.max_text_chars:
+                return None
+            backward.finish()
 
             def starts(table, text: bytes) -> bool:
-                i = bisect_left(table, text)
-                return i < len(table) and table[i].startswith(text)
+                return table.starts(text)
 
-            joined = _SEP.join(forward)
+            joined = forward.buffer
             scanned = [0]
 
             def inside(text: bytes) -> bool:
@@ -555,14 +769,14 @@ def _residue_pages(path: Path, roots, limits: Limits, report=None):
                 something written over the stale bytes (an older free block's size, a cell pointer, a piece of an
                 older layout of the page); the end of a run is cut when more stale bytes follow it."""
                 run = region[start:end]
+                if kind == "value":
+                    # A TEXT or BLOB value of the freed cell at the end of a free block: whole, so read strictly to
+                    # its own end (R5-06: the bytes of the integers beside it are no part of it).
+                    return strict(region, start, end, False)
                 if kind == "block" and end == len(region):
-                    # The end of a free block: where a freed cell ended (its last run is not cut: read strictly, up
-                    # to the end of its record), or where SQLite gave the rest of the block to a new cell (cut).
-                    after = _freed_cell(region, codec)
-                    if after is None:
-                        return strict(region, start, end, True)
-                    end -= -(-after // width) * width           # whole characters (UTF-16: 2 bytes each)
-                    return end - start < _MIN * width or strict(region, start, end, False)
+                    # The end of a free block where no record ends (SQLite gave the rest of the block to a new
+                    # cell): cut.
+                    return strict(region, start, end, True)
                 if kind == "block":
                     key = (run, region[end:end + _HEAD])
                     if key not in known:
@@ -582,6 +796,23 @@ def _residue_pages(path: Path, roots, limits: Limits, report=None):
                     return True
                 return not _ends_with_cell(region, page_type, usable) and not novel(run)
 
+            def pieces(kind: str, region: bytes):
+                """(kind, start, end) of every run to compare. A free block whose bytes end as a freed cell ends
+                (_freed_cell): the runs before that record, then the runs of its TEXT and BLOB values only (its header,
+                integers and reals are not text: R5-06)."""
+                if kind == "block":
+                    cell = _freed_cell(region, codec)
+                    if cell is not None:
+                        _after, record, values = cell
+                        for m in runs.finditer(region, 0, record):
+                            yield "block", m.start(), m.end()
+                        for begin, stop in values:
+                            for m in runs.finditer(region, begin, stop):
+                                yield "value", m.start(), m.end()
+                        return
+                for m in runs.finditer(region):
+                    yield kind, m.start(), m.end()
+
             # Pass 2: the free space of every page that has some, read again one page at a time.
             flagged = 0
             for number in with_free:
@@ -589,14 +820,15 @@ def _residue_pages(path: Path, roots, limits: Limits, report=None):
                 handle.seek((number - 1) * page_size)
                 data = handle.read(page_size)
                 layout = _page_layout(data, number, usable, pages)
-                residue = [(kind, region, m) for kind, region in _free_regions(data, layout, page_size, usable)
-                           for m in runs.finditer(region)
-                           if not copied(kind, region, m.start(), m.end(), data[layout[0]])]
+                residue = [(kind, region, start, end)
+                           for region_kind, region in _free_regions(data, layout, page_size, usable)
+                           for kind, start, end in pieces(region_kind, region)
+                           if not copied(kind, region, start, end, data[layout[0]])]
                 if residue:
                     flagged += 1
                     if report is not None:                  # a maintainer's probe only; never in an extraction
-                        report.extend((number, data[layout[0]], kind, region[max(0, m.start() - 12):m.end() + 12])
-                                      for kind, region, m in residue)
+                        report.extend((number, data[layout[0]], kind, region[max(0, start - 12):end + 12])
+                                      for kind, region, start, end in residue)
             return flagged
     except _OverBudget:
         return None
