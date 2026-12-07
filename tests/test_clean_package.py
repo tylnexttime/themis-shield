@@ -147,3 +147,15 @@ def test_a_hostile_file_in_the_release_does_not_reach_the_package(tmp_path):
     blocked = [d for d in manifest["documents"] if not d["released"]]
     assert any(d["decision"] == "BLOCK" for d in blocked)
     assert all("evil" not in json.dumps(d) for d in manifest["documents"])
+
+
+def test_an_adapted_files_own_name_never_travels_in_a_vetted_release(tmp_path):
+    folder = tmp_path / "rel"
+    folder.mkdir()
+    (folder / "budget-review-2026.docx").write_bytes(_docx_bytes(CLEAN))
+    h = harness(tmp_path / "v")
+    out = tmp_path / "v" / "out"
+    vet_release(h.router, read_release(folder), RELEASE, out, codebook_vault=InMemoryVault(clock=lambda: NOW), now=NOW)
+    released = [p.read_text(encoding="utf-8") for p in (out / "release").iterdir()]
+    assert released and all("budget-review-2026" not in text for text in released)
+    assert "budget-review-2026.docx" in (out / "local-only" / "document-index.json").read_text(encoding="utf-8")
