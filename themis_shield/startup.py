@@ -63,7 +63,8 @@ REASONS = {
         "The vault key could not be unwrapped: wrong passphrase, another user's vault, or a damaged vault file."
     ),
     "TRACER_MANIFEST_PLACEHOLDER": (
-        "[detection] tracer_artefact_manifest_id is empty or still a placeholder (it contains < or >): set it to "
+        "[detection] tracer_artefact_manifest_id is empty or still a placeholder (it contains < or >, or an @ "
+        "not followed by a full 40-hex commit): set it to "
         "the PII-Tracer revision you downloaded and reviewed, for example perplexity-ai/PII-Tracer@ followed by "
         "the 40-hex commit (README step 2)."
     ),
@@ -158,19 +159,26 @@ def check_tracer_manifest(config: Mapping[str, Any]) -> None:
 
     The id is recorded with results to say which PII-Tracer revision the operator reviewed (its model code runs
     with ``trust_remote_code``). A missing, empty or whitespace-only value, a value that still holds ``<`` or ``>``
-    (a template left unfilled) or a shipped placeholder is refused with a fixed, value-free code. The check cannot
-    tell whether the commit exists or matches the folder: it only stops a value that plainly records nothing.
-    A plain label such as the rehearsal example's ``"synthetic-rehearsal"`` is accepted.
+    or their full-width forms (a template left unfilled), a shipped placeholder, or a value with ``@`` that is not
+    followed by exactly 40 hexadecimal characters (review 5, R5-15: ``PII-Tracer@`` with nothing after it records
+    nothing) is refused with a fixed, value-free code. The check cannot tell whether the commit exists or matches the
+    folder: it only stops a value that plainly records nothing. A plain label such as the rehearsal example's
+    ``"synthetic-rehearsal"`` is accepted.
     """
     detection = config.get("detection")
     value = detection.get("tracer_artefact_manifest_id", "") if isinstance(detection, Mapping) else ""
     if (
         not isinstance(value, str)
         or not value.strip()
-        or "<" in value or ">" in value
+        or any(mark in value for mark in "<>\uff1c\uff1e")
         or value.strip() in SHIPPED_MANIFEST_PLACEHOLDERS
+        or ("@" in value and not _REVIEWED_REVISION.fullmatch(value.strip()))
     ):
         raise StartupRefused("TRACER_MANIFEST_PLACEHOLDER")
+
+
+# A value naming a revision: something, "@", then a full 40-hex commit (R5-15).
+_REVIEWED_REVISION = re.compile(r"[^@\s]+@[0-9A-Fa-f]{40}")
 
 
 def config_notices(config: Mapping[str, Any]) -> list[str]:

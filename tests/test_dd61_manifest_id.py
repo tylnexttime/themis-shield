@@ -54,6 +54,27 @@ def test_placeholder_empty_blank_and_bracketed_values_are_refused(tmp_path, valu
         assert value.strip('"') not in refusal.message   # value-free
 
 
+@pytest.mark.parametrize("value", [
+    "perplexity-ai/PII-Tracer@",                               # nothing after the "@"
+    "perplexity-ai/PII-Tracer@0123abc",                        # a short commit
+    "perplexity-ai/PII-Tracer@" + "0123456789abcdef" * 2 + "012345678",   # 41 hex
+    "perplexity-ai/PII-Tracer@" + "g" * 40,                    # 40 characters, not hex
+    "@" + "0123456789abcdef" * 2 + "01234567",                 # nothing before the "@"
+    "perplexity-ai/PII-Tracer@＜commit＞",             # full-width angle brackets
+    "＜commit you reviewed＞",
+])
+def test_review5_a_revision_must_be_a_full_commit_and_full_width_brackets_are_refused(value):
+    """R5-15: a value with "@" records a revision only with exactly 40 hex characters after it; full-width angle
+    brackets are an unfilled template too."""
+    _refused(lambda: startup.check_tracer_manifest({"detection": {"tracer_artefact_manifest_id": value}}))
+
+
+@pytest.mark.parametrize("value", [REAL_ID, REAL_ID.upper().replace("PERPLEXITY-AI/PII-TRACER", "a/b"),
+                                   "synthetic-rehearsal", "reviewed-locally-2026-12-08"])
+def test_review5_full_commits_and_plain_labels_are_accepted(value):
+    startup.check_tracer_manifest({"detection": {"tracer_artefact_manifest_id": value}})
+
+
 def test_a_missing_setting_is_refused_like_an_empty_one(tmp_path):
     text = MINIMAL.read_text(encoding="utf-8").replace(SHIPPED_LINE + "\n", "")
     path = tmp_path / "local.toml"
