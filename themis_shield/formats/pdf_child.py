@@ -1,0 +1,235 @@
+"""PDF extraction in a capped child process (release review 2, R2-05).
+
+PDFium decodes a page's content streams whole and offers no per-stream limit: a 1.2 MB PDF whose content stream
+inflates to 1.2 GB makes it allocate gigabytes. Nothing in-process can bound that, so the whole PDF extraction (text
+layer, annotations, metadata, rendering and OCR of pages) runs in a child process that cannot exceed
+``Limits.max_pdf_child_bytes`` of memory or ``Limits.max_pdf_seconds`` of wall-clock time:
+
+- Windows: the child is created suspended, assigned to a Job Object with a job memory limit and kill-on-close, and only
+  then resumed, so not one instruction of it runs outside the cap. Nested jobs are fine (Windows 8+).
+- POSIX: ``resource.setrlimit(RLIMIT_AS)`` in the child before it runs Python.
+
+The child imports themis_shield from the same folder as the parent (passed explicitly, not taken from the current
+directory or PYTHONPATH: the interpreter runs isolated, -I), reads the request as JSON on stdin and writes surfaces and
+held parts as JSON on stdout. A memory breach, a timeout or a crash is a refusal: FormatError("pdf-too-costly"). A
+FormatError raised inside the child keeps its reason code. No file content ever reaches a reason.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from .base import Extraction, FormatError, Limits, Surface, Unreadable
+
+_PACKAGE_ROOT = str(Path(__file__).resolve().parents[2])      # the folder that holds themis_shield/
+_BOOT = ("import sys; sys.path.insert(0, sys.argv[1]); "
+         "from themis_shield.formats.pdf_child import child_main; child_main()")
+TOO_COSTLY = "pdf-too-costly"
+last_peak_bytes = 0                  # peak job commit of the last child (Windows), for diagnostics
+
+
+# ------------------------------------------------------------------------------------------------------------ parent
+def run(path: Path, limits: Limits) -> Extraction:
+    """Extract a PDF in a capped child. Same contract as an adapter: an Extraction, or FormatError(reason)."""
+    request = json.dumps({"path": str(Path(path).resolve()), "limits": dataclasses.asdict(limits)}).encode("utf-8")
+    command = [sys.executable, "-I", "-c", _BOOT, _PACKAGE_ROOT]
+    env = dict(os.environ)                       # THEMIS_OCR_DEVICE and the thread caps pass through
+    env.pop("PYTHONPATH", None)
+    if os.name == "nt":
+        stdout, code, breached = _run_windows(command, env, request, limits)
+    else:
+        stdout, code, breached = _run_posix(command, env, request, limits)
+    return _parse(stdout, code, breached)
+
+
+def _parse(stdout: bytes, code: int, breached: bool) -> Extraction:
+    try:
+        answer = json.loads(stdout.decode("utf-8")) if stdout else None
+    except (UnicodeDecodeError, ValueError):
+        answer = None
+    if not isinstance(answer, dict):
+        raise FormatError(TOO_COSTLY)                      # killed, crashed or cut short: never a pass
+    if "error" in answer:
+        reason = str(answer["error"])
+        if breached or reason in ("memory", TOO_COSTLY):
+            raise FormatError(TOO_COSTLY)
+        raise FormatError(reason)
+    if code != 0 or breached:
+        raise FormatError(TOO_COSTLY)
+    result = Extraction(str(answer.get("format", "pdf")))
+    for address, text, kind in answer["surfaces"]:
+        result.surfaces.append(Surface(address, text, kind))
+        result.chars += len(text)
+    for address, reason in answer["unreadable"]:
+        result.unreadable.append(Unreadable(address, reason))
+    return result
+
+
+def _run_posix(command, env, request: bytes, limits: Limits):
+    cap = int(limits.max_pdf_child_bytes)
+
+    def _limit():                                # runs in the child, before Python starts
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=env, preexec_fn=_limit, cwd=_PACKAGE_ROOT)
+    try:
+        stdout, _ = proc.communicate(request, timeout=limits.max_pdf_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise FormatError(TOO_COSTLY) from None
+    return stdout, proc.returncode, False
+
+
+# Windows Job Object wiring (the same mechanism as tools/jobcap.py).
+_JobObjectExtendedLimitInformation = 9
+_JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
+_JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x400
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JobObjectAssociateCompletionPortInformation = 7
+_JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT = 9
+_JOB_OBJECT_MSG_JOB_MEMORY_LIMIT = 10
+_CREATE_SUSPENDED = 0x4
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def _job_structs():
+    import ctypes
+    import ctypes.wintypes as wt
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_ulonglong) for n in ("ReadOperationCount", "WriteOperationCount",
+                                                      "OtherOperationCount", "ReadTransferCount",
+                                                      "WriteTransferCount", "OtherTransferCount")]
+
+    class BASIC(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wt.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wt.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wt.DWORD), ("SchedulingClass", wt.DWORD)]
+
+    class EXTENDED(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BASIC), ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    return EXTENDED
+
+
+def _run_windows(command, env, request: bytes, limits: Limits):
+    import ctypes
+    import ctypes.wintypes as wt
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    k32.CreateJobObjectW.restype = wt.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+    k32.QueryInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.c_void_p]
+    k32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+    k32.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+    ntdll.NtResumeProcess.argtypes = [wt.HANDLE]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    k32.CreateIoCompletionPort.restype = wt.HANDLE
+    k32.CreateIoCompletionPort.argtypes = [wt.HANDLE, wt.HANDLE, ctypes.c_size_t, wt.DWORD]
+    k32.GetQueuedCompletionStatus.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD), ctypes.POINTER(ctypes.c_size_t),
+                                              ctypes.POINTER(ctypes.c_void_p), wt.DWORD]
+    EXTENDED = _job_structs()
+
+    class PORT(ctypes.Structure):
+        _fields_ = [("CompletionKey", ctypes.c_void_p), ("CompletionPort", wt.HANDLE)]
+    cap = int(limits.max_pdf_child_bytes)
+
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        raise FormatError(TOO_COSTLY)                      # no cap, no child: fail closed
+    port = k32.CreateIoCompletionPort(wt.HANDLE(-1), None, 0, 1)
+    try:
+        # The job posts a message here when the child is refused memory at the cap: a refused allocation can surface
+        # inside PDFium as an ordinary error, and this tells the two apart.
+        association = PORT(None, port)
+        if not port or not k32.SetInformationJobObject(job, _JobObjectAssociateCompletionPortInformation,
+                                                       ctypes.byref(association), ctypes.sizeof(association)):
+            raise FormatError(TOO_COSTLY)
+        info = EXTENDED()
+        info.BasicLimitInformation.LimitFlags = (_JOB_OBJECT_LIMIT_JOB_MEMORY | _JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                                                 | _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                                                 | _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
+        info.JobMemoryLimit = cap
+        info.ProcessMemoryLimit = cap
+        if not k32.SetInformationJobObject(job, _JobObjectExtendedLimitInformation, ctypes.byref(info),
+                                           ctypes.sizeof(info)):
+            raise FormatError(TOO_COSTLY)
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=env, cwd=_PACKAGE_ROOT,
+                                creationflags=_CREATE_SUSPENDED | _CREATE_NO_WINDOW)
+        handle = wt.HANDLE(int(proc._handle))
+        try:
+            if not k32.AssignProcessToJobObject(job, handle):
+                raise FormatError(TOO_COSTLY)              # never resumed outside the cap
+            if ntdll.NtResumeProcess(handle) != 0:
+                raise FormatError(TOO_COSTLY)
+            try:
+                stdout, _ = proc.communicate(request, timeout=limits.max_pdf_seconds)
+            except subprocess.TimeoutExpired:
+                raise FormatError(TOO_COSTLY) from None
+        except BaseException:
+            k32.TerminateJobObject(job, 1)
+            proc.kill()
+            try:
+                proc.communicate(timeout=10)
+            except Exception:
+                pass
+            raise
+        peak = EXTENDED()
+        k32.QueryInformationJobObject(job, _JobObjectExtendedLimitInformation, ctypes.byref(peak),
+                                      ctypes.sizeof(peak), None)
+        # An allocation refused at the cap may surface inside PDFium as an ordinary error; the peak tells them apart.
+        global last_peak_bytes
+        last_peak_bytes = int(peak.PeakJobMemoryUsed)
+        breached = peak.PeakJobMemoryUsed >= cap - 16 * 1024 * 1024
+        message, key, overlapped = wt.DWORD(), ctypes.c_size_t(), ctypes.c_void_p()
+        while k32.GetQueuedCompletionStatus(port, ctypes.byref(message), ctypes.byref(key), ctypes.byref(overlapped),
+                                            0):
+            if message.value in (_JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, _JOB_OBJECT_MSG_JOB_MEMORY_LIMIT):
+                breached = True
+        return stdout, proc.returncode, breached
+    finally:
+        k32.CloseHandle(job)                               # kill-on-close: nothing of the child outlives this
+        if port:
+            k32.CloseHandle(port)
+
+
+# ------------------------------------------------------------------------------------------------------------- child
+def child_main() -> None:
+    """Entry point of the child process: one request on stdin, one JSON answer on stdout."""
+    out = sys.stdout.buffer
+    try:
+        request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        limits = Limits(**request["limits"])
+        from .base import ACTIVE_LIMITS
+        from .ocr import extract_pdf_here
+        ACTIVE_LIMITS.set(limits)
+        result = extract_pdf_here(Path(request["path"]), limits)
+        answer = {"format": result.format,
+                  "surfaces": [[s.address, s.text, s.kind] for s in result.surfaces],
+                  "unreadable": [[u.address, u.reason] for u in result.unreadable]}
+    except FormatError as error:
+        answer = {"error": str(error)}
+    except MemoryError:
+        answer = {"error": "memory"}
+    except Exception:                                      # the parent's extract() reports this as adapter-error
+        answer = {"error": "adapter-error"}
+    try:
+        data = json.dumps(answer, ensure_ascii=True).encode("ascii")
+    except MemoryError:
+        data = b'{"error": "memory"}'
+    out.write(data)
+    out.flush()

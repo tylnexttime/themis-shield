@@ -9,5 +9,5 @@ from .base import Extraction, Limits, read_text
 
 def extract(path: Path, limits: Limits) -> Extraction:
     result = Extraction("text")
-    result.add("text", read_text(path, limits))
+    result.add("text", read_text(path, limits, result))
     return result

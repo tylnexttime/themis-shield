@@ -18,7 +18,7 @@ csv.field_size_limit(16 * 1024 * 1024)
 def extract(path: Path, limits: Limits) -> Extraction:
     kind = "tsv" if path.suffix.lower() == ".tsv" else "csv"
     result = Extraction(kind)
-    text = read_text(path, limits)
+    text = read_text(path, limits, result)
     delimiter = "\t" if kind == "tsv" else _sniff(text)
     rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = None

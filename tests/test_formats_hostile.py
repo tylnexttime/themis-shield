@@ -70,9 +70,12 @@ def test_utf16_xml_cannot_walk_around_the_declaration_refusal(tmp_path):
 
 def test_deep_xml_is_held_not_a_crash(tmp_path):
     path = tmp_path / "deep.xml"
-    path.write_text("<a>" * 5000 + "Mara Lindahl" + "</a>" * 5000, encoding="utf-8")
-    result = extract(path)
+    path.write_text("<a>" * 100 + "Mara Lindahl" + "</a>" * 100, encoding="utf-8")
+    result = extract(path)                           # deeper than the walk (64): held
     assert any(u.reason == "too-deep" for u in result.unreadable)
+    path.write_text("<a>" * 5000 + "Mara Lindahl" + "</a>" * 5000, encoding="utf-8")
+    with pytest.raises(FormatError, match="too-deep"):  # deeper than any part may be (256): refused (R2-03)
+        extract(path)
 
 
 # --------------------------------------------------------------------------------------------------------------- JSON
@@ -229,9 +232,12 @@ def test_sqlite_generated_column_cannot_allocate_without_bound(tmp_path):
     con.commit()
     con.close()
     result = extract(path)
-    assert any(u.address == "table t" and u.reason == "unreadable-table" for u in result.unreadable)
+    # Review 2 (R2-09, R2-19): a VIRTUAL generated column is never computed; its expression is read as text.
+    text = _texts(result)
+    assert "table t row 1 :: id: 1 | name: Mara Lindahl" in text and "zeroblob(900000000)" in text
+    assert not result.unreadable
     # sqlite_sequence (AUTOINCREMENT) is read like any table, not skipped.
-    assert "table sqlite_sequence row 1" in _texts(result)
+    assert "table sqlite_sequence row 1" in text
 
 
 # ------------------------------------------------------------------------------------------------- pictures and PDFs
@@ -314,7 +320,8 @@ def test_vet_never_reads_through_a_junction_out_of_the_release_folder(tmp_path):
     _winapi.CreateJunction(str(outside), str(release / "linked"))   # no admin right needed, unlike a symlink
     items = read_release(release)
     assert all(text is None or "Mara" not in text for _, text, _ in items)
-    assert ("linked/secret.txt", None, ("link-outside-release",)) in items or len(items) == 1
+    # The junction itself is reported and never entered (review 2, R2-18), not the files behind it.
+    assert items == [("a.txt", "Agenda.", ()), ("linked", None, ("link-outside-release",))]
 
 
 def test_odf_mimetype_is_bounded_before_it_is_read(tmp_path):

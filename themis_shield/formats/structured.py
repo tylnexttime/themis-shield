@@ -23,7 +23,9 @@ def walk_json(result: Extraction, value, path: str, kind: str = "body", depth: i
     if isinstance(value, dict):
         for key, item in value.items():
             child = f"{path}.{key}" if _plain(key) else f"{path}[{json.dumps(key)}]"
-            if not _plain(key) or _looks_personal_key(key):
+            # A key whose value says nothing (true, null, "") is the only carrier of what it names: an access map
+            # keyed by user name (R2-25).
+            if not _plain(key) or _looks_personal_key(key) or item in (True, False, None, "", [], {}):
                 result.add(f"{path} key", key, "schema")
             walk_json(result, item, child, kind, depth + 1, nested)
     elif isinstance(value, list):
@@ -46,6 +48,18 @@ def walk_json(result: Extraction, value, path: str, kind: str = "body", depth: i
         result.add(path, value, kind)
 
 
+def _keep_duplicates(pairs) -> dict:
+    """json.loads keeps only the last of two equal keys; the earlier value is kept under a marked key (R2-25)."""
+    out: dict = {}
+    for key, value in pairs:
+        name, n = key, 1
+        while name in out:
+            n += 1
+            name = f"{key} (duplicate {n})"
+        out[name] = value
+    return out
+
+
 def _plain(key: str) -> bool:
     return isinstance(key, str) and key.replace("_", "").replace("-", "").isalnum() and len(key) <= 64
 
@@ -57,7 +71,7 @@ def _looks_personal_key(key: str) -> bool:
 def extract_json(path: Path, limits: Limits) -> Extraction:
     result = Extraction("json")
     try:
-        data = json.loads(read_text(path, limits))
+        data = json.loads(read_text(path, limits, result), object_pairs_hook=_keep_duplicates)
     except ValueError:
         raise FormatError("bad-json") from None
     except RecursionError:              # nested deeper than the parser's stack: refused, not a crash
@@ -68,11 +82,11 @@ def extract_json(path: Path, limits: Limits) -> Extraction:
 
 def extract_jsonl(path: Path, limits: Limits) -> Extraction:
     result = Extraction("jsonl")
-    for number, line in enumerate(read_text(path, limits).splitlines(), start=1):
+    for number, line in enumerate(read_text(path, limits, result).splitlines(), start=1):
         if not line.strip():
             continue
         try:
-            walk_json(result, json.loads(line), f"line {number}")
+            walk_json(result, json.loads(line, object_pairs_hook=_keep_duplicates), f"line {number}")
         except ValueError:
             result.add(f"line {number} (not JSON)", line)
         except RecursionError:

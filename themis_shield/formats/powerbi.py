@@ -68,6 +68,16 @@ def _mashup(blob: bytes, result: Extraction, limits: Limits) -> None:
             raise ValueError
         with open_zip(io.BytesIO(inner), limits) as package:   # the same count, size and ratio checks as the outer zip
             for info in package.infolist():
+                if info.filename.endswith("/"):
+                    continue
+                if not info.filename.endswith(".m"):          # Config/Package.xml and anything else (R2-24)
+                    if info.filename.lower().endswith(".xml"):
+                        from .base import _part_text
+                        result.add(f"Power Query package {info.filename}",
+                                   _part_text(package.read_parsed(info.filename)), "query")
+                    elif info.file_size:
+                        result.hold(f"Power Query package {info.filename}", "unknown-part")
+                    continue
                 if info.filename.endswith(".m"):
                     result.add(f"Power Query {info.filename}", decode_text(package.read_parsed(info.filename)),
                                "query")

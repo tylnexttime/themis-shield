@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import re
 import zipfile
+from urllib.parse import unquote
 from xml.parsers import expat
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,12 @@ class Limits:
     max_cells: int = 5_000_000
     max_image_pixels: int = 50_000_000                  # one picture, or one PDF page as rendered for OCR
     max_pdf_pages: int = 2_000
+    max_xml_depth: int = 256                           # element nesting in any XML part (refused deeper: R2-03)
+    max_sql_seconds: int = 120                         # reading one SQLite database (a generated column can be slow)
+    # A PDF is read in a child process with a hard memory cap and a wall-clock limit (R2-05: PDFium decodes a content
+    # stream whole, so a 1.2 MB file can ask for gigabytes). Over either: FormatError("pdf-too-costly").
+    max_pdf_child_bytes: int = 1536 * 1024 * 1024
+    max_pdf_seconds: float = 300
 
 
 DEFAULT_LIMITS = Limits()
@@ -116,6 +123,7 @@ def open_zip(path, limits: Limits) -> zipfile.ZipFile:  # noqa: C901
     """Open an untrusted zip (a path or a file object) after checking every member's declared size, its ratio, the
     entry count and the total. CPython's reader never returns more than a member's declared size (a lying header
     ends in a CRC error, which extract() turns into a refusal), so checking the declared sizes bounds the reading."""
+    check_zip_directory(path, limits)
     try:
         archive = TrackingZip(path)
     except (zipfile.BadZipFile, OSError, ValueError):
@@ -123,8 +131,14 @@ def open_zip(path, limits: Limits) -> zipfile.ZipFile:  # noqa: C901
     infos = archive.infolist()
     if len(infos) > limits.max_zip_entries:
         raise FormatError("zip-too-many-entries")
+    # Two members with one name: zipfile returns the last, so the first would be neither read nor held (R2-16).
+    # Part names compare case-insensitively in Office packages.
+    if len({info.filename.lower() for info in infos}) != len(infos):
+        raise FormatError("zip-duplicate-name")
     total = 0
     for info in infos:
+        if info.filename.endswith("/") and info.file_size > 0:      # a "folder" that carries data (R2-27)
+            raise FormatError("zip-folder-with-data")
         if info.flag_bits & 0x1:
             raise FormatError("encrypted")
         if info.file_size > limits.max_member_bytes:
@@ -145,8 +159,47 @@ class _Declared(Exception):
     pass
 
 
+class _TooDeep(Exception):
+    pass
+
+
 def _refuse(*_args) -> None:
     raise _Declared
+
+
+def check_zip_directory(source, limits: Limits) -> None:
+    """Refuse a zip whose central directory declares too many entries BEFORE zipfile builds an object per entry
+    (about 400 bytes of memory each: a 512 MB file could hold 11 million; R2-06). Reads the end-of-central-directory
+    record, and the Zip64 one when the classic record overflows."""
+    handle = open(source, "rb") if isinstance(source, (str, Path)) else source
+    try:
+        handle.seek(0, 2)
+        size = handle.tell()
+        tail_size = min(size, 65_536 + 22)
+        handle.seek(size - tail_size)
+        tail = handle.read(tail_size)
+        at = tail.rfind(b"PK\x05\x06")
+        if at < 0 or at + 22 > len(tail):
+            return                                     # not a zip zipfile can open either; it will say so
+        entries = int.from_bytes(tail[at + 10:at + 12], "little")
+        directory = int.from_bytes(tail[at + 12:at + 16], "little")
+        if entries == 0xFFFF or directory == 0xFFFFFFFF:
+            locator = tail.rfind(b"PK\x06\x07", 0, at)
+            if locator >= 0:
+                offset = int.from_bytes(tail[locator + 8:locator + 16], "little")
+                if 0 <= offset < size:
+                    handle.seek(offset)
+                    record = handle.read(56)
+                    if record[:4] == b"PK\x06\x06":
+                        entries = int.from_bytes(record[32:40], "little")
+                        directory = int.from_bytes(record[40:48], "little")
+        if entries > limits.max_zip_entries or directory > limits.max_zip_entries * 1024:
+            raise FormatError("zip-too-many-entries")
+    finally:
+        if handle is not source:
+            handle.close()
+        else:
+            handle.seek(0)
 
 
 def parse_xml(data: bytes) -> ET.Element:
@@ -160,14 +213,32 @@ def parse_xml(data: bytes) -> ET.Element:
     checker.StartDoctypeDeclHandler = _refuse
     checker.EntityDeclHandler = _refuse
     checker.UnparsedEntityDeclHandler = _refuse
+    limit = (ACTIVE_LIMITS.get() or DEFAULT_LIMITS).max_xml_depth
+    depth = [0]
+
+    def start(*_args):
+        depth[0] += 1
+        if depth[0] > limit:
+            raise _TooDeep
+
+    def end(*_args):
+        depth[0] -= 1
+
+    checker.StartElementHandler = start
+    checker.EndElementHandler = end
     try:
         checker.Parse(data, True)
     except _Declared:
         raise FormatError("xml-declarations") from None
+    except _TooDeep:          # nesting makes every walk over the tree slow (quadratic in the Office walks): R2-03
+        raise FormatError("too-deep") from None
     except (expat.ExpatError, ValueError, LookupError):
         raise FormatError("bad-xml") from None
     try:
-        return ET.fromstring(data)
+        # Comments and processing instructions are kept as nodes, so a value written in a comment is read (R2-25).
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+        parser.feed(data)
+        return parser.close()
     except ET.ParseError:
         raise FormatError("bad-xml") from None
 
@@ -181,6 +252,8 @@ def zip_xml(archive: zipfile.ZipFile, name: str) -> ET.Element | None:
 
 # -------------------------------------------------------------------------------------------------------- detection
 _SQLITE = b"SQLite format 3\x00"
+_BINARY_SIGNATURES = (b"%PDF", b"\x1f\x8b", b"PK\x03\x04", b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"7z\xbc\xaf",
+                      b"Rar!", b"BZh", b"\xfd7zXZ", b"MZ")
 _ZIP = (b"PK\x03\x04", b"PK\x05\x06")
 EXTENSIONS = {
     ".txt": "text", ".md": "text", ".log": "text", ".ini": "text", ".cfg": "text", ".conf": "text", ".env": "text",
@@ -242,6 +315,7 @@ def detect_format(path: Path) -> str:
     if kind in _ZIP_FORMATS:
         if not is_zip:
             raise FormatError("extension-mismatch")
+        check_zip_directory(path, DEFAULT_LIMITS)            # before zipfile builds the directory (R2-06)
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
             if kind in _ODF_MIME:
@@ -257,6 +331,8 @@ def detect_format(path: Path) -> str:
         return kind
     if is_zip:
         raise FormatError("extension-mismatch")
+    if head.lstrip().startswith(_BINARY_SIGNATURES):       # a PDF, archive or picture renamed to .md (R2-30)
+        raise FormatError("binary-content")
     if b"\x00" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff")) and not _bomless_utf16(head):
         raise FormatError("binary-content")
     return kind
@@ -277,8 +353,13 @@ def read_bytes_parsed(path: Path, limits: Limits) -> bytes:
     return path.read_bytes()
 
 
-def read_text(path: Path, limits: Limits) -> str:
-    return decode_text(read_bytes_parsed(path, limits))
+def read_text(path: Path, limits: Limits, result: "Extraction | None" = None) -> str:
+    text, damaged = decode_text_checked(read_bytes_parsed(path, limits))
+    if damaged and result is not None:
+        result.hold("text", "text-encoding-damaged")
+    if result is not None and "data:image/" in text:
+        result.hold("text (embedded picture as a data: URI)", "embedded-picture")
+    return text
 
 
 def _bomless_utf16(data: bytes) -> str | None:
@@ -298,18 +379,41 @@ def _bomless_utf16(data: bytes) -> str | None:
 
 
 def decode_text(data: bytes) -> str:
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return data.decode("utf-16")
-    encoding = _bomless_utf16(data)
-    if encoding:
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            pass
+    return decode_text_checked(data)[0]
+
+
+def decode_text_checked(data: bytes) -> tuple[str, bool]:
+    """(text, damaged). Never returns text with a NUL between its letters (R2-01): UTF-32 is recognised before UTF-16,
+    BOM-less UTF-16 must decode strictly, and a result that is more than a trace of NULs is refused. A UTF-8 text with
+    a few bad bytes is decoded as UTF-8 with replacement characters and reported damaged, not turned into cp1252
+    mojibake as a whole (R2-07)."""
     try:
-        return data.decode("utf-8-sig")
+        if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            text, damaged = data.decode("utf-32"), False
+        elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text, damaged = data.decode("utf-16"), False
+        elif (encoding := _bomless_utf16(data)) is not None:
+            text, damaged = data.decode(encoding), False
+        else:
+            text, damaged = _decode_8bit(data)
     except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace")
+        raise FormatError("text-encoding") from None
+    if text.count("\x00") > max(4, len(text) // 100):
+        raise FormatError("text-encoding")
+    return text, damaged
+
+
+def _decode_8bit(data: bytes) -> tuple[str, bool]:
+    try:
+        return data.decode("utf-8-sig"), False
+    except UnicodeDecodeError:
+        pass
+    replaced = data.decode("utf-8", errors="replace")
+    bad = replaced.count("\ufffd")
+    # Mostly UTF-8 (valid multi-byte sequences present, bad bytes a small fraction): keep it UTF-8 and say so.
+    if bad <= max(1, len(data) // 1000) and re.search(r"[^\x00-\x7f\ufffd]", replaced):
+        return replaced, True
+    return data.decode("cp1252", errors="replace"), False
 
 
 # ------------------------------------------------------------------------------------------------------------ render
@@ -331,17 +435,31 @@ def render(extraction: Extraction) -> str:
 # here as plain text, so no part is silently skipped: a pivot cache (a full copy of the source rows, even after the
 # source sheet is deleted), chart caches, external-link caches, Word document variables, custom XML (often bound to
 # content controls), slide layouts, data connections.
+# Anchored to where these parts really live (R2-15: a header related by its relationship file could sit at any name,
+# so "styles.xml in any folder" or "anything under theme/" let real content be skipped).
 STRUCTURAL_PARTS = re.compile(
-    r"(^|/)(\[Content_Types\]\.xml|styles\.xml|stylesWithEffects\.xml|fontTable\.xml|webSettings\.xml|"
-    r"calcChain\.xml|presProps\.xml|viewProps\.xml|tableStyles\.xml|manifest\.(xml|rdf)|mimetype)$"
-    r"|(^|/)theme/[^/]*$|(^|/)fonts/[^/]*\.(odttf|ttf|otf|fntdata)$|^Configurations2/"
-    r"|^(docProps/thumbnail\.[a-z]+|Thumbnails/thumbnail\.png)$",
+    r"^(\[Content_Types\]\.xml|mimetype|META-INF/manifest\.xml|manifest\.rdf)$"
+    r"|^(word|xl|ppt)/(styles|stylesWithEffects|fontTable|webSettings|calcChain|presProps|viewProps|tableStyles)\.xml$"
+    r"|^(word|xl|ppt)/theme/theme\d+\.xml$|^(word|ppt)/fonts/[^/]+\.(odttf|ttf|otf|fntdata)$",
     re.IGNORECASE,
 )
+# A first-page thumbnail is skipped only if its bytes really are a picture (DEV-DEBT DD-43).
+THUMBNAILS = re.compile(r"^(docProps/thumbnail\.(jpe?g|png|emf|wmf)|Thumbnails/thumbnail\.png)$", re.IGNORECASE)
 _RELS = re.compile(r"(^|/)_rels/[^/]*\.rels$")
 _XMLISH = re.compile(r"\.(xml|vml|rels)$", re.IGNORECASE)
 _NOT_TEXT_ATTR = re.compile(
     r"^(rId\d+|\{?[0-9A-Fa-f-]{32,38}\}?|[-+]?[\d.,%]+|true|false|https?://schemas\..*|urn:.*|[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?)$")
+
+
+def _attr_text(key: str, value: str) -> bool:
+    """Whether an attribute value can carry personal data. A pivot or chart cache keeps its values in "v" (kept
+    whatever they look like); numbers of six or more digits are kept (a phone, a tax file number: R2-21)."""
+    value = value.strip()
+    if not value:
+        return False
+    if key.rsplit("}", 1)[-1] == "v" or re.fullmatch(r"[+(]?\d[\d ()+-]{5,}", value):
+        return True
+    return len(value) > 1 and bool(re.search(r"[^\W\d_]", value)) and not _NOT_TEXT_ATTR.match(value)
 
 
 def _part_text(data: bytes) -> str:
@@ -350,13 +468,13 @@ def _part_text(data: bytes) -> str:
         root = parse_xml(data)
     except FormatError:
         # Legacy VML drawings are not well-formed XML; take the text between the tags rather than skip the part.
-        return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", decode_text(data))).strip()
+        # "<[^<>]*>" cannot backtrack across "<": linear on a run of "<" with no ">" (R2-02, was quadratic).
+        return re.sub(r"\s+", " ", re.sub(r"<[^<>]*>", " ", decode_text(data))).strip()
     lines = []
     for element in root.iter():
-        for value in element.attrib.values():
-            value = value.strip()
-            if len(value) > 1 and re.search(r"[^\W\d_]", value) and not _NOT_TEXT_ATTR.match(value):
-                lines.append(value)
+        for key, value in element.attrib.items():
+            if _attr_text(key, value):
+                lines.append(value.strip())
         for text in (element.text, element.tail):
             if text and text.strip():
                 lines.append(text.strip())
@@ -375,11 +493,72 @@ def read_other_parts(archive: zipfile.ZipFile, result: Extraction, done, held) -
             root = zip_xml(archive, name)
             for rel in root.iter() if root is not None else ():
                 if rel.get("TargetMode") == "External" and rel.get("Target"):
-                    result.add(f"{name} external link", rel.get("Target"), "metadata")
+                    target = rel.get("Target")
+                    result.add(f"{name} external link", target, "metadata")
+                    decoded = unquote(target)
+                    if decoded != target:     # mailto:mara%40example.org: detection must see the "@" (R2-20)
+                        result.add(f"{name} external link (decoded)", decoded, "metadata")
             continue
         if name in done or held.search(name) or STRUCTURAL_PARTS.search(name):
+            continue
+        if THUMBNAILS.search(name):
+            from .ocr import is_image
+            if is_image(archive.read(name)[:16]):
+                continue
+            result.hold(name, "unknown-part")
             continue
         if _XMLISH.search(name):
             result.add(f"part {name}", _part_text(_read_parsed(archive, name)), "other")
         else:
             result.hold(name, "unknown-part")
+
+
+# -------------------------------------------------------------------- what the adapters did not take (R2-10 to R2-14)
+# Attributes that carry people's names, addresses or free text in Office and OpenDocument parts the adapters read.
+NAME_ATTRS = frozenset({
+    "author", "initials", "userId", "displayName", "displayText", "string", "alt", "instr", "href", "value",
+    "current-value", "string-value", "formula", "prompt", "promptTitle", "error", "errorTitle", "tooltip", "display",
+    "userName", "comment", "printed-by", "title", "descr", "description", "label", "help-message",
+})
+ELEMENT_ATTRS = {"filter": ("val",), "customWorkbookView": ("name",), "scenario": ("user",)}
+
+
+def sweep_part(root, covered: frozenset, inside: frozenset) -> str:
+    """Text and name-carrying attributes of a part that its adapter did not take. ``covered``: tags whose text the
+    adapter reads; ``inside``: tags whose whole text (descendants included) the adapter reads. Attributes are always
+    looked at, even inside, since the adapters read text, not attributes."""
+    lines: list[str] = []
+
+    def walk(element, within: bool) -> None:
+        tag = element.tag if isinstance(element.tag, str) else ""
+        local = tag.rsplit("}", 1)[-1]
+        here = within or tag in inside
+        for key, value in element.attrib.items():
+            name = key.rsplit("}", 1)[-1]
+            if (name in NAME_ATTRS or name in ELEMENT_ATTRS.get(local, ())) and value.strip():
+                lines.append(value.strip())
+        if not here and tag not in covered and element.text and element.text.strip():
+            lines.append(element.text.strip())
+        for child in element:
+            walk(child, here)
+            if not here and child.tail and child.tail.strip():
+                lines.append(child.tail.strip())
+
+    walk(root, False)
+    return "\n".join(lines)
+
+
+def sweep_read_parts(archive: zipfile.ZipFile, result: Extraction, covered: frozenset,
+                     inside: frozenset = frozenset()) -> None:
+    """For every XML part the adapter read, one more surface with what the adapter did not take (kind "other"), so a
+    value in an element or attribute no adapter looks for is still checked. Each part is parsed once more, at most
+    (the parse limits apply)."""
+    for name in sorted(getattr(archive, "read_names", ())):
+        if _RELS.search(name) or STRUCTURAL_PARTS.search(name) or not _XMLISH.search(name):
+            continue
+        root = zip_xml(archive, name)
+        if root is None:
+            continue
+        text = sweep_part(root, covered, inside)
+        if text:
+            result.add(f"part {name} (text and names not read above)", text, "other")

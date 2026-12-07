@@ -159,6 +159,14 @@ def extract_image(path: Path, limits: Limits) -> Extraction:
         result.hold("picture", "image-not-decodable")
         return result
     result.hold("picture", "picture-not-checked")
+    try:                           # a multi-page TIFF or an animated GIF: only frame 1 was OCR'd (review 2, R2-23)
+        from PIL import Image
+        with Image.open(path) as image:
+            frames = getattr(image, "n_frames", 1)
+        if frames > 1:
+            result.hold(f"picture frames 2 to {frames}", "picture-frames-not-read")
+    except Exception:
+        result.hold("picture frames", "image-not-decodable")
     return result
 
 
@@ -188,7 +196,22 @@ def ocr_embedded_images(archive, result: Extraction, limits: Limits) -> None:
 
 
 # ------------------------------------------------------------------------------------------------------------------ PDF
+# A PDF is read in a capped child process (pdf_child.py, R2-05); extract_pdf_here is what runs inside it.
+MAX_FORM_DEPTH = 64              # form XObjects nested deeper than this are not walked: the page is held instead
+MAX_PAGE_OBJECTS = 1_000_000     # objects walked per page (forms re-used many times can fan out without bound)
+MAX_BOOKMARKS = 100_000
+_HIDDEN_FLAGS = 0x2 | 0x20       # annotation flags Hidden and NoView: PDFium does not draw these, so OCR cannot see them
+
+
 def extract_pdf(path: Path, limits: Limits) -> Extraction:
+    """Extract a PDF in a child process with a hard memory cap and a timeout; over either: "pdf-too-costly". PDFium is
+    never loaded in this process; the child reports "pdf-reader-unavailable" when it is not installed."""
+    from . import pdf_child
+    return pdf_child.run(path, limits)
+
+
+def extract_pdf_here(path: Path, limits: Limits) -> Extraction:  # noqa: C901
+    """The PDF adapter itself. Runs in the capped child; never call it in the gate's own process."""
     try:
         import pypdfium2 as pdfium
         import pypdfium2.raw as raw
@@ -203,11 +226,31 @@ def extract_pdf(path: Path, limits: Limits) -> Extraction:
         for key, value in (pdf.get_metadata_dict() or {}).items():
             if key not in ("CreationDate", "ModDate") and value:
                 result.add(f"document properties: {key}", value, "metadata")
-        if raw.FPDF_GetFormType(pdf.raw) in (raw.FORMTYPE_XFA_FULL, raw.FORMTYPE_XFA_FOREGROUND):
+        form_type = raw.FPDF_GetFormType(pdf.raw)
+        if form_type in (raw.FORMTYPE_XFA_FULL, raw.FORMTYPE_XFA_FOREGROUND):
             # An XFA form keeps its fields and data in an XML stream PDFium does not lay out here: the pages show a
             # placeholder, so the form's content would never be seen.
             result.hold("XFA form data", "xfa-form")
-        ocr_reason = available()
+        form = None
+        if form_type != raw.FORMTYPE_NONE:
+            # The form environment must exist before any page is loaded: it reads field values that sit on a parent
+            # field (widget kids) and draws the fields when a page is rendered.
+            try:
+                pdf.init_forms()
+                form = pdf.formenv.raw if pdf.formenv else None
+            except Exception:
+                form = None
+            if form is None:
+                result.hold("form fields", "form-field-not-read")
+        _xmp_metadata(path, result, limits)
+        _outline(pdf, raw, result)
+        ocr_reason: list = []                  # computed on first need: the OCR engine is not loaded for text PDFs
+
+        def reason_now():
+            if not ocr_reason:
+                ocr_reason.append(available())
+            return ocr_reason[0]
+
         pages = len(pdf)
         if pages > limits.max_pdf_pages:
             result.hold(f"pages {limits.max_pdf_pages + 1} to {pages}", "over-limit")
@@ -218,31 +261,44 @@ def extract_pdf(path: Path, limits: Limits) -> Extraction:
             text = textpage.get_text_bounded()
             textpage.close()
             result.add(f"page {number}", text)
-            images = sum(1 for obj in page.get_objects(max_depth=3) if obj.type == raw.FPDF_PAGEOBJ_IMAGE)
-            _annotations(page, raw, result, number)
+            top = [raw.FPDFPage_GetObject(page.raw, i) for i in range(max(raw.FPDFPage_CountObjects(page.raw), 0))]
+            images, complete = _count_pictures(raw, top)
+            if not complete:
+                result.hold(f"page {number}", "picture-depth")
+            annot_images, appearances = _annotations(pdf, page, raw, result, number, form)
+            images += annot_images
             needs_ocr = len(text.strip()) < MIN_PAGE_TEXT
-            if needs_ocr or images:
-                if ocr_reason:
-                    result.hold(f"page {number}" + (" (scanned)" if needs_ocr else f" ({images} pictures)"),
-                                ocr_reason)
-                else:
-                    where = f"page {number}" + (" (scanned)" if needs_ocr else f" ({images} pictures)")
-                    width, height = page.get_size()
-                    scale = min(RENDER_DPI / 72, math.sqrt(limits.max_image_pixels / max(width * height, 1.0)))
-                    if scale < 1.0:                    # below 72 dpi the OCR would only guess: hold, do not render
-                        result.hold(where, "page-too-large")
-                        page.close()
-                        continue
-                    try:
-                        bitmap = page.render(scale=scale)
-                        try:
-                            add_ocr(result, f"page {number}" + (" (scanned)" if needs_ocr else " pictures"),
-                                    ocr_image(bitmap.to_pil()))
-                        finally:
-                            bitmap.close()
-                        result.hold(where, "picture-not-checked")
-                    except Exception:      # a page that cannot be rendered or read is held, never a crash
-                        result.hold(where, "page-not-rendered")
+            if not (needs_ocr or images or appearances):
+                page.close()
+                continue
+            label = " (scanned)" if needs_ocr else f" ({images} pictures)" if images else " (annotation appearances)"
+            where = f"page {number}{label}"
+            reason = reason_now()
+            if reason:
+                if needs_ocr or images:
+                    result.hold(where, reason)
+                if appearances:
+                    result.hold(f"page {number} (annotation appearances)", "annotation-appearance")
+                page.close()
+                continue
+            width, height = page.get_size()
+            scale = min(RENDER_DPI / 72, math.sqrt(limits.max_image_pixels / max(width * height, 1.0)))
+            if scale < 1.0:                    # below 72 dpi the OCR would only guess: hold, do not render
+                result.hold(where, "page-too-large")
+                page.close()
+                continue
+            try:
+                # Annotations and form fields drawn: a stamp, a signature or a FreeText box shows what it shows.
+                bitmap = page.render(scale=scale, draw_annots=True, may_draw_forms=True)
+                try:
+                    suffix = " (scanned)" if needs_ocr else " pictures" if images else " annotation appearances"
+                    add_ocr(result, f"page {number}{suffix}", ocr_image(bitmap.to_pil()))
+                finally:
+                    bitmap.close()
+                if needs_ocr or images:
+                    result.hold(where, "picture-not-checked")
+            except Exception:          # a page that cannot be rendered or read is held, never a crash
+                result.hold(where, "page-not-rendered")
             page.close()
         if _has_attachments(pdf, raw):
             result.hold("embedded files", "embedded-object")
@@ -251,25 +307,194 @@ def extract_pdf(path: Path, limits: Limits) -> Extraction:
     return result
 
 
-def _annotations(page, raw, result: Extraction, number: int) -> None:
-    """Annotation text (comments, notes, form-field values): read through PDFium's raw API."""
+def _count_pictures(raw, objects) -> tuple[int, bool]:
+    """Pictures among ``objects`` and inside their form XObjects, at any depth (R2-12: get_objects(max_depth=3) missed
+    a picture four forms deep). Returns (count, walked completely); not complete means held as "picture-depth"."""
+    images, walked = 0, 0
+    stack = [(obj, 1) for obj in objects if obj]
+    while stack:
+        obj, depth = stack.pop()
+        walked += 1
+        if walked > MAX_PAGE_OBJECTS:
+            return images, False
+        kind = raw.FPDFPageObj_GetType(obj)
+        if kind == raw.FPDF_PAGEOBJ_IMAGE:
+            images += 1
+        elif kind == raw.FPDF_PAGEOBJ_FORM:
+            if depth >= MAX_FORM_DEPTH:
+                return images, False
+            for i in range(max(raw.FPDFFormObj_CountObjects(obj), 0)):
+                child = raw.FPDFFormObj_GetObject(obj, i)
+                if child:
+                    stack.append((child, depth + 1))
+    return images, True
+
+
+def _wide(function, *args) -> str:
+    """A UTF-16LE string from a PDFium getter that takes (..., buffer, length) and returns the byte length."""
     import ctypes
-    count = raw.FPDFPage_GetAnnotCount(page.raw)
-    for i in range(count):
+    size = function(*args, None, 0)
+    if size <= 2:
+        return ""
+    buffer = ctypes.create_string_buffer(size)
+    function(*args, ctypes.cast(buffer, function.argtypes[-2]), size)
+    return buffer.raw[: size - 2].decode("utf-16-le", errors="replace")
+
+
+def _narrow(function, *args, encoding: str = "utf-8") -> str:
+    """A NUL-terminated byte string (a URI is 7-bit ASCII, a file path UTF-8) from a PDFium getter."""
+    import ctypes
+    size = function(*args, None, 0)
+    if size <= 1:
+        return ""
+    buffer = ctypes.create_string_buffer(size)
+    function(*args, buffer, size)
+    return buffer.raw[: size - 1].decode(encoding, errors="replace")
+
+
+def _action_target(pdf, raw, action, result: Extraction, address: str) -> None:
+    """The target of a link or bookmark action: a URI (mailto: names people) or a file path."""
+    if not action:
+        return
+    kind = raw.FPDFAction_GetType(action)
+    if kind == raw.PDFACTION_URI:
+        result.add(address, _narrow(raw.FPDFAction_GetURIPath, pdf.raw, action, encoding="latin-1"), "metadata")
+    elif kind in (raw.PDFACTION_LAUNCH, raw.PDFACTION_REMOTEGOTO, raw.PDFACTION_EMBEDDEDGOTO):
+        result.add(address, _narrow(raw.FPDFAction_GetFilePath, action), "metadata")
+
+
+def _outline(pdf, raw, result: Extraction) -> None:
+    """Bookmarks (outline titles) and their link targets, walked without recursion and without revisiting a node."""
+    import ctypes
+    seen: set[int] = set()
+    stack = [raw.FPDFBookmark_GetFirstChild(pdf.raw, None)]
+    count = 0
+    while stack:
+        bookmark = stack.pop()
+        while bookmark:
+            key = ctypes.cast(bookmark, ctypes.c_void_p).value
+            if key in seen:
+                break
+            seen.add(key)
+            count += 1
+            if count > MAX_BOOKMARKS:
+                result.hold(f"bookmarks {MAX_BOOKMARKS + 1} on", "over-limit")
+                return
+            result.add(f"bookmark {count}", _wide(raw.FPDFBookmark_GetTitle, bookmark), "metadata")
+            _action_target(pdf, raw, raw.FPDFBookmark_GetAction(bookmark), result, f"bookmark {count} link")
+            child = raw.FPDFBookmark_GetFirstChild(pdf.raw, bookmark)
+            if child:
+                stack.append(child)
+            bookmark = raw.FPDFBookmark_GetNextSibling(pdf.raw, bookmark)
+
+
+def _annotations(pdf, page, raw, result: Extraction, number: int, form) -> tuple[int, int]:
+    """Annotation text (comments, notes, rich text, form-field names and values, link targets): read through PDFium's
+    raw API. Returns (pictures in appearance streams, annotations with a visible appearance): the caller renders and
+    OCRs such a page with annotations drawn, or holds it. An appearance PDFium does not draw (Hidden, NoView) is held
+    here: it can carry text or a picture no one would see on the page."""
+    pictures = appearances = 0
+    for i in range(max(raw.FPDFPage_GetAnnotCount(page.raw), 0)):
         annot = raw.FPDFPage_GetAnnot(page.raw, i)
         if not annot:
             continue
+        where = f"page {number} annotation {i + 1}"
         try:
-            for key in (b"Contents", b"T", b"V"):
-                size = raw.FPDFAnnot_GetStringValue(annot, key, None, 0)
-                if size > 2:
-                    buffer = ctypes.create_string_buffer(size)
-                    raw.FPDFAnnot_GetStringValue(annot, key, ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ushort)), size)
-                    value = buffer.raw[: size - 2].decode("utf-16-le", errors="replace")
-                    kind = "metadata" if key == b"T" else "comment"
-                    result.add(f"page {number} annotation {i + 1} {key.decode()}", value, kind)
+            for key in (b"Contents", b"T", b"V", b"RC", b"Subj", b"TU"):
+                value = _wide(raw.FPDFAnnot_GetStringValue, annot, key)
+                if value:
+                    result.add(f"{where} {key.decode()}", value, "metadata" if key == b"T" else "comment")
+            subtype = raw.FPDFAnnot_GetSubtype(annot)
+            if subtype == raw.FPDF_ANNOT_WIDGET and form:
+                # The field's own name and value, also when they sit on a parent field (a widget is often a kid).
+                result.add(f"{where} field name", _wide(raw.FPDFAnnot_GetFormFieldName, form, annot), "metadata")
+                result.add(f"{where} field tooltip", _wide(raw.FPDFAnnot_GetFormFieldAlternateName, form, annot),
+                           "metadata")
+                result.add(f"{where} field value", _wide(raw.FPDFAnnot_GetFormFieldValue, form, annot), "body")
+            if subtype == raw.FPDF_ANNOT_LINK:
+                link = raw.FPDFAnnot_GetLink(annot)
+                if link:
+                    _action_target(pdf, raw, raw.FPDFLink_GetAction(link), result, f"{where} link")
+            objects = max(raw.FPDFAnnot_GetObjectCount(annot), 0)
+            has_appearance = objects > 0 or raw.FPDFAnnot_GetAP(
+                annot, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) > 2
+            if not has_appearance:
+                continue
+            if raw.FPDFAnnot_GetFlags(annot) & _HIDDEN_FLAGS:
+                result.hold(where, "annotation-appearance")
+                continue
+            appearances += 1
+            found, complete = _count_pictures(raw, [raw.FPDFAnnot_GetObject(annot, j) for j in range(objects)])
+            pictures += found
+            if not complete:
+                result.hold(where, "picture-depth")
         finally:
             raw.FPDFPage_CloseAnnot(annot)
+    return pictures, appearances
+
+
+_STREAM = re.compile(rb">>\s*stream\r?\n")
+_XMP_DICT = re.compile(rb"/Type\s*/Metadata\b|/Subtype\s*/XML\b")
+_LENGTH = re.compile(rb"/Length\s+(\d+)(?!\s+\d+\s+R)")
+_FILTER = re.compile(rb"/Filter\s*(\[[^\]]*\]|/\w+)")
+_METADATA_REF = re.compile(rb"/Metadata\s+\d+\s+\d+\s+R")
+
+
+def _xmp_metadata(path: Path, result: Extraction, limits: Limits) -> None:
+    """XMP metadata streams (dc:creator, the edit history, producer notes): PDFium has no API for the catalog's
+    /Metadata stream, so the file is scanned for stream dictionaries of /Type /Metadata or /Subtype /XML (a stream
+    dictionary is never inside a compressed object stream). Unfiltered and FlateDecode streams are read, up to
+    Limits.max_parsed_bytes; any other is held as "xmp-metadata", as is a /Metadata reference with no stream found."""
+    import mmap
+    import zlib
+    from .base import _part_text
+    with open(path, "rb") as handle:
+        if os.fstat(handle.fileno()).st_size == 0:
+            return
+        data = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+    try:
+        found = 0
+        for match in _STREAM.finditer(data):
+            start = match.start()
+            head = data[max(0, start - 8192):start + 2]
+            obj = head.rfind(b" obj")
+            head = head[obj:] if obj >= 0 else head
+            if not _XMP_DICT.search(head):
+                continue
+            found += 1
+            where = f"XMP metadata {found}"
+            body_start = match.end()
+            length = _LENGTH.search(head)
+            if length and body_start + int(length.group(1)) <= len(data):
+                body = data[body_start:body_start + int(length.group(1))]
+            else:
+                end = data.find(b"endstream", body_start)
+                body = data[body_start:end if end >= 0 else len(data)]
+            filters = _FILTER.search(head)
+            names = re.findall(rb"/(\w+)", filters.group(1)) if filters else []
+            if not names:
+                decoded = bytes(body)
+            elif names == [b"FlateDecode"] and b"/Predictor" not in head:
+                try:
+                    inflater = zlib.decompressobj()
+                    decoded = inflater.decompress(body, limits.max_parsed_bytes)
+                    if inflater.unconsumed_tail:
+                        result.hold(where, "xmp-metadata")
+                        continue
+                except zlib.error:
+                    result.hold(where, "xmp-metadata")
+                    continue
+            else:
+                result.hold(where, "xmp-metadata")
+                continue
+            if len(decoded) > limits.max_parsed_bytes:
+                result.hold(where, "xmp-metadata")
+                continue
+            result.add(where, _part_text(decoded), "metadata")
+        if not found and _METADATA_REF.search(data):
+            result.hold("XMP metadata", "xmp-metadata")
+    finally:
+        data.close()
 
 
 def _has_attachments(pdf, raw) -> bool:
