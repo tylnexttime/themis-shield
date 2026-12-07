@@ -64,23 +64,67 @@ def main(argv: list[str] | None = None) -> int:
     return status
 
 
-def _package(files: list[str], out: str) -> int:
+def _package(files: list[str], out: str) -> int:  # noqa: C901
+    """Review 4, R4-15: the target is created exclusively before anything is read (an existing file, or one that
+    appears while OCR runs, is never written over); the input is hashed once, before extraction, and the package is
+    refused if the file changed by the time it is written; any OSError is a one-line message and 2; a failed run
+    leaves no file behind."""
+    import hashlib
+    import os
     from pathlib import Path
     from . import FormatError, extract, render
     from .package import build_extract_package, write_zip
     if len(files) != 1:
         print("themis extract --package takes exactly one file", file=sys.stderr)
         return 2
-    target = Path(out)
-    if target.exists():
+    target, source = Path(out), Path(files[0])
+    try:
+        handle = open(target, "xb")
+    except FileExistsError:
         print(f"{out}: already exists; the package is never written over an existing file", file=sys.stderr)
         return 2
-    source = Path(files[0])
-    try:
-        extraction = extract(source)
-    except FormatError as error:
-        print(f"{files[0]}: not read ({error})", file=sys.stderr)
+    except OSError as error:
+        print(f"{out}: cannot be created ({error.strerror or type(error).__name__})", file=sys.stderr)
         return 2
-    target.write_bytes(write_zip(build_extract_package(source.read_bytes(), extraction, render(extraction))))
+    written = False
+    try:
+        try:
+            data = source.read_bytes()
+        except OSError as error:
+            print(f"{files[0]}: cannot be read ({error.strerror or type(error).__name__})", file=sys.stderr)
+            return 2
+        digest, size = hashlib.sha256(data).hexdigest(), len(data)
+        try:
+            extraction = extract(source)
+        except FormatError as error:
+            print(f"{files[0]}: not read ({error})", file=sys.stderr)
+            return 2
+        try:
+            after = hashlib.sha256()
+            with open(source, "rb") as reread:
+                while chunk := reread.read(1 << 20):
+                    after.update(chunk)
+            changed = os.path.getsize(source) != size or after.hexdigest() != digest
+        except OSError:
+            changed = True
+        if changed:
+            print(f"{files[0]}: changed while it was read; no package written", file=sys.stderr)
+            return 2
+        try:
+            handle.write(write_zip(build_extract_package(data, extraction, render(extraction))))
+            handle.close()
+        except OSError as error:
+            print(f"{out}: cannot be written ({error.strerror or type(error).__name__})", file=sys.stderr)
+            return 2
+        written = True
+    finally:
+        if not written:
+            try:
+                handle.close()
+            finally:
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
     print(f"{out}: {len(extraction.surfaces)} surfaces" + ("" if extraction.complete else ", file held: parts not read"))
     return 0 if extraction.complete else 1

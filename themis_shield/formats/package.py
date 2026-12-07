@@ -107,7 +107,9 @@ def build_vet_package(documents: Iterable[Mapping[str, Any]], release: Mapping[s
         surfaces = doc.get("surfaces") if released else None
         manifest_docs.append({
             "document": name, "decision": doc["decision"], "reasons": list(doc["reasons"]),
-            "input_sha256": doc["input_sha256"], "derived_sha256": doc.get("derived_sha256"),
+            # No hash of the input (review 4, R4-02): with the de-identified text beside it, a hash of the original is
+            # an offline oracle (hash a guessed name into the placeholder's place; brute-force a short held text).
+            "derived_sha256": doc.get("derived_sha256"),
             "released": released,
             "surfaces": (len(surfaces) if surfaces is not None else (1 if released else 0)),
             "cut_into_surfaces": surfaces is not None,

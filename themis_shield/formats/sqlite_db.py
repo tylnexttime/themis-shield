@@ -31,10 +31,13 @@ def _q(name: str) -> str:
 
 def extract(path: Path, limits: Limits) -> Extraction:
     result = Extraction("sqlite")
-    for suffix in ("-wal", "-journal", "-shm"):
+    # Fixed addresses, never the sibling's own name: it is the database's file name plus a suffix, and names never
+    # travel (review 4, R4-07).
+    for suffix, address in (("-wal", "write-ahead log beside the database"),
+                            ("-journal", "rollback journal beside the database")):
         sibling = path.with_name(path.name + suffix)
-        if sibling.exists() and sibling.stat().st_size > 0 and suffix != "-shm":
-            result.hold(sibling.name, "residue-uncheckpointed-file")
+        if sibling.exists() and sibling.stat().st_size > 0:
+            result.hold(address, "residue-uncheckpointed-file")
     try:
         con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error:

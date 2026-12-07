@@ -127,8 +127,8 @@ def test_review_lists_each_picture_value_free_and_holds_the_document(tmp_path):
 def test_a_document_resolution_alone_does_not_release_undecided_pictures(tmp_path):
     docs = _release(tmp_path, {"minutes.docx": _docx(CLEAN, {"image1.png": PIC_A})})
     first, _ = _vet(tmp_path, docs, out="first")
-    resolution = {1: {"sha256": _doc(first)["sha256"], "resolution": "release", "by_role": "data custodian",
-                      "note": ""}}
+    resolution = {1: {"sha256": _doc(first)["sha256"], "checked_sha256": _doc(first)["checked_sha256"],
+                      "resolution": "release", "by_role": "data custodian", "note": ""}}
     record, target = _vet(tmp_path, docs, resolutions=resolution, out="second")
     assert _doc(record)["resolution"]["resolution"] == "release"
     assert record["part3_run"]["unresolved_asks"] == [1] and _derived(target) is None
@@ -143,8 +143,8 @@ def test_clear_and_withhold_by_sha256_release_the_document(tmp_path):
         (SHA_A, "clear", "data custodian"), (SHA_B, "withhold", "data custodian")]
     derived = _derived(target)
     assert CLEAN in derived
-    assert f"⟦IMG:{SHA_B[:4]}⟧ picture withheld" in derived
-    assert f"IMG:{SHA_A[:4]}" not in derived                 # a cleared picture is not marked as withheld
+    assert "⟦IMG:2⟧ picture withheld" in derived            # markers are numbered as the record lists the pictures
+    assert "IMG:1" not in derived                           # a cleared picture is not marked as withheld
     assert "parts not read" not in derived                   # both holds are settled by the decisions
     assert vetting.WITHHELD_SENTINEL not in derived
     # The document's identity is the file as read, not the decisions: it does not change between runs.
@@ -184,10 +184,10 @@ def test_block_withholds_every_picture_and_releases_the_text_without_a_person(tm
     assert [(p["decision"], p["by_role"]) for p in doc["pictures"]] == [("withhold", "mode:block")] * 2
     derived = _derived(target)
     assert CLEAN in derived and derived.count("picture withheld") == 2
-    assert f"⟦IMG:{SHA_A[:4]}⟧" in derived and f"⟦IMG:{SHA_B[:4]}⟧" in derived
+    assert "⟦IMG:1⟧" in derived and "⟦IMG:2⟧" in derived
     # A standalone picture: nothing but the marker is released.
     assert _doc(record, 2)["decision"] == "RELEASE"
-    assert f"⟦IMG:{SHA_B[:4]}⟧ picture withheld" in _derived(target, 2)
+    assert "⟦IMG:1⟧ picture withheld" in _derived(target, 2)
     assert record["status"] == "ready-for-review" and record["part3_run"]["gate"]["pictures"]["applied"] == "block"
 
 
@@ -238,7 +238,7 @@ def test_a_withheld_pictures_text_is_not_released_and_not_in_the_record(tmp_path
         assert _doc(record)["decision"] == "RELEASE"
         derived = _derived(target)
         assert "Ravi" not in derived and "Example" not in derived
-        assert f"⟦IMG:{sha[:4]}⟧ picture withheld" in derived
+        assert "⟦IMG:1⟧ picture withheld" in derived
         text = _record_text(target)
         assert "Ravi" not in text and "Example" not in text and "image1" not in text
 

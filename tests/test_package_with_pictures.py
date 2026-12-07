@@ -66,8 +66,9 @@ def test_a_packaged_run_with_pictures_in_each_mode(tmp_path, mode, decisions, re
     assert any(s["text"] == CLEAN for s in surfaces)
     withheld = [sha for sha, d in (decisions or {}).items() if d == "withhold"] if mode != "block" else [SHA_A, SHA_B]
     for sha in withheld:
-        assert f"⟦IMG:{sha[:4]}⟧ picture withheld" in members["clean.md"]
-        assert not any(f"IMG:{sha[:4]}" in s["text"] for s in surfaces)   # a marker is no surface of the file
+        number = 1 if sha == SHA_A else 2                    # numbered as the record lists the pictures
+        assert f"⟦IMG:{number}⟧ picture withheld" in members["clean.md"]
+        assert not any(f"IMG:{number}" in s["text"] for s in surfaces)   # a marker is no surface of the file
     # Nothing about a picture but its marker: no sha256, no size, no reason in the package.
     for sha in (SHA_A, SHA_B):
         assert sha not in everything
@@ -85,7 +86,7 @@ def test_a_withheld_pictures_text_is_in_no_member_of_the_package(tmp_path, mode,
     assert json.loads(members["manifest.json"])["documents"][0]["released"] is True
     everything = _everything(members)
     assert DRAWN_NAME not in everything and "Signed by" not in everything
-    assert f"⟦IMG:{sha[:4]}⟧ picture withheld" in members["clean.md"]
+    assert "⟦IMG:1⟧ picture withheld" in members["clean.md"]
 
 
 @needs_ocr

@@ -483,9 +483,31 @@ def read_text(path: Path, limits: Limits, result: "Extraction | None" = None) ->
     text, damaged = decode_text_checked(read_bytes_parsed(path, limits))
     if damaged and result is not None:
         result.hold("text", "text-encoding-damaged")
-    if result is not None and "data:image/" in text:
+    if result is not None and embedded_picture(text):
         result.hold("text (embedded picture as a data: URI)", "embedded-picture")
     return text
+
+
+# A picture carried as text (review 4, R4-03): a data: URI whatever its case or line breaks, a base64 run that starts
+# like a PNG, JPEG, GIF, WebP or BMP, or a hex dump that does. It is no picture unit (nobody can clear or withhold it
+# alone), so the document holds for a person, or blocks in block mode.
+_COMPACT = re.compile(r"\s+")
+_NOT_BASE64 = re.compile(r"[^0-9A-Za-z+/=]+")
+_NOT_HEX = re.compile(r"[^0-9A-Fa-f]+")
+_DATA_URI = re.compile(r"data:image/", re.IGNORECASE)
+# Base64 is case-sensitive: matched on the text with everything outside its alphabet removed (quotes, commas and line
+# breaks between the pieces of a picture split over a JSON list or a wrapped URI no longer hide it).
+_BASE64_IMAGE = re.compile(
+    r"(?:iVBORw0KGgo|/9j/[0-9A-Za-z+/]|R0lGOD[lh]|UklGR[0-9A-Za-z+/]{4}XRUJQ|Qk[0-9A-Za-z+/]{2}AAAAAAA)"
+    r"[0-9A-Za-z+/=]{60}")
+_HEX_IMAGE = re.compile(r"(?:89504e470d0a1a0a|ffd8ffe[0-9a-f]|474946383[79]61)[0-9a-f]{60}", re.IGNORECASE)
+
+
+def embedded_picture(text: str) -> bool:
+    """Whether a text carries a picture in text form, whatever its case, line breaks or the punctuation between its
+    pieces."""
+    return bool(_DATA_URI.search(_COMPACT.sub("", text)) or _BASE64_IMAGE.search(_NOT_BASE64.sub("", text))
+                or _HEX_IMAGE.search(_NOT_HEX.sub("", text)))
 
 
 def _bomless_utf16(data: bytes) -> str | None:
@@ -595,7 +617,8 @@ def render_package_with_layout(extraction: Extraction, *, decided=frozenset(), w
             if surface.picture not in marked:
                 marked.add(surface.picture)
                 pieces.append((None, "sep", "\n"))
-                pieces.append((None, "marker", f"[{surface.address}] (picture)\n{marker(surface.picture)}"))
+                # Only the marker: the address (a part name chosen by whoever made the file) never travels (R4-09).
+                pieces.append((None, "marker", marker(surface.picture)))
             continue
         pieces.append((None, "sep", "\n"))
         pieces.append((index, "address",
@@ -606,7 +629,6 @@ def render_package_with_layout(extraction: Extraction, *, decided=frozenset(), w
     if rest:
         lines = ["=== pictures withheld (never released) ==="]
         for item in rest:
-            lines.append(f"[{item.address}] (picture)")
             lines.append(marker(item.sha256))
         pieces.append((None, "sep", "\n"))
         pieces.append((None, "marker", "\n".join(lines)))

@@ -187,14 +187,7 @@ def extract_image(path: Path, limits: Limits) -> Extraction:
         result.hold("picture", "image-not-decodable", picture)
         return result
     result.hold("picture", "picture-not-checked", picture)
-    try:                           # a multi-page TIFF or an animated GIF: only frame 1 was OCR'd (review 2, R2-23)
-        from PIL import Image
-        with Image.open(path) as image:
-            frames = getattr(image, "n_frames", 1)
-        if frames > 1:
-            result.hold(f"picture frames 2 to {frames}", "picture-frames-not-read", picture)
-    except Exception:
-        result.hold("picture frames", "image-not-decodable", picture)
+    _hold_frames(result, "picture frames", path, picture)
     return result
 
 
@@ -223,8 +216,24 @@ def ocr_embedded_images(archive, result: Extraction, limits: Limits) -> None:
             item.reason = "picture-not-checked"
         except PictureTooLarge:
             item.reason = "image-too-large"
+            continue
         except Exception:
             item.reason = "image-not-decodable"
+            continue
+        _hold_frames(result, f"{item.address} frames", data, item.picture)
+
+
+def _hold_frames(result: Extraction, address: str, data, picture: str | None) -> None:
+    """A multi-page TIFF or an animated GIF: only frame 1 was OCR'd (review 2, R2-23; review 4, R4-16 for pictures
+    inside Office, OpenDocument and Power BI files). ``data`` is the picture's bytes or its path."""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data) as image:
+            frames = getattr(image, "n_frames", 1)
+        if frames > 1:
+            result.hold(f"{address} 2 to {frames}", "picture-frames-not-read", picture)
+    except Exception:
+        result.hold(address, "image-not-decodable", picture)
 
 
 # ------------------------------------------------------------------------------------------------------------------ PDF
@@ -292,6 +301,7 @@ def extract_pdf_here(path: Path, limits: Limits) -> Extraction:  # noqa: C901
             textpage = page.get_textpage()
             text = textpage.get_text_bounded()
             textpage.close()
+            first = len(result.surfaces)       # this page's own surfaces start here (R4-04)
             result.add(f"page {number}", text)
             top = [raw.FPDFPage_GetObject(page.raw, i) for i in range(max(raw.FPDFPage_CountObjects(page.raw), 0))]
             images, complete = _count_pictures(raw, top)
@@ -315,6 +325,7 @@ def extract_pdf_here(path: Path, limits: Limits) -> Extraction:  # noqa: C901
                 continue
             width, height = page.get_size()
             scale = min(RENDER_DPI / 72, math.sqrt(limits.max_image_pixels / max(width * height, 1.0)))
+            picture = None
             if scale < 1.0:                    # below 72 dpi the OCR would only guess: hold, do not render
                 result.hold(where, "page-too-large")
                 page.close()
@@ -322,7 +333,6 @@ def extract_pdf_here(path: Path, limits: Limits) -> Extraction:  # noqa: C901
             try:
                 # Annotations and form fields drawn: a stamp, a signature or a FreeText box shows what it shows.
                 bitmap = page.render(scale=scale, draw_annots=True, may_draw_forms=True)
-                picture = None
                 try:
                     suffix = " (scanned)" if needs_ocr else " pictures" if images else " annotation appearances"
                     pil = bitmap.to_pil()
@@ -341,12 +351,23 @@ def extract_pdf_here(path: Path, limits: Limits) -> Extraction:  # noqa: C901
                     result.hold(where, "picture-not-checked", picture)
             except Exception:          # a page that cannot be rendered or read is held, never a crash
                 result.hold(where, "page-not-rendered")
+            if picture is not None:
+                _tag_page(result, first, picture)
             page.close()
         if _has_attachments(pdf, raw):
             result.hold("embedded files", "embedded-object")
     finally:
         pdf.close()
     return result
+
+
+def _tag_page(result: Extraction, first: int, picture: str) -> None:
+    """A page that is a picture unit: its text layer (visible or invisible, render mode 3: a scanner's searchable
+    layer), its annotations and its links carry the page's sha256 too, so withholding the page withholds everything
+    drawn on it, not only its OCR (review 4, R4-04). Holds are not tagged: a decision on the page does not settle them."""
+    for surface in result.surfaces[first:]:
+        if surface.picture is None:
+            surface.picture = picture
 
 
 def _count_pictures(raw, objects) -> tuple[int, bool]:
