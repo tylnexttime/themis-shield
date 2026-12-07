@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import re
 import time
 import zipfile
@@ -776,19 +777,25 @@ NAME_ATTRS = frozenset({
 ELEMENT_ATTRS = {"filter": ("val",), "customWorkbookView": ("name",), "scenario": ("user",)}
 
 
-def sweep_part(root, covered: frozenset, inside: frozenset) -> str:
+def sweep_part(root, covered: frozenset, inside: frozenset, skip=None) -> str:
     """Text and name-carrying attributes of a part that its adapter did not take. ``covered``: tags whose text the
     adapter reads; ``inside``: tags whose whole text (descendants included) the adapter reads. Attributes are always
-    looked at, even inside, since the adapters read text, not attributes."""
+    looked at, even inside, since the adapters read text, not attributes. ``skip``: element -> local attribute names
+    the adapter took itself, tagged with a picture (DD-63: alt text goes with its picture, so no untagged copy here);
+    "#text" in it means the element's whole text (descendants included)."""
     lines: list[str] = []
+    skip = skip or {}
 
     def walk(element, within: bool) -> None:
         check_deadline()
         tag = element.tag if isinstance(element.tag, str) else ""
         local = tag.rsplit("}", 1)[-1]
-        here = within or tag in inside
+        dropped = skip.get(element, ())
+        here = within or tag in inside or "#text" in dropped
         for key, value in element.attrib.items():
             name = key.rsplit("}", 1)[-1]
+            if name in dropped:
+                continue
             if (name in NAME_ATTRS or name in ELEMENT_ATTRS.get(local, ())) and value.strip():
                 lines.append(value.strip())
         if not here and tag not in covered and element.text and element.text.strip():
@@ -803,16 +810,26 @@ def sweep_part(root, covered: frozenset, inside: frozenset) -> str:
 
 
 def sweep_read_parts(archive: zipfile.ZipFile, result: Extraction, covered: frozenset,
-                     inside: frozenset = frozenset(), skip=frozenset()) -> None:
+                     inside: frozenset = frozenset(), skip=frozenset(), exclude=None) -> None:
     """For every XML part the adapter read, one more surface with what the adapter did not take (kind "other"), so a
     value in an element or attribute no adapter looks for is still checked. Each part is parsed once more, at most
-    (the parse limits apply)."""
+    (the parse limits apply). ``exclude(part name, root)``: sweep_part's ``skip`` for that part (DD-63)."""
     for name in sorted(getattr(archive, "read_names", ())):
         if name in skip or _RELS.search(name) or STRUCTURAL_PARTS.search(name) or not _XMLISH.search(name):
             continue
         root = zip_xml(archive, name)
         if root is None:
             continue
-        text = sweep_part(root, covered, inside)
+        text = sweep_part(root, covered, inside, exclude(name, root) if exclude is not None else None)
         if text:
             result.add(f"part {name} (text and names not read above)", text, "other")
+
+
+def member_sha256(archive: zipfile.ZipFile, name: str) -> str:
+    """sha256 of a zip member's bytes, streamed (not marked read): the same value ocr_embedded_images gives the
+    picture unit, so an adapter can tag a picture's alt text before the units exist (DD-63)."""
+    digest = hashlib.sha256()
+    with zipfile.ZipFile.open(archive, name) as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
