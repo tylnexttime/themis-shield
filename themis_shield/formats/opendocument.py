@@ -27,8 +27,10 @@ XLINK = "{http://www.w3.org/1999/xlink}"
 def _alt_links(archive, root, cache: dict) -> dict:
     """svg:title / svg:desc element -> sha256 of the one picture it describes (DEV-DEBT DD-63): the alt text of a
     draw:frame (or of a draw:image itself) goes with the picture its draw:image shows, a Pictures/ part, whose unit
-    has the sha256 of its bytes (ocr_embedded_images). A frame with no picture (a text box, a chart) or with more than
-    one distinct picture keeps its alt text untagged, as before."""
+    has the sha256 of its bytes (ocr_embedded_images). A frame with no picture (a text box, a chart) keeps its alt text
+    untagged, as before. Several pictures (DD-64): a draw:frame's several draw:image children are alternative
+    representations of one image (an SVG and its PNG fallback; ODF 1.2 part 1, draw:frame); a draw:g groups pictures.
+    Either way the alt text is tagged with all of them and follows the most restrictive decision among them."""
     parents = {child: parent for parent in root.iter() for child in parent}
     links = {}
     for node in root.iter():
@@ -37,12 +39,10 @@ def _alt_links(archive, root, cache: dict) -> dict:
         owner = parents.get(node)
         if owner is None:
             continue
-        images = [owner] if owner.tag == DRAW + "image" else (
-            [child for child in owner if child.tag == DRAW + "image"] if owner.tag == DRAW + "frame" else [])
-        shas = {_picture_sha(archive, image.get(XLINK + "href"), cache) for image in images}
+        shas = {_picture_sha(archive, image.get(XLINK + "href"), cache) for image in owner.iter(DRAW + "image")}
         shas.discard(None)
-        if len(shas) == 1:
-            links[node] = shas.pop()
+        if shas:
+            links[node] = shas.pop() if len(shas) == 1 else tuple(sorted(shas))
     return links
 
 

@@ -58,7 +58,19 @@ class Surface:
     text: str
     kind: str = "body"  # body | name | metadata | comment | revision | header | footer | note | hidden | formula
     #                     | schema | alt-text | copy | query | ocr | other (a package part no adapter reads itself)
-    picture: str | None = None  # sha256 of the picture this text was read from (OCR), so it can be withheld with it
+    picture: str | tuple[str, ...] | None = None  # sha256 of the picture this text was read from (OCR) or that it
+    #                     describes (alt text), so it is withheld with it; a tuple for alt text of a drawing that shows
+    #                     several pictures (a group, an SVG and its raster): it follows the most restrictive decision
+    #                     among them (DD-63/DD-64). Read it through picture_shas().
+
+
+def picture_shas(value) -> tuple[str, ...]:
+    """A Surface.picture (None, one sha256, or a tuple of them) as a tuple of sha256s."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(value)
 
 
 @dataclass
@@ -614,12 +626,16 @@ def render_package_with_layout(extraction: Extraction, *, decided=frozenset(), w
     pieces: list[tuple[int | None, str, str]] = [(None, "head", f"=== file ({extraction.format}) ===")]
     marked: set[str] = set()
     for index, surface in enumerate(extraction.surfaces):
-        if surface.picture in withheld:
-            if surface.picture not in marked:
-                marked.add(surface.picture)
-                pieces.append((None, "sep", "\n"))
-                # Only the marker: the address (a part name chosen by whoever made the file) never travels (R4-09).
-                pieces.append((None, "marker", marker(surface.picture)))
+        # Text of several pictures (alt text of a group) is left out if ANY of them is withheld (DD-64); one still
+        # undecided holds the whole document (vetting), so it is released only when every one is cleared.
+        out = [sha for sha in picture_shas(surface.picture) if sha in withheld]
+        if out:
+            for sha in out:
+                if sha not in marked:
+                    marked.add(sha)
+                    pieces.append((None, "sep", "\n"))
+                    # Only the marker: the address (a part name chosen by whoever made the file) never travels (R4-09).
+                    pieces.append((None, "marker", marker(sha)))
             continue
         pieces.append((None, "sep", "\n"))
         pieces.append((index, "address",
