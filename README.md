@@ -860,7 +860,10 @@ time, the evaluation harness as the client:
 - the scheduler admits a load only when both available RAM and commit headroom (commit limit minus committed) are at
   least the entry's `est_ram_gb` plus a 2 GB margin: **12 GB for Qwen4, 11 GB for Gemma 26B**; a loaded server is
   re-checked before every request against the 2 GB margin alone, and a request is refused (its stage fails closed,
-  so the document is blocked, never released) when either falls below it;
+  so the document is blocked, never released) when either falls below it. (Until 09/12/2026 the commit half read
+  free physical RAM again on Windows and measured no commit, DEV-DEBT DD-66; the measurements below were taken then,
+  so the loads at 11.4 to 11.5 GB of free commit were admitted on available RAM alone. With real commit they would
+  have been refused, which is why the fixed pagefile is required.)
 - on that laptop, with the rest of the machine holding 18.7 GB committed, the commit limit was 33.6 GB (a
   system-managed pagefile of 2.2 GB): loads were admitted at 11.4 to 11.5 GB of free commit, then left 2.6 to 3.5
   GB of commit and 0.9 to 1.8 GB of available RAM, too little to run;
