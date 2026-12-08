@@ -1,7 +1,8 @@
 """Resource snapshots and a hardware-only SHA-256 device fingerprint.
 
-Windows psutil.virtual_memory().used is the Windows CommitTotal counter;
-total is CommitLimit on that platform. Physical available remains available.
+On Windows commit (CommitTotal, CommitLimit) is read from GetPerformanceInfo. It was once taken from
+psutil.virtual_memory(), whose used/total are physical on psutil 7 (review 5, R5-01): that measured available RAM
+twice and no commit at all. Physical available remains available.
 Elsewhere commit is unknown: swap usage must not be mislabelled as commit.
 
 DD-35: on a busy machine ``nvidia-smi`` can take longer than a few seconds. A probe that times out is retried with
@@ -107,6 +108,32 @@ def _nvidia_bounded(query: str, gpu_index: int, timeouts) -> str:
     raise _ProbeTimedOut("GPU resource probe timed out")
 
 
+def windows_commit() -> tuple[int, int]:
+    """(CommitTotal, CommitLimit) in bytes from GetPerformanceInfo (psapi), the figures Task Manager shows as
+    "Committed". Raises OSError when the call fails, so the probe fails closed (R5-01)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PerformanceInformation(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("CommitTotal", ctypes.c_size_t), ("CommitLimit", ctypes.c_size_t),
+            ("CommitPeak", ctypes.c_size_t), ("PhysicalTotal", ctypes.c_size_t),
+            ("PhysicalAvailable", ctypes.c_size_t), ("SystemCache", ctypes.c_size_t),
+            ("KernelTotal", ctypes.c_size_t), ("KernelPaged", ctypes.c_size_t),
+            ("KernelNonpaged", ctypes.c_size_t), ("PageSize", ctypes.c_size_t),
+            ("HandleCount", wintypes.DWORD), ("ProcessCount", wintypes.DWORD), ("ThreadCount", wintypes.DWORD),
+        ]
+
+    info = PerformanceInformation()
+    info.cb = ctypes.sizeof(info)
+    if not ctypes.WinDLL("psapi", use_last_error=True).GetPerformanceInfo(ctypes.byref(info), info.cb):
+        raise OSError("GetPerformanceInfo failed")
+    page = info.PageSize
+    if page <= 0 or info.CommitLimit <= 0 or info.CommitTotal > info.CommitLimit * 2:
+        raise OSError("GetPerformanceInfo returned an implausible answer")
+    return info.CommitTotal * page, info.CommitLimit * page
+
+
 class ResourceReader:
     def __init__(self, gpu_index: int = 0, *, probe_timeouts: tuple[float, ...] = DEFAULT_PROBE_TIMEOUTS) -> None:
         if type(gpu_index) is not int or gpu_index < 0:
@@ -122,8 +149,12 @@ class ResourceReader:
             if os.name == "nt":
                 physical_total = psutil._psplatform.cext.virtual_mem()[0]
                 ram_total = physical_total / GIB
-                commit_used = memory.used / GIB
-                commit_limit = memory.total / GIB
+                # Review 5, R5-01: psutil 7's virtual_memory() on Windows is PHYSICAL (total = installed RAM,
+                # used = total - available), so "limit - used" was available RAM again and no commit was measured.
+                # Commit comes from the OS itself.
+                commit_used_bytes, commit_limit_bytes = windows_commit()
+                commit_used = commit_used_bytes / GIB
+                commit_limit = commit_limit_bytes / GIB
             else:
                 ram_total = memory.total / GIB
                 commit_used = commit_limit = None
