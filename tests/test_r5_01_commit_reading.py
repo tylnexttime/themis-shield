@@ -46,6 +46,43 @@ def test_a_failed_os_call_fails_the_probe_closed(no_gpu, monkeypatch):
         ResourceReader()()
 
 
+# ------------------------------------------------------------- both gates hold, each on its own (decided 09/12/2026)
+from types import SimpleNamespace
+
+from themis_shield.inference import NotEnoughMemory
+from themis_shield.runtime.resources import ResourceSnapshot
+from themis_shield.runtime.scheduler import Scheduler
+
+_SCHEDULER = SimpleNamespace(ram_margin_gb=2.0, vram_margin_gb=0.5)
+_ENTRY = SimpleNamespace(external=False, est_vram_gb=4.0, est_ram_gb=8.0, min_vram_gb=6.0)
+
+
+def _snapshot(*, available, commit_used, commit_limit):
+    return ResourceSnapshot(vram_total_gb=8.0, vram_free_gb=8.0, ram_available_gb=available, ram_total_gb=32.0,
+                            ram_used_gb=32.0 - available, commit_used_gb=commit_used, commit_limit_gb=commit_limit)
+
+
+def _check(snapshot, *, warm):
+    Scheduler._check_capacity(_SCHEDULER, _ENTRY, snapshot, warm=warm)
+
+
+@pytest.mark.parametrize("warm, available", [(False, 9.9), (True, 1.9)])
+def test_the_available_ram_gate_still_refuses_with_ample_commit(warm, available):
+    with pytest.raises(NotEnoughMemory, match="available RAM"):
+        _check(_snapshot(available=available, commit_used=10.0, commit_limit=60.0), warm=warm)
+
+
+@pytest.mark.parametrize("warm, headroom", [(False, 9.9), (True, 1.9)])
+def test_the_commit_gate_refuses_on_its_own_with_ample_available_ram(warm, headroom):
+    with pytest.raises(NotEnoughMemory, match="commit headroom"):
+        _check(_snapshot(available=20.0, commit_used=40.0 - headroom, commit_limit=40.0), warm=warm)
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_both_gates_pass_when_both_have_room(warm):
+    _check(_snapshot(available=20.0, commit_used=10.0, commit_limit=40.0), warm=warm)
+
+
 @windows
 def test_the_os_answer_is_plausible():
     used, limit = resources.windows_commit()

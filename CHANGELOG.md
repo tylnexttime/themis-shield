@@ -4,6 +4,14 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## Unreleased
 
+### The scheduler measures commit (09/12/2026, DD-66; decided by the coordinator for Chris, 09/12)
+
+- **On Windows the scheduler now reads real commit** (CommitTotal and CommitLimit from the OS). Before, its
+  "commit headroom" was free physical RAM read a second time (psutil 7), so no commit was checked. The
+  available-RAM gate stays as a separate check. Effect: a cold model load, or a warm request, is refused when commit
+  cannot back it, even with free RAM; a model with an mmap entry may load in mmap mode instead of full. On a 32 GB
+  machine set the fixed pagefile (README, memory requirements) before using the Qwen4 pair.
+
 ### Open gaps closed (08/12/2026, candidate/0.6-next; decisions marked "decided by the coordinator, 08/12")
 
 - **The vetting record holds no hash of original, held or checked content** (DD-62; decided by the coordinator,
