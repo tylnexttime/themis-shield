@@ -4,6 +4,16 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## Unreleased
 
+### A finder prompt version per slot (10/12/2026, opt-in; feat/per-slot-prompt)
+
+- **`[detection] finder_prompt_by_slot` (opt-in)** sets the prompt version for one finder slot by role id, for
+  example `finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }` with `finder_prompt = "v2"`; the same in
+  `configure_finder(prompt_by_slot=...)` and in `eval/run_eval.py --prompt-slot SLOT=VERSION` (repeatable). Absent,
+  nothing changes. An unknown slot or version refuses the start (`CONFIG_INVALID`). With an override, the vetting
+  record's `finder.prompt` is `mixed` (or the one shared version) with `finder.prompt_by_slot`, and evaluation
+  `config.json`, capture manifests and `run.log` record each slot's version. No default changes; no measured result
+  is claimed for a mixed arrangement (still being adjudicated).
+
 ### The scheduler measures commit (09/12/2026, DD-66; decided by the coordinator for Chris, 09/12)
 
 - **On Windows the scheduler now reads real commit** (CommitTotal and CommitLimit from the OS). Before, its

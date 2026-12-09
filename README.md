@@ -849,6 +849,25 @@ the pair, not a guarantee. The profile file explains every value
 change. To speed Qwen4 up, its `engine_args` can enable the model's own multi-token-prediction head
 (`--spec-type draft-mtp --spec-draft-n-max 2`: 35 to 51 tokens/s on our laptop; exact at temperature 0).
 
+**A prompt version per finder slot (opt-in, 0.6 candidate).** `[detection] finder_prompt` sets the version for both
+finders. `finder_prompt_by_slot` lets one slot use another version; slots are named by role id, `gemma4-e4b` (fast)
+and `gemma4-26b-a4b` (thorough), whatever catalogue is behind them, and a slot not named uses `finder_prompt`. For
+example, the fast slot on `v2` and the thorough slot on `v3`:
+
+```toml
+[detection]
+finder_prompt = "v2"
+finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }
+```
+
+Absent or empty, nothing changes: both slots get exactly the prompt they got before. An unknown slot or version
+refuses the start (`CONFIG_INVALID`) and is never replaced by another prompt. With an override set, the vetting
+record's `finder` entry gives `prompt` as `mixed` (or the one version both slots use) and each slot's version under
+`prompt_by_slot`, and the method baseline then says no frozen evaluation covers the configuration. The evaluation
+harness takes the same setting as `--prompt-slot SLOT=VERSION` (repeatable) and records it the same way in
+`config.json`, the capture manifest and `run.log`. A mixed arrangement is opt-in and not the default; this README
+claims no measured result for it, because its measurements are still being adjudicated.
+
 #### Memory requirements of the finder pairs
 
 These apply to both pairs, the default Gemma pair and the opt-in Qwen4 pair (the paragraph after the list says why the

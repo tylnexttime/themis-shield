@@ -14,10 +14,16 @@ Prompt versions (``[detection] finder_prompt``):
 
 The "do not list" items are deployment facts and come from the institution profile (``finder_do_not_flag``), never
 from this code, so the shipped prompt carries no sector-specific terms.
+
+Per-slot override (opt-in, ``[detection.finder_prompt_by_slot]``): one finder slot, named by its role id
+(``gemma4-e4b`` the fast slot, ``gemma4-26b-a4b`` the thorough slot), may use another version than
+``finder_prompt``; a slot not named uses ``finder_prompt``. Absent or empty, nothing changes. An unknown slot or
+version is refused when the setting is applied, never replaced by another prompt.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -81,6 +87,12 @@ PROMPT_VERSIONS = ("v1", "v2", "v3")
 DEFAULT_PROMPT_VERSION = "v2"
 _finder_context = DEFAULT_FINDER_CONTEXT
 _prompt_version = DEFAULT_PROMPT_VERSION
+# The finder slots a per-slot prompt override may name: the role ids (a catalogue profile changes the model behind a
+# role, never the role id).
+FINDER_SLOTS = tuple(model.value for model in FinderModel)
+# What a run record says the prompt was when the slots use different versions.
+MIXED_PROMPT = "mixed"
+_prompt_by_slot: dict[str, str] = {}
 _do_not_flag: tuple[str, ...] | None = None
 
 
@@ -114,6 +126,35 @@ def set_finder_prompt(version: str | None) -> str:
     return _prompt_version
 
 
+def check_prompt_by_slot(overrides) -> dict[str, str]:
+    """Validate a per-slot prompt override (slot role id -> version) without applying it.
+
+    ``None`` or an empty mapping means no override. Anything else must map known slot ids to known versions; an
+    unknown slot or version raises ``ValueError`` (fail closed: never a fallback to another prompt).
+    """
+    if overrides is None:
+        return {}
+    if not isinstance(overrides, Mapping):
+        raise ValueError("invalid finder_prompt_by_slot: expected a table of slot = version")
+    checked: dict[str, str] = {}
+    for slot, version in overrides.items():
+        if slot not in FINDER_SLOTS:
+            raise ValueError(f"unknown finder slot {str(slot)[:60]!r} in finder_prompt_by_slot "
+                             f"(known slots: {', '.join(FINDER_SLOTS)})")
+        if type(version) is not str or version not in PROMPT_VERSIONS:
+            raise ValueError(f"unknown finder prompt version for slot {slot} in finder_prompt_by_slot "
+                             f"(known versions: {', '.join(PROMPT_VERSIONS)})")
+        checked[slot] = version
+    return checked
+
+
+def set_finder_prompt_by_slot(overrides) -> dict[str, str]:
+    """Set the per-slot prompt override at startup; ``None`` or an empty mapping removes it."""
+    global _prompt_by_slot
+    _prompt_by_slot = check_prompt_by_slot(overrides)
+    return dict(_prompt_by_slot)
+
+
 def set_finder_do_not_flag(items) -> tuple[str, ...] | None:
     """Set the deployment's "do not list" items (from the institution profile); ``None`` restores the generic list."""
     global _do_not_flag
@@ -126,17 +167,50 @@ def set_finder_do_not_flag(items) -> tuple[str, ...] | None:
     return _do_not_flag
 
 
-def configure_finder(*, context: str | None = None, prompt_version: str | None = None, do_not_flag=None) -> dict:
-    """Apply all finder prompt settings at once (start-up only)."""
-    return {
+def configure_finder(*, context: str | None = None, prompt_version: str | None = None, do_not_flag=None,
+                     prompt_by_slot=None) -> dict:
+    """Apply all finder prompt settings at once (start-up only).
+
+    ``prompt_by_slot`` (opt-in) maps a slot role id to the version that slot uses instead of ``prompt_version``. It
+    is checked before anything is applied. The result has a ``prompt_by_slot`` key (every slot's version) only when
+    an override is set, so the result without one is what it was before the setting existed.
+    """
+    overrides = check_prompt_by_slot(prompt_by_slot)
+    if prompt_version is not None and prompt_version not in PROMPT_VERSIONS:
+        raise ValueError("unknown finder prompt version")
+    settings = {
         "context": set_finder_context(context) if context is not None else _finder_context,
         "prompt_version": set_finder_prompt(prompt_version),
         "do_not_flag": set_finder_do_not_flag(do_not_flag),
     }
+    if set_finder_prompt_by_slot(overrides):
+        settings["prompt_by_slot"] = finder_prompt_versions()
+    return settings
 
 
-def finder_prompt_version() -> str:
-    return _prompt_version
+def finder_prompt_version(slot: str | None = None) -> str:
+    """The prompt version a slot uses (its override, else ``finder_prompt``); without a slot, ``finder_prompt``."""
+    if slot is None:
+        return _prompt_version
+    if slot not in FINDER_SLOTS:
+        raise ValueError("unknown finder slot")
+    return _prompt_by_slot.get(slot, _prompt_version)
+
+
+def finder_prompt_versions() -> dict[str, str]:
+    """Every slot's prompt version, by role id."""
+    return {slot: finder_prompt_version(slot) for slot in FINDER_SLOTS}
+
+
+def finder_prompt_overridden() -> bool:
+    """Whether a per-slot override is set."""
+    return bool(_prompt_by_slot)
+
+
+def finder_prompt_label() -> str:
+    """The one prompt version every slot uses, or ``MIXED_PROMPT`` when the slots use different versions."""
+    versions = set(finder_prompt_versions().values())
+    return versions.pop() if len(versions) == 1 else MIXED_PROMPT
 
 
 def _join(items) -> str:
@@ -581,7 +655,7 @@ class LLMFinder:
         if type(self.max_tokens) is not int or self.max_tokens < 1:
             raise ValueError("invalid-max-tokens")
         tier = 2 if self.model == FinderModel.E4B else 3
-        version = _prompt_version
+        version = finder_prompt_version(self.model.value)
         entities, seen = [], set()
         for window in (finder_windows(text) if fix_on("finder-windows") else [text]):
             payload = self.client.chat_json(

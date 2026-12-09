@@ -145,9 +145,17 @@ def method_baseline(version: str = __version__, *, typed_enabled: bool = False, 
     notes = []
     if typed_enabled and measured == "off":
         notes.append(f"split {entry['split']} measured the typed tier off only; these figures are that arm")
-    if finder is not None and any(finder.get(k) != v for k, v in EVALUATED_FINDERS.items()):
+    by_slot = finder.get("prompt_by_slot") if finder is not None else None
+    if finder is not None and (
+        any(finder.get(k) != v for k, v in EVALUATED_FINDERS.items())
+        or (by_slot is not None and (not isinstance(by_slot, Mapping)
+                                     or any(v != EVALUATED_FINDERS["prompt"] for v in by_slot.values())))
+    ):
+        prompt = finder.get("prompt")
+        if isinstance(by_slot, Mapping):
+            prompt = f"{prompt}: " + ", ".join(f"{slot} {version}" for slot, version in by_slot.items())
         notes.append("no frozen evaluation covers this finder configuration (catalogue "
-                     f"{finder.get('catalogue')}, prompt {finder.get('prompt')}); every published frozen result used "
+                     f"{finder.get('catalogue')}, prompt {prompt}); every published frozen result used "
                      "the built-in Gemma pair with prompt v2. Nearest published for the Qwen4 pair with prompt v3: "
                      "split S, internal and synthetic, not a frozen exam (SECURITY.md, Known limits)")
     extra = {"notes": notes} if notes else {}
@@ -794,12 +802,18 @@ def _put_markers(derived: str, order: Sequence[int]) -> str | None:
 
 
 def _finder_configuration(router) -> dict:
-    """Which finder pair and prompt this run used (DD-58): the catalogue profile's name, or "built-in"."""
+    """Which finder pair and prompt this run used (DD-58): the catalogue profile's name, or "built-in".
+
+    With the opt-in per-slot override set, "prompt" is the one version every slot used, or "mixed", and
+    "prompt_by_slot" gives each slot's version; without it the record is what it was before the override existed."""
     from .detectors import llm_finder
     settings = getattr(router, "runtime_settings", None)
     catalogue_file = getattr(settings, "catalogue_file", None)
-    return {"catalogue": Path(catalogue_file).stem if catalogue_file else "built-in",
-            "prompt": llm_finder.finder_prompt_version()}
+    record = {"catalogue": Path(catalogue_file).stem if catalogue_file else "built-in",
+              "prompt": llm_finder.finder_prompt_label()}
+    if llm_finder.finder_prompt_overridden():
+        record["prompt_by_slot"] = llm_finder.finder_prompt_versions()
+    return record
 
 
 def _label(finding) -> str:

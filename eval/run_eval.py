@@ -369,6 +369,35 @@ def load_cases(split: str, files: list[str] | None) -> tuple[list[dict], dict[st
 
 
 # --------------------------------------------------------------------------------------------------------------------
+def parse_prompt_slots(values) -> dict[str, str]:
+    """``--prompt-slot SLOT=VERSION`` (repeatable) as {slot role id: version}; checked like the gate's
+    ``[detection.finder_prompt_by_slot]`` (ValueError for a malformed item, a repeated slot, an unknown slot or
+    version)."""
+    from themis_shield.detectors import llm_finder
+
+    slots: dict[str, str] = {}
+    for item in values or ():
+        slot, sep, version = item.partition("=")
+        slot, version = slot.strip(), version.strip()
+        if not sep or not slot or not version:
+            raise ValueError(f"--prompt-slot expects SLOT=VERSION, got {item[:80]!r}")
+        if slot in slots:
+            raise ValueError(f"--prompt-slot names {slot} twice")
+        slots[slot] = version
+    return llm_finder.check_prompt_by_slot(slots)
+
+
+def prompt_fields(base: str, by_slot: dict | None) -> dict:
+    """What run records say about the finder prompt: ``prompt_version`` (the one version every slot used, or "mixed")
+    and, only when a per-slot override is set, ``prompt_by_slot`` (every slot's version). Without an override this is
+    ``{"prompt_version": base}``, as before the override existed."""
+    if not by_slot:
+        return {"prompt_version": base}
+    versions = {slot: by_slot.get(slot, base) for slot in FINDER_IDS}
+    distinct = set(versions.values())
+    return {"prompt_version": distinct.pop() if len(distinct) == 1 else "mixed", "prompt_by_slot": versions}
+
+
 def configure_detection(args) -> dict:
     """Apply the module-level detection settings the gate applies at start-up; return the institution profile."""
     from themis_shield.detectors import llm_finder
@@ -386,6 +415,7 @@ def configure_detection(args) -> dict:
         source = load_profile_json("institution", args.do_not_flag_from, args.profiles_dir)
     finder = llm_finder.configure_finder(
         context=args.finder_context, prompt_version=args.prompt, do_not_flag=source.get("finder_do_not_flag"),
+        prompt_by_slot=parse_prompt_slots(getattr(args, "prompt_slot", None)) or None,
     )
     versions = configure_gate_versions(args)
     typed = configure_typed_args(args)
@@ -588,6 +618,7 @@ def run_detection(args, run_dir: Path, cases: list[dict], log, case_hashes: dict
     from themis_shield.runtime import RuntimeSettings, build_runtime
     from themis_shield.runtime.catalogue import Catalogue
     configured = configure_detection(args)
+    prompt = prompt_fields(configured["finder"]["prompt_version"], configured["finder"].get("prompt_by_slot"))
     use_case = UseCasePolicy("evaluation", (), requires_in_region_inference=False)
     profile = DeploymentProfile("evaluation", "1", (), (use_case,), institution=configured["institution"])
 
@@ -605,7 +636,7 @@ def run_detection(args, run_dir: Path, cases: list[dict], log, case_hashes: dict
         "python": sys.version, "platform": platform.platform(),
         "case_files_sha256": case_hashes or {p.name: sha256_file(p) for p in scorer.SPLIT_FILES[args.split]},
         "rule_packs": configured["rule_packs"], "finder_context": args.finder_context,
-        "prompt_version": args.prompt, "institution_profile": args.institution_profile,
+        **prompt, "institution_profile": args.institution_profile,
         "gate_versions": configured["versions"],
         "finder_settings": {k: (list(v) if isinstance(v, tuple) else v) for k, v in configured["finder"].items()},
         "runtime_settings": {name: str(getattr(settings, name)) for name in settings.__dataclass_fields__},
@@ -643,7 +674,7 @@ def run_detection(args, run_dir: Path, cases: list[dict], log, case_hashes: dict
     else:
         if args.capture_finders:
             capture = FinderCapture(Path(args.capture_finders), identities, {
-                "prompt_version": args.prompt, "finder_context": args.finder_context,
+                **prompt, "finder_context": args.finder_context,
                 "institution_profile": args.institution_profile, "engine_version": config["engine_version"],
                 "case_files_sha256": config["case_files_sha256"], "git_head": config["git_head"],
             })
@@ -826,6 +857,9 @@ def main(argv=None) -> int:
     ap.add_argument("--finder-context", default=DEFAULT_CONTEXT)
     ap.add_argument("--rule-packs", default=DEFAULT_RULE_PACKS)
     ap.add_argument("--prompt", default="v2", help="finder prompt version (v1, v2 or v3)")
+    ap.add_argument("--prompt-slot", action="append", default=None, metavar="SLOT=VERSION",
+                    help="opt-in: one finder slot (role id gemma4-e4b or gemma4-26b-a4b) uses VERSION instead of "
+                         "--prompt; repeatable, e.g. --prompt-slot gemma4-26b-a4b=v3")
     ap.add_argument("--do-not-flag-from", default=None,
                     help="take finder_do_not_flag from this institution profile instead (baseline reproduction)")
     ap.add_argument("--max-tokens", type=int, default=8192)
@@ -868,6 +902,10 @@ def main(argv=None) -> int:
     ap.add_argument("--quasi-id-ask", choices=["on", "off"], default=None,
                     help="v0.2 policy: whether a found QUASI_ID holds the document for ASK (default: the policy's)")
     args = ap.parse_args(argv)
+    try:
+        prompt_slots = parse_prompt_slots(args.prompt_slot)
+    except ValueError as error:
+        ap.error(str(error))
     if not args.runs_dir:
         ap.error("--runs-dir (or THEMIS_EVAL_RUNS) is required")
     runs_dir = Path(args.runs_dir).resolve()
@@ -906,7 +944,10 @@ def main(argv=None) -> int:
         log_file.write(line + "\n")
         log_file.flush()
 
-    log(f"run {args.run_name} split={args.split} prompt={args.prompt} head={git('rev-parse', '--short', 'HEAD')}")
+    prompt = prompt_fields(args.prompt, prompt_slots)
+    by_slot = "".join(f" {slot}={version}" for slot, version in prompt.get("prompt_by_slot", {}).items())
+    log(f"run {args.run_name} split={args.split} prompt={prompt['prompt_version']}{by_slot} "
+        f"head={git('rev-parse', '--short', 'HEAD')}")
     started = time.perf_counter()
     extra = run_detection(args, run_dir, cases, log, case_hashes)
     extra["wall_seconds_total_this_session"] = round(time.perf_counter() - started, 1)

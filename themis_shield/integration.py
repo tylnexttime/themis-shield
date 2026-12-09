@@ -130,14 +130,18 @@ def institution_profile(config: Mapping[str, Any]) -> dict | None:
 
 
 def configure_finder_prompt(config: Mapping[str, Any], institution: Mapping | None) -> dict:
-    """Apply ``[detection] finder_context`` and ``finder_prompt``, and the institution profile's
-    ``finder_do_not_flag`` list (the deployment's own "do not list" items)."""
+    """Apply ``[detection] finder_context`` and ``finder_prompt``, the opt-in per-slot override
+    ``[detection.finder_prompt_by_slot]`` (slot role id = version), and the institution profile's
+    ``finder_do_not_flag`` list (the deployment's own "do not list" items).
+
+    An unknown slot or version in the override raises ``ValueError``, so the start is refused."""
     detection = config.get("detection") or {}
     from .detectors.llm_finder import DEFAULT_FINDER_CONTEXT
     return configure_finder(
         context=detection.get("finder_context") or DEFAULT_FINDER_CONTEXT,
         prompt_version=detection.get("finder_prompt") or None,
         do_not_flag=(institution or {}).get("finder_do_not_flag"),
+        prompt_by_slot=detection.get("finder_prompt_by_slot"),
     )
 
 

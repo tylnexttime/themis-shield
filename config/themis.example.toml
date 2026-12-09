@@ -138,6 +138,18 @@ finder_context = "an organisation"
 # The prompt's "do not list" examples come from the institution profile's
 # finder_do_not_flag list, never from code.
 finder_prompt = "v2"
+# Opt-in (0.6 candidate), off unless set: a different prompt version for one
+# finder slot. Slots are named by role id: gemma4-e4b (fast) and
+# gemma4-26b-a4b (thorough), whatever catalogue is behind them. A slot not
+# named uses finder_prompt. An unknown slot or version refuses the start
+# (CONFIG_INVALID); it never falls back to another prompt. Vetting records and
+# evaluation runs then give "prompt" as "mixed" (or the one version both slots
+# use) and every slot's version under "prompt_by_slot". No measured result is
+# claimed for any mixed arrangement: measurements are still being adjudicated.
+# Example, fast slot on v2 (from finder_prompt) and thorough slot on v3:
+# finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }
+# (A [detection.finder_prompt_by_slot] table works too, placed after the last
+# plain [detection] key.)
 # Allow-list facts about your own organisation (never personal data).
 # The shipped "harbourline-demo" profile shows the format.
 institution_profile = ""

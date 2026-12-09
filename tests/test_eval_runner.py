@@ -391,3 +391,94 @@ def test_replayed_run_records_the_canary_in_config(tmp_path, monkeypatch):
         from themis_shield.detectors.rules import set_rule_packs
         llm_finder.configure_finder()
         set_rule_packs(None)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# 0.6 candidate: --prompt-slot, the opt-in per-slot finder prompt version
+# --------------------------------------------------------------------------------------------------------------------
+def test_prompt_slot_values_parse_and_fail_closed():
+    assert run_eval.parse_prompt_slots(None) == {} and run_eval.parse_prompt_slots([]) == {}
+    assert run_eval.parse_prompt_slots(["gemma4-26b-a4b=v3"]) == {"gemma4-26b-a4b": "v3"}
+    assert run_eval.parse_prompt_slots(["gemma4-e4b=v2", "gemma4-26b-a4b = v3"]) == {
+        "gemma4-e4b": "v2", "gemma4-26b-a4b": "v3"}
+    for bad in (["gemma4-26b-a4b"], ["=v3"], ["gemma4-26b-a4b="], ["gemma4-e2b=v3"], ["gemma4-e4b=v4"],
+                ["gemma4-e4b=v2", "gemma4-e4b=v3"]):
+        with pytest.raises(ValueError):
+            run_eval.parse_prompt_slots(bad)
+
+
+def test_prompt_fields_are_unchanged_without_an_override_and_honest_with_one():
+    assert run_eval.prompt_fields("v2", None) == {"prompt_version": "v2"}
+    assert run_eval.prompt_fields("v3", {}) == {"prompt_version": "v3"}
+    assert run_eval.prompt_fields("v2", {"gemma4-26b-a4b": "v3"}) == {
+        "prompt_version": "mixed", "prompt_by_slot": {"gemma4-e4b": "v2", "gemma4-26b-a4b": "v3"}}
+    assert run_eval.prompt_fields("v2", {"gemma4-e4b": "v3", "gemma4-26b-a4b": "v3"}) == {
+        "prompt_version": "v3", "prompt_by_slot": {"gemma4-e4b": "v3", "gemma4-26b-a4b": "v3"}}
+
+
+@pytest.mark.parametrize("value", ["gemma4-e2b=v3", "gemma4-e4b=v9", "gemma4-e4b"])
+def test_a_bad_prompt_slot_stops_the_run_before_anything_is_written(tmp_path, value):
+    with pytest.raises(SystemExit) as stopped:
+        run_eval.main(["--split", "dev", "--run-name", "x", "--runs-dir", str(tmp_path), "--prompt-slot", value])
+    assert stopped.value.code == 2 and not (tmp_path / "x").exists()
+
+
+def test_configure_detection_applies_the_prompt_slots():
+    from themis_shield.detectors import llm_finder
+    args = Namespace(rule_packs=run_eval.DEFAULT_RULE_PACKS, institution_profile=run_eval.DEFAULT_PROFILE,
+                     profiles_dir=None, do_not_flag_from=None, finder_context=run_eval.DEFAULT_CONTEXT, prompt="v2",
+                     prompt_slot=["gemma4-26b-a4b=v3"], gate_version=None, detection_version=None,
+                     policy_version=None, detection_fixes=None, quasi_id_ask=None, typed="off", typed_families=None,
+                     typed_settings=None, typed_ask_all=False)
+    try:
+        configured = run_eval.configure_detection(args)
+        assert configured["finder"]["prompt_by_slot"] == {"gemma4-e4b": "v2", "gemma4-26b-a4b": "v3"}
+        assert llm_finder.finder_prompt_versions() == {"gemma4-e4b": "v2", "gemma4-26b-a4b": "v3"}
+        args.prompt_slot = None
+        assert "prompt_by_slot" not in run_eval.configure_detection(args)["finder"]
+        assert not llm_finder.finder_prompt_overridden()
+    finally:
+        from themis_shield.detectors.rules import set_rule_packs
+        llm_finder.configure_finder()
+        set_rule_packs(None)
+
+
+def test_a_mixed_run_replays_its_mixed_capture_and_records_each_slots_version(tmp_path, monkeypatch):
+    """End to end through main(): the capture is made with the fast slot on v2 and the thorough slot on v3; a run with
+    --prompt-slot gemma4-26b-a4b=v3 replays it (every prompt hash matches, per slot), records the arrangement in
+    config.json and run.log, and the same capture is refused to a run without the flag."""
+    from themis_shield.detectors import engine, llm_finder
+    from themis_shield.runtime.catalogue import Catalogue
+    from test_canary import CanaryTracer
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr(engine, "tracer_for", lambda targets: CanaryTracer())
+    cases = scorer.load_gold("dev")[:2]
+    llm_finder.configure_finder(
+        context=run_eval.DEFAULT_CONTEXT, prompt_version="v2", prompt_by_slot={"gemma4-26b-a4b": "v3"},
+        do_not_flag=load_profile_json("institution", run_eval.DEFAULT_PROFILE).get("finder_do_not_flag"),
+    )
+    identities = run_eval.finder_identities(Catalogue.load(None))
+    capture = run_eval.FinderCapture(tmp_path / "cap", identities, {})
+    _process(tmp_path, cases, run_eval.RecordingClient(FakeFinder(), capture=capture), "live")
+    capture.close()
+    runs = tmp_path / "runs"
+    argv = ["--split", "dev", "--run-name", "r", "--runs-dir", str(runs), "--ids", ",".join(c["id"] for c in cases),
+            "--replay-finders", str(tmp_path / "cap"), "--prompt-slot", "gemma4-26b-a4b=v3"]
+    try:
+        llm_finder.configure_finder()
+        assert run_eval.main(argv) == 0
+        config = json.loads((runs / "r" / "config.json").read_text())
+        assert config["prompt_version"] == "mixed"
+        assert config["prompt_by_slot"] == {"gemma4-e4b": "v2", "gemma4-26b-a4b": "v3"}
+        assert config["finder_settings"]["prompt_by_slot"] == config["prompt_by_slot"]
+        assert "prompt=mixed gemma4-e4b=v2 gemma4-26b-a4b=v3 " in (runs / "r" / "run.log").read_text()
+        # Without the flag the thorough slot's prompt is v2, whose hash the capture does not hold: refused.
+        with pytest.raises(SystemExit):
+            run_eval.main(argv[:3] + ["r2"] + argv[4:-2])
+        config = json.loads((runs / "r2" / "config.json").read_text())
+        assert config["prompt_version"] == "v2" and "prompt_by_slot" not in config
+    finally:
+        from themis_shield.detectors.rules import set_rule_packs
+        llm_finder.configure_finder()
+        set_rule_packs(None)
