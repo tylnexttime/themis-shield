@@ -23,6 +23,17 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   list or an empty table. Before, each of these gave the default context without a word. Absent or `""` is still
   the default, and a phrase is applied as before.
 
+### A first test set for files (11/12/2026; tests and tools only)
+
+- **`tools/make_file_test_set.py`, `tools/file_test_set_report.py`, `tests/test_file_test_set.py`:** 24 generated,
+  real-looking Word, Excel, PowerPoint and OpenDocument files (12 clean, 12 carrying 68 invented personal values),
+  read through the `themis extract` path. All 68 planted values are extracted; no file is refused or crashes a
+  reader. **9 of the 12 clean files are held** for a person, by ordinary parts: the workbook embedded with a chart, a
+  printer settings part, a picture, a LibreOffice layout cache (6 of 12 leaving pictures aside). The test pins these
+  figures so friction cannot grow unseen. The files are written by the generator, not saved by Office or LibreOffice,
+  so this says which ordinary features hold a harmless file, not how often real files are held (docs/FORMATS.md, "How
+  it is checked"; DD-45 stays open). No product code changed.
+
 ### A finder prompt version per slot (10/12/2026, opt-in; feat/per-slot-prompt)
 
 - **`[detection] finder_prompt_by_slot` (opt-in)** sets the prompt version for one finder slot by role id, for
