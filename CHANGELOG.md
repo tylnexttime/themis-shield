@@ -2,7 +2,7 @@
 
 All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
-## Unreleased
+## 0.6.0 (11/12/2026)
 
 ### A finder prompt version per slot (10/12/2026, opt-in; feat/per-slot-prompt)
 

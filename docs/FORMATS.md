@@ -1,6 +1,6 @@
 # File formats: adapters from files to addressed text surfaces
 
-Status: in candidate 0.6 (branch `candidate/0.6`, 07/12/2026; built on `feat/file-adapters` 06/12/2026, reviewed
+Status: released in 0.6.0 (11/12/2026; built 06/12/2026, reviewed
 for hostile files 07/12/2026), wired into `themis vet` and `themis extract`; not yet in the chat path; not evaluated
 on any test split. Until now themis-shield took text only (pasted text and text attachments). This note says how files become text the gate can check, which formats are
 covered, and what is deliberately not.

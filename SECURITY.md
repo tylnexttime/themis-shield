@@ -1,7 +1,6 @@
 # Security policy
 
-themis-shield is a **preview** (the 0.6 candidate; `themis --version` prints
-0.5.1 until 0.6 is tagged). It is meant for rehearsals on
+themis-shield 0.6.0 is a **preview**. It is meant for rehearsals on
 **synthetic data only**: the gate refuses to start unless
 `[gate] synthetic_only = true`, and that switch is an attestation you make,
 not a detector. Do not put real personal information through it.

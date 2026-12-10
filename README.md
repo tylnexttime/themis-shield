@@ -19,8 +19,8 @@ then does one of three things:
 > advises. Justitia wears a blindfold; Themis doesn't, and that's the point. The gate is the one part that has to see
 > everything. The cloud is the part that ends up blindfolded.
 
-**Status: the 0.6 candidate (branch `candidate/0.6`, not yet tagged), preview.** Until 0.6 is tagged,
-`themis --version` prints **0.5.1**; that is expected. 0.5.0 failed its fresh split (split H); 0.6 adds file reading
+**Status: 0.6.0 (11/12/2026), preview.** `themis --version` prints **0.6.0**.
+0.5.0 failed its fresh split (split H); 0.6 adds file reading
 (`themis vet`, `themis extract`) and an opt-in Qwen4 finder pair, neither evaluated on a fresh split. What comes next,
 and how it will be tested: [docs/ROADMAP.md](docs/ROADMAP.md).
 - **0.5.0 (14/11/2026):** everything since 0.4.0 is development work. **Split H, its fresh test, was run on
@@ -389,17 +389,16 @@ usually do), close games, video and GPU-accelerated browsers, and keep OCR on th
 (`THEMIS_OCR_DEVICE=cpu`, below). `nvidia-smi` shows what is using the card. If too little is free, every document is
 blocked (`not enough memory: free VRAM below model budget`).
 
-**1. Install.** Clone into a short path (for example `C:\themis-shield`). The `--branch` below is the 0.6 candidate;
-once 0.6 is released, use its tag instead.
+**1. Install.** Clone into a short path (for example `C:\themis-shield`). The `--branch` below is the release tag.
 
 ```powershell
-git clone --branch candidate/0.6 https://github.com/tylnexttime/themis-shield C:\themis-shield
+git clone --branch v0.6.0 https://github.com/tylnexttime/themis-shield C:\themis-shield
 cd C:\themis-shield
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,tracer]"   # tracer = PII-Tracer (torch, transformers)
 .\.venv\Scripts\python.exe -m pip install -e ".[ocr]"          # optional: PDFs and text inside pictures
 .\.venv\Scripts\python.exe -m pytest                             # offline test suite, about a minute
-.\.venv\Scripts\themis.exe --version                            # 0.5.1 until 0.6 is tagged
+.\.venv\Scripts\themis.exe --version                            # 0.6.0
 ```
 
 Every command here calls the venv's programs by path. If you activate the venv first (`.\.venv\Scripts\Activate.ps1`),
@@ -871,7 +870,7 @@ the pair, not a guarantee. The profile file explains every value
 change. To speed Qwen4 up, its `engine_args` can enable the model's own multi-token-prediction head
 (`--spec-type draft-mtp --spec-draft-n-max 2`: 35 to 51 tokens/s on our laptop; exact at temperature 0).
 
-**A prompt version per finder slot (opt-in, 0.6 candidate).** `[detection] finder_prompt` sets the version for both
+**A prompt version per finder slot (opt-in, new in 0.6).** `[detection] finder_prompt` sets the version for both
 finders. `finder_prompt_by_slot` lets one slot use another version; slots are named by role id, `gemma4-e4b` (fast)
 and `gemma4-26b-a4b` (thorough), whatever catalogue is behind them, and a slot not named uses `finder_prompt`. For
 example, the fast slot on `v2` and the thorough slot on `v3`:

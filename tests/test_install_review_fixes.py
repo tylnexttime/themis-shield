@@ -95,10 +95,20 @@ def test_dd_59_the_web_app_judges_a_model_by_its_own_engine(tmp_path):
     assert integration._model_available(settings, outside) is False
 
 
-# ------------------------------------------------------------------------------------- DD-60 (guard; the bump is Chris's)
+# ------------------------------------------------------------------------------------- DD-60 (one version everywhere)
 def test_dd_60_the_package_version_agrees_with_pyproject():
     import tomllib
     from themis_shield import __version__
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert project == __version__
+
+
+def test_dd_60_the_readme_status_line_and_security_policy_name_the_package_version():
+    from themis_shield import __version__
+    root = Path(__file__).resolve().parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert f"**Status: {__version__} (" in readme
+    assert f"`themis --version` prints **{__version__}**" in readme
+    assert f"git clone --branch v{__version__} " in readme
+    assert f"themis-shield {__version__}" in (root / "SECURITY.md").read_text(encoding="utf-8")
