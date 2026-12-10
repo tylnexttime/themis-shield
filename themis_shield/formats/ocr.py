@@ -45,6 +45,7 @@ _engine = None
 _engine_lock = threading.Lock()
 # THEMIS_OCR_DEVICE=cpu keeps OCR off the GPU (DirectML picks a GPU adapter itself, which may be the one a local model
 # server is using). Any other value, or unset, means "auto": DirectML when onnxruntime offers it, else the CPU.
+# PDF pages are OCR'd in the capped child, which gets "cpu" when this is unset or blank (pdf_child.child_env).
 OCR_DEVICE_ENV = "THEMIS_OCR_DEVICE"
 
 

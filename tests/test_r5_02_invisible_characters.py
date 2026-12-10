@@ -8,6 +8,7 @@ is cleaned when an adapter adds it (Extraction.add), whatever the format. Every 
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import re
@@ -22,6 +23,9 @@ from themis_shield.formats.pdf_child import _parse
 
 from r5_pdf_builders import PAGE, _pdf
 from test_dd63_alt_text import _run
+
+needs_pdf = pytest.mark.skipif(importlib.util.find_spec("pypdfium2") is None,
+                               reason="PDF extra (pypdfium2) not installed: the field is read by the PDF adapter")
 
 NAME = "Mara Lindahl"                       # the fake finders find and replace this name
 
@@ -47,6 +51,7 @@ def test_a_utf16le_text_string_with_a_byte_order_mark_is_decoded():
     assert ocr._text(b"\xfe\xff" + NAME.encode("utf-16-be")) == NAME      # unchanged
 
 
+@needs_pdf
 @pytest.mark.parametrize("token", [UTF16LE, NUL_LITERAL], ids=["utf16le-bom", "literal-with-nuls"])
 def test_a_widgetless_field_value_reaches_detection_readable(tmp_path, token):
     path = tmp_path / "form.pdf"

@@ -117,6 +117,7 @@ def test_adapters_report_each_picture_as_a_unit_by_sha256_and_size(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------------ review mode
+@needs_ocr
 def test_review_lists_each_picture_value_free_and_holds_the_document(tmp_path):
     docs = _release(tmp_path, {"minutes.docx": _docx(CLEAN, {"image1.png": PIC_A, "image2.png": PIC_B})})
     record, target = _vet(tmp_path, docs)

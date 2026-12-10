@@ -20,6 +20,15 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   non-version) is refused instead of giving `v2`; absent or `""` is still the default. `eval/run_eval.py --resume`,
   and a capture folder reused, now stop when the finder prompt arrangement differs from the one recorded.
 
+### Scanned PDFs are OCR'd on the CPU inside the capped PDF child (10/12/2026; decided by the coordinator)
+
+- **PDF OCR runs on the CPU by default.** PDFs are read in a child process capped at 1,536 MB (DD-53). With DirectML
+  the child's commit reached that cap on one scanned page (1,540 MB; 625 MB on the CPU, measured on Windows,
+  10/12/2026), so every scanned or picture-bearing PDF was refused `pdf-too-costly`. The child now gets
+  `THEMIS_OCR_DEVICE=cpu` when the variable is unset or blank; a value you set is passed through unchanged, and a
+  breach is still a refusal. The cap is not changed. OCR of pictures in the gate's own process keeps its device choice.
+- Tests that need the PDF or OCR extra now skip, with the reason, when it is not installed (5 failed before).
+
 ### The scheduler measures commit (09/12/2026, DD-66; decided by the coordinator for Chris, 09/12)
 
 - **On Windows the scheduler now reads real commit** (CommitTotal and CommitLimit from the OS). Before, its
