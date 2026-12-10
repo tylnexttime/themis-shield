@@ -159,10 +159,70 @@ def test_the_default_device_ocrs_a_scanned_page_inside_the_cap(tmp_path, monkeyp
     e = extract(path)                          # pdf-too-costly here is the failure this test exists for
     text = "\n".join(s.text for s in e.surfaces if s.kind == "ocr")
     assert "Tipene" in text and "diabetes" in text
-    if os.name == "nt":                        # the job's peak commit, read by the parent
-        cap = DEFAULT_LIMITS.max_pdf_child_bytes
-        assert 0 < pdf_child.last_peak_bytes < cap - 16 * 1024 * 1024, (
-            f"child peak {pdf_child.last_peak_bytes / 2**20:.0f} MB of a {cap / 2**20:.0f} MB cap")
+    _assert_headroom()
+
+
+# Pre-release review of 0.6, finding 6. The old bound (the cap less 16 MB) could not fail on its own: a peak that high
+# already makes extract() raise pdf-too-costly on the line before. This one is well under the cap, so a child that
+# still reads the page but has lost its headroom fails here first. Measured by the review on the CPU: 626 MB for the
+# strip, 672 MB for one A4 page, about 800 MB for 6 and for 24 A4 pages.
+HEADROOM_PEAK_BYTES = 1100 * 1024 * 1024
+
+
+def _assert_headroom():
+    if os.name != "nt":                        # the job's peak commit is read by the parent on Windows only
+        return
+    cap, peak = DEFAULT_LIMITS.max_pdf_child_bytes, pdf_child.last_peak_bytes
+    assert HEADROOM_PEAK_BYTES < cap - 256 * 1024 * 1024       # the bound itself stays clear of the cap
+    assert 0 < peak < HEADROOM_PEAK_BYTES, (
+        f"child peak {peak / 2**20:.0f} MB: the page was read, but the headroom under the {cap / 2**20:.0f} MB cap "
+        f"is gone (bound {HEADROOM_PEAK_BYTES / 2**20:.0f} MB)")
+
+
+A4_AT_200_DPI = (1654, 2339)
+A4_PAGES = (       # three different pages, every line invented; the last word of each line is checked
+    ("Intake summary for Mereana Tipene", "Seen by the duty nurse on Tuesday", "Asked about a parking permit",
+     "Follow up booked for the ninth", "Page one ends with the word harbour"),
+    ("Second page of the same referral", "The carer is Tavita Leota", "Prefers a call after four",
+     "Interpreter requested for the visit", "Page two ends with the word lantern"),
+    ("Third page with the discharge notes", "Reviewed by the ward clerk", "Transport arranged for Friday",
+     "No changes to the care plan", "Page three ends with the word orchard"),
+)
+
+
+@needs_pdf_ocr
+def test_the_default_device_ocrs_three_a4_pages_with_headroom_under_the_cap(tmp_path, monkeypatch):
+    """A full page, and more than one: every other OCR test draws the same 1400 x 260 strip. Three scanned A4 pages
+    at 200 dpi, all different, are read in one capped child on the default device, each as its own scanned page, and
+    the child's peak commit keeps its headroom."""
+    from PIL import Image, ImageDraw, ImageFont
+    monkeypatch.delenv(ocr.OCR_DEVICE_ENV, raising=False)
+    try:
+        font = ImageFont.truetype("arial.ttf", 56)
+    except OSError:
+        font = ImageFont.load_default(size=56)
+    pages = []
+    for lines in A4_PAGES:
+        image = Image.new("RGB", A4_AT_200_DPI, "white")
+        draw = ImageDraw.Draw(image)
+        for i, line in enumerate(lines):
+            draw.text((120, 200 + i * 400), line, fill="black", font=font)      # spread down the whole page
+        pages.append(image)
+    path = tmp_path / "three-pages.pdf"
+    pages[0].save(path, "PDF", resolution=200, save_all=True, append_images=pages[1:])
+    pdf_child.last_peak_bytes = 0
+    e = extract(path)                          # pdf-too-costly here means three pages no longer fit
+    scanned = [s for s in e.surfaces if s.kind == "ocr"]
+    assert len(scanned) == 3, [s.address for s in e.surfaces]
+    for surface, lines in zip(scanned, A4_PAGES):          # each page's own words, on its own page, in page order
+        squashed = "".join(surface.text.split()).lower()
+        for line in lines:
+            assert line.split()[-1].lower() in squashed, (surface.address, line)
+    for other, word in ((0, "lantern"), (0, "orchard"), (1, "harbour"), (2, "harbour")):
+        assert word not in scanned[other].text.lower()
+    # Each page that was read is still a picture: held for a person.
+    assert sum(u.reason == "picture-not-checked" for u in e.unreadable) >= 3
+    _assert_headroom()
 
 
 # ------------------------------------------------- the leak check of the forced-GPU test can fail (review finding 5)
