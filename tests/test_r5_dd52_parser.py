@@ -11,6 +11,7 @@ Every PDF is built here by hand; every value is invented.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import zlib
 
@@ -46,6 +47,8 @@ def test_a_long_chain_of_object_streams_holds_the_part(tmp_path):
     assert ("XMP metadata (document catalog)", "xmp-metadata") in _held(_objects(path))
 
 
+@pytest.mark.skipif(importlib.util.find_spec("pypdfium2") is None,
+                    reason="PDF extra (pypdfium2) not installed: extract() refuses every PDF without it")
 def test_a_long_chain_of_object_streams_does_not_refuse_the_pdf(tmp_path):
     path = tmp_path / "chain400.pdf"
     path.write_bytes(_chain_pdf(400))

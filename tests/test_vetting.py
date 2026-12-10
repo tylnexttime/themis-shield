@@ -215,10 +215,13 @@ def test_read_release_marks_non_text_files_unreadable(tmp_path):
     # checked and the part travels as a hold reason, so the document goes to an Operator, never released silently.
     released = read_release(tmp_path / "rel")
     assert released[0] == ("b.csv", None, ("not-utf8-text",))
-    assert released[1][0] == "c.png" and released[1][2] == ("image-not-decodable",)
     assert released[2] == ("sub/a.txt", CLEAN, ())
     with pytest.raises(VettingError):
         read_release(tmp_path / "missing")
+    from themis_shield.formats import ocr
+    if ocr.available() is not None:            # without OCR every picture is held "ocr-unavailable" before decoding
+        pytest.skip("OCR extra not installed: the broken picture is held as ocr-unavailable, not image-not-decodable")
+    assert released[1][0] == "c.png" and released[1][2] == ("image-not-decodable",)
 
 
 def test_load_resolutions_validates_the_file(tmp_path):
