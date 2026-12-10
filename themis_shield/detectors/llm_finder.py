@@ -105,15 +105,19 @@ def _clean_phrase(value: object, limit: int) -> str:
     return value.strip()
 
 
+def _check_context(context: str | None) -> str | None:
+    if context is None:
+        return None
+    try:
+        return _clean_phrase(context, 200)
+    except ValueError:
+        raise ValueError("invalid finder context") from None
+
+
 def set_finder_context(context: str | None) -> str:
     """Set the prompt's source-context phrase at startup; ``None`` restores the default."""
     global _finder_context
-    if context is not None:
-        try:
-            context = _clean_phrase(context, 200)
-        except ValueError:
-            raise ValueError("invalid finder context") from None
-    _finder_context = context or DEFAULT_FINDER_CONTEXT
+    _finder_context = _check_context(context) or DEFAULT_FINDER_CONTEXT
     return _finder_context
 
 
@@ -158,13 +162,16 @@ def set_finder_prompt_by_slot(overrides) -> dict[str, str]:
 def set_finder_do_not_flag(items) -> tuple[str, ...] | None:
     """Set the deployment's "do not list" items (from the institution profile); ``None`` restores the generic list."""
     global _do_not_flag
+    _do_not_flag = _check_do_not_flag(items)
+    return _do_not_flag
+
+
+def _check_do_not_flag(items) -> tuple[str, ...] | None:
     if items is None:
-        _do_not_flag = None
         return None
     if isinstance(items, (str, bytes)) or not isinstance(items, (list, tuple)) or not 1 <= len(items) <= 40:
         raise ValueError("invalid finder do-not-flag list")
-    _do_not_flag = tuple(_clean_phrase(item, 400) for item in items)
-    return _do_not_flag
+    return tuple(_clean_phrase(item, 400) for item in items)
 
 
 def configure_finder(*, context: str | None = None, prompt_version: str | None = None, do_not_flag=None,
@@ -174,10 +181,15 @@ def configure_finder(*, context: str | None = None, prompt_version: str | None =
     ``prompt_by_slot`` (opt-in) maps a slot role id to the version that slot uses instead of ``prompt_version``. It
     is checked before anything is applied. The result has a ``prompt_by_slot`` key (every slot's version) only when
     an override is set, so the result without one is what it was before the setting existed.
+
+    Every setting is checked before any is applied (review of a41f0b9, finding 2), so a refused call leaves the
+    earlier settings exactly in place.
     """
     overrides = check_prompt_by_slot(prompt_by_slot)
     if prompt_version is not None and prompt_version not in PROMPT_VERSIONS:
         raise ValueError("unknown finder prompt version")
+    _check_context(context)
+    _check_do_not_flag(do_not_flag)
     settings = {
         "context": set_finder_context(context) if context is not None else _finder_context,
         "prompt_version": set_finder_prompt(prompt_version),

@@ -158,6 +158,31 @@ def test_unknown_slots_versions_and_shapes_are_refused_and_nothing_is_applied(ov
     assert llm_finder.finder_prompt_versions() == {FAST: "v2", THOROUGH: "v3"}
 
 
+@pytest.mark.parametrize("bad, match", [
+    ({"do_not_flag": "not a list"}, "invalid finder do-not-flag list"),
+    ({"do_not_flag": ["fine", "{brace}"]}, "invalid finder setting"),
+    ({"context": "   "}, "invalid finder context"),
+    ({"prompt_version": "v4"}, "unknown finder prompt version"),
+    ({"prompt_by_slot": {"gemma4-e2b": "v3"}}, "unknown finder slot"),
+])
+def test_a_refused_configure_finder_call_leaves_every_earlier_setting_in_place(bad, match):
+    """Review of a41f0b9, finding 2: before, a bad do-not-flag list was found only after the base version had been
+    applied, leaving base v1 with the old override (fast v1, thorough v3): an arrangement nobody configured."""
+    before = llm_finder.configure_finder(context="a test lab", prompt_version="v2", do_not_flag=["room numbers"],
+                                         prompt_by_slot={THOROUGH: "v3"})
+    calls = {slot: _call(slot) for slot in (FAST, THOROUGH)}
+    good = {"context": "another lab", "prompt_version": "v1", "do_not_flag": ["desk codes"],
+            "prompt_by_slot": {FAST: "v3"}}
+    with pytest.raises(ValueError, match=match):
+        llm_finder.configure_finder(**{**good, **bad})
+    assert llm_finder.finder_prompt_version() == "v2"
+    assert llm_finder.finder_prompt_versions() == {FAST: "v2", THOROUGH: "v3"}
+    # Same calls (messages carry the context and the do-not-flag list), so nothing at all was applied.
+    assert {slot: _call(slot) for slot in (FAST, THOROUGH)} == calls
+    assert before["context"] == "a test lab" and before["do_not_flag"] == ("room numbers",)
+    assert "a test lab" in calls[FAST]["messages"][0]["content"] + calls[FAST]["messages"][-1]["content"]
+
+
 def test_the_error_names_the_known_slots_and_versions():
     with pytest.raises(ValueError, match="gemma4-e4b, gemma4-26b-a4b"):
         llm_finder.check_prompt_by_slot({"gemma4-e2b": "v2"})
