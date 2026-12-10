@@ -34,6 +34,23 @@ _BOOT = ("import sys; sys.path.insert(0, sys.argv[1]); "
 TOO_COSTLY = "pdf-too-costly"
 CAP_UNAVAILABLE = "pdf-cap-unavailable"      # POSIX: the memory limit could not be set, so no child ran
 last_peak_bytes = 0                  # peak job commit of the last child (Windows), for diagnostics
+# OCR in the capped child runs on the CPU unless THEMIS_OCR_DEVICE says otherwise. Measured 10/12/2026 on Windows:
+# DirectML commits about 170 to 190 MB for each new input shape it runs and keeps it, and one scanned page runs
+# several shapes (detection, angle, recognition batches), so the child's job commit reached the 1,536 MB cap and every
+# scanned PDF was refused; on the CPU the same page peaked at 625 MB. The cap stays as it is (DD-53).
+CHILD_OCR_DEVICE = "cpu"
+
+
+def child_env(environ=None) -> dict:
+    """The child's environment: the parent's, without PYTHONPATH (the child runs isolated), and with OCR on the CPU
+    when THEMIS_OCR_DEVICE is unset or blank. A value the user set is passed through unchanged: a user who forces the
+    GPU and breaches the cap gets the same refusal, pdf-too-costly."""
+    from .ocr import OCR_DEVICE_ENV
+    env = dict(os.environ if environ is None else environ)  # THEMIS_OCR_DEVICE and the thread caps pass through
+    env.pop("PYTHONPATH", None)
+    if not env.get(OCR_DEVICE_ENV, "").strip():
+        env[OCR_DEVICE_ENV] = CHILD_OCR_DEVICE
+    return env
 
 
 # ------------------------------------------------------------------------------------------------------------ parent
@@ -45,8 +62,7 @@ def run(path: Path, limits: Limits) -> Extraction:
     request = json.dumps({"path": str(Path(path).resolve()), "limits": dataclasses.asdict(limits),
                           "seconds": seconds}).encode("utf-8")
     command = [sys.executable, "-I", "-c", _BOOT, _PACKAGE_ROOT]
-    env = dict(os.environ)                       # THEMIS_OCR_DEVICE and the thread caps pass through
-    env.pop("PYTHONPATH", None)
+    env = child_env()
     if os.name == "nt":
         stdout, code, breached = _run_windows(command, env, request, limits)
     else:
