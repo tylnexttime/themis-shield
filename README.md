@@ -863,10 +863,10 @@ finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }
 Absent or empty, nothing changes: both slots get exactly the prompt they got before. An unknown slot or version
 refuses the start (`CONFIG_INVALID`) and is never replaced by another prompt. With an override set, the vetting
 record's `finder` entry gives `prompt` as `mixed` (or the one version both slots use) and each slot's version under
-`prompt_by_slot`, and the method baseline then says no frozen evaluation covers the configuration. The evaluation
-harness takes the same setting as `--prompt-slot SLOT=VERSION` (repeatable) and records it the same way in
-`config.json`, the capture manifest and `run.log`. A mixed arrangement is opt-in and not the default; this README
-claims no measured result for it, because its measurements are still being adjudicated.
+`prompt_by_slot`, and, when any slot's version is not `v2`, the method baseline says no frozen evaluation covers the
+configuration. The evaluation harness takes the same setting as `--prompt-slot SLOT=VERSION` (repeatable) and
+records it the same way in `config.json`, the capture manifest and `run.log`. A mixed arrangement is opt-in and not
+the default; this README claims no measured result for it, because its measurements are still being adjudicated.
 
 #### Memory requirements of the finder pairs
 
