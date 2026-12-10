@@ -4,6 +4,16 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
 ## 0.6.0 (11/12/2026)
 
+### Refusals and settings tightened after the pre-release review (11/12/2026)
+
+- **A table the gate does not read refuses the start** (`CONFIG_INVALID`; DD-67). Before, a misspelt table name
+  (`[detections]`, `[Detection]`) was accepted and everything under it was ignored. The gate reads `[gate]`,
+  `[profiles]`, `[markings]`, `[cloud]`, `[register]`, `[runtime]`, `[detection]`, `[policy]`, `[legend]`, `[typed]`,
+  `[hooks]`, `[vault]`, `[capacity]`, `[pictures]`, `[known_miss]`, `[false_positives]`, `[tripwire]` and `[canary]`.
+- **A `[detection]` key written under another table refuses the start** (`CONFIG_INVALID`; DD-67): for example
+  `finder_prompt_by_slot` or `finder_prompt` under `[gate]`, `[profiles]` or `[register]`. Before, it was accepted
+  there and ignored, and the default prompt ran. (`version` and `fixes` are not claimed: `[policy]` has a `version`.)
+
 ### A finder prompt version per slot (10/12/2026, opt-in; feat/per-slot-prompt)
 
 - **`[detection] finder_prompt_by_slot` (opt-in)** sets the prompt version for one finder slot by role id, for

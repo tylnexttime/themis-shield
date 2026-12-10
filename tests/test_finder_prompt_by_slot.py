@@ -228,6 +228,8 @@ def _rehearsal_with(tmp_path, line: str) -> Path:
     ('finder_prompt_by_slot = { gemma4-e2b = "v3" }', "unknown finder slot"),
     ('finder_prompt_by_slot = { gemma4-26b-a4b = "v9" }', "unknown finder prompt version for slot gemma4-26b-a4b"),
     ('finder_prompt_by_slots = { gemma4-26b-a4b = "v3" }', r"unknown \[detection\] settings"),
+    # Pre-release review of 0.6, finding 1: a table name nothing reads (the rest of [detection] falls under it too).
+    ('[detections]\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }', "unknown configuration table"),
 ])
 def test_build_router_refuses_a_bad_override_and_the_start_is_config_invalid(tmp_path, monkeypatch, line, match):
     """Review of a41f0b9, finding 5: the refusal through the start path itself (build_router, which `themis serve`
@@ -333,6 +335,27 @@ def test_the_example_config_leaves_it_off_and_its_commented_example_is_valid():
     ('[detection]\nfinder_prompt = false\n', "unknown finder prompt version"),
     ('[detection]\nfinder_prompt = 0\n', "unknown finder prompt version"),
     ('[detection]\nfinder_prompt = []\n', "unknown finder prompt version"),
+    # Pre-release review of 0.6, finding 1: the six cases that were still accepted (both slots stayed on the default).
+    # A table name nothing reads, beside a good [detection]:
+    ('[detection]\nfinder_prompt = "v2"\n\n[detections]\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n',
+     "unknown configuration table"),
+    ('[detection]\nfinder_prompt = "v2"\n\n[Detection]\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n',
+     "unknown configuration table"),
+    ('[detection]\nfinder_prompt = "v2"\n\n[detections.finder_prompt_by_slot]\ngemma4-26b-a4b = "v3"\n',
+     "unknown configuration table"),
+    # The line written under another table the gate reads:
+    ('[gate]\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n\n[detection]\nfinder_prompt = "v2"\n',
+     r"\[detection\] settings outside the \[detection\] table"),
+    ('[profiles]\ndir = ""\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n\n[detection]\nfinder_prompt = "v2"\n',
+     r"\[detection\] settings outside the \[detection\] table"),
+    ('[register]\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n\n[detection]\nfinder_prompt = "v2"\n',
+     r"\[detection\] settings outside the \[detection\] table"),
+    # The same for an older key, for an array of tables, and for a table that is simply not the gate's.
+    ('[gate]\nfinder_prompt = "v3"\n', r"\[detection\] settings outside the \[detection\] table"),
+    ('[register.finder_prompt_by_slot]\ngemma4-26b-a4b = "v3"\n',
+     r"\[detection\] settings outside the \[detection\] table"),
+    ('[[detections]]\nfinder_prompt = "v3"\n', "unknown configuration table"),
+    ('[detection]\nfinder_prompt = "v2"\n\n[finder]\nprompt = "v3"\n', "unknown configuration table"),
 ])
 def test_a_misspelt_or_misplaced_detection_key_refuses_and_changes_nothing(text, match):
     llm_finder.configure_finder(prompt_version="v1", prompt_by_slot={FAST: "v3"})
@@ -340,6 +363,34 @@ def test_a_misspelt_or_misplaced_detection_key_refuses_and_changes_nothing(text,
         configure_finder_prompt(tomllib.loads(text), None)
     assert llm_finder.finder_prompt_version() == "v1"
     assert llm_finder.finder_prompt_versions() == {FAST: "v3", THOROUGH: "v1"}
+
+
+def test_the_refusal_of_a_table_or_misplaced_key_names_nothing_from_the_file():
+    for text in ('[zz_secret_table_name]\nzz_key = "zz-value"\n',
+                 '[gate]\nfinder_context = "zz-value"\nzz_key = 1\n'):
+        with pytest.raises(ValueError) as caught:
+            configure_finder_prompt(tomllib.loads(text), None)
+        assert "zz" not in str(caught.value)
+        assert classify(caught.value).code == "CONFIG_INVALID"
+
+
+def test_a_top_level_value_that_is_not_a_table_and_a_known_table_are_left_alone():
+    """Only tables are claimed: no behaviour change for a file that worked (a plain top-level key was never read and
+    is still not refused unless it is a [detection] key)."""
+    from themis_shield.integration import CONFIG_TABLES
+    config = {name: {} for name in CONFIG_TABLES}
+    config.update({"title": "a note", "numbers": [1, 2], "empty": []})
+    assert configure_finder_prompt(config, None)["prompt_version"] == "v2"
+
+
+@pytest.mark.parametrize("name", ["themis.example.toml", "rehearsal.example.toml"])
+def test_every_table_the_example_configs_use_or_document_is_one_the_gate_reads(name):
+    import re
+    from themis_shield.integration import CONFIG_TABLES
+    text = (ROOT / "config" / name).read_text(encoding="utf-8")
+    assert set(tomllib.loads(text)) <= CONFIG_TABLES  # the shipped files hold tables only
+    headers = {match.split(".")[0] for match in re.findall(r"(?m)^(?:# )?\[([a-z_.]+)\]\s*$", text)}
+    assert {"gate", "detection"} <= headers <= CONFIG_TABLES
 
 
 def test_an_absent_or_empty_finder_prompt_is_still_the_default():

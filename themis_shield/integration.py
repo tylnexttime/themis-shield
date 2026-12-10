@@ -140,14 +140,35 @@ DETECTION_KEYS = frozenset({
 # [detection] keys refused at the top level of the file (written above every table header, TOML puts them there and
 # nothing reads them). "version" and "fixes" are left out: as top-level names they are too generic to claim.
 DETECTION_ONLY_KEYS = DETECTION_KEYS - {"version", "fixes"}
+# Every top-level table the gate reads, and where: gate (build_router; startup.check_config), profiles (profiles_dir),
+# markings (configure_markings), cloud (cloud_settings), register (build_router; catalogues.cli), runtime
+# (runtime_settings), detection (above), policy (configure_versions), legend (configure_legend_settings), typed
+# (configure_typed_tier), hooks (hooks_policy), vault (build_router; vetting; catalogues), capacity (build_router),
+# pictures (vetting.main), known_miss, false_positives and tripwire (catalogues.gate.settings), canary
+# (canary.configure). A table under any other name is read by nothing.
+CONFIG_TABLES = frozenset({
+    "gate", "profiles", "markings", "cloud", "register", "runtime", "detection", "policy", "legend", "typed", "hooks",
+    "vault", "capacity", "pictures", "known_miss", "false_positives", "tripwire", "canary",
+})
+
+
+def _is_table(value: Any) -> bool:
+    """A TOML table (``[name]``) or array of tables (``[[name]]``)."""
+    return isinstance(value, Mapping) or (
+        isinstance(value, list) and bool(value) and all(isinstance(item, Mapping) for item in value))
 
 
 def check_detection_settings(config: Mapping[str, Any]) -> None:
-    """Refuse an unknown ``[detection]`` key, or a ``[detection]`` key written at the top level of the file.
+    """Refuse an unknown ``[detection]`` key, a ``[detection]`` key written anywhere else, or a table nothing reads.
 
     Review of a41f0b9, finding 1: a misspelt key (``finder_prompt_by_slots``) was ignored without a word and the
     default prompt ran; refused now, like [markings], [policy], [legend], [typed], [hooks] and [runtime] (DD-56)
-    (CONFIG_INVALID at start-up)."""
+    (CONFIG_INVALID at start-up).
+
+    Pre-release review of 0.6, finding 1: the same line under a misspelt table name (``[detections]``,
+    ``[Detection]``) or under another table (``[gate]``, ``[profiles]``, ``[register]``) was still ignored. Refused
+    now: any top-level table whose name is not in CONFIG_TABLES, and any DETECTION_ONLY_KEYS name as a key of another
+    top-level table. The messages name no value and no name taken from the file."""
     section = config.get("detection") or {}
     if not isinstance(section, Mapping):
         raise ValueError("invalid [detection] section")
@@ -155,6 +176,11 @@ def check_detection_settings(config: Mapping[str, Any]) -> None:
         raise ValueError("unknown [detection] settings")
     if set(config) & DETECTION_ONLY_KEYS:
         raise ValueError("[detection] settings outside the [detection] table")
+    for name, table in config.items():
+        if name not in CONFIG_TABLES and _is_table(table):
+            raise ValueError("unknown configuration table")
+        if name != "detection" and isinstance(table, Mapping) and set(table) & DETECTION_ONLY_KEYS:
+            raise ValueError("[detection] settings outside the [detection] table")
 
 
 def configure_finder_prompt(config: Mapping[str, Any], institution: Mapping | None) -> dict:
