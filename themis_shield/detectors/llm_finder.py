@@ -122,7 +122,10 @@ def set_finder_context(context: str | None) -> str:
 
 
 def set_finder_prompt(version: str | None) -> str:
-    """Select the prompt version at startup; ``None`` restores the default."""
+    """Select the prompt version at startup; ``None`` restores the default.
+
+    This sets the base version only: it does not clear a per-slot override (``set_finder_prompt_by_slot``), so a slot
+    the override names keeps its own version. ``configure_finder`` without ``prompt_by_slot`` does clear it."""
     global _prompt_version
     if version is not None and version not in PROMPT_VERSIONS:
         raise ValueError("unknown finder prompt version")

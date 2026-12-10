@@ -183,6 +183,16 @@ def test_a_refused_configure_finder_call_leaves_every_earlier_setting_in_place(b
     assert "a test lab" in calls[FAST]["messages"][0]["content"] + calls[FAST]["messages"][-1]["content"]
 
 
+def test_set_finder_prompt_alone_keeps_the_override_and_configure_finder_clears_it():
+    """Review of a41f0b9, finding 3: the behaviour set_finder_prompt's docstring now states."""
+    llm_finder.configure_finder(prompt_version="v2", prompt_by_slot={THOROUGH: "v3"})
+    llm_finder.set_finder_prompt("v1")
+    assert llm_finder.finder_prompt_versions() == {FAST: "v1", THOROUGH: "v3"}
+    assert "does not clear a per-slot override" in llm_finder.set_finder_prompt.__doc__
+    llm_finder.configure_finder(prompt_version="v1")
+    assert llm_finder.finder_prompt_versions() == {FAST: "v1", THOROUGH: "v1"}
+
+
 def test_the_error_names_the_known_slots_and_versions():
     with pytest.raises(ValueError, match="gemma4-e4b, gemma4-26b-a4b"):
         llm_finder.check_prompt_by_slot({"gemma4-e2b": "v2"})
