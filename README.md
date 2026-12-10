@@ -427,6 +427,24 @@ once through Anthropic's OpenAI-compatible endpoint and once through the native 
 `-k anthropic-messages` runs one); `THEMIS_LIVE_CLOUD_MODEL` picks the model, and the options are listed at the top of
 the file.
 
+**The suite in three OCR device configurations.** A release candidate's suite is run three times, one after another,
+because OCR behaves differently in each (`pytest -rs` lists every skip with its reason):
+
+- **Default** (`THEMIS_OCR_DEVICE` not set): everything runs. PDF OCR inside the capped child runs on the CPU, and
+  `tests/test_ocr_in_capped_child.py` asserts that a scanned page is read there within the cap.
+  `tests/test_forced_gpu_ocr_fails_closed.py` is skipped (no GPU device forced).
+- **`THEMIS_OCR_DEVICE=cpu`**: the same, with OCR in the gate's own process on the CPU too.
+- **GPU forced** (`THEMIS_OCR_DEVICE=dml`, on Windows with DirectML): `tests/test_forced_gpu_ocr_fails_closed.py`
+  runs. It asserts that the capped child either reads a scanned page correctly or refuses it `pdf-too-costly` and
+  nothing else, that a refused PDF is held at the gate (`BLOCK:file-not-read:pdf-too-costly`) with none of its text
+  released, and that the forced value really reached the child. Which of the two happens depends on the machine: on
+  the development laptop (8 GB GPU, DirectML) on 10/12/2026 the child was refused. When it is refused, the tests marked `capped_child_ocr` (they
+  assert a correct reading) are skipped with the reason "GPU OCR forced and refused inside the capped child on this
+  machine (pdf-too-costly)"; when it reads the page, they run.
+
+A green result is always quoted with its configuration ("0 failed, `THEMIS_OCR_DEVICE=cpu`"): a run in one
+configuration says nothing about the others.
+
 **2. Get the engine and the models.** Nothing is bundled; download them from their publishers. By default themis
 looks for:
 

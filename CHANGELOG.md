@@ -28,6 +28,12 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   `THEMIS_OCR_DEVICE=cpu` when the variable is unset or blank; a value you set is passed through unchanged, and a
   breach is still a refusal. The cap is not changed. OCR of pictures in the gate's own process keeps its device choice.
 - Tests that need the PDF or OCR extra now skip, with the reason, when it is not installed (5 failed before).
+- **With the GPU forced (`THEMIS_OCR_DEVICE=dml`) the suite asserts the refusal instead of failing on it** (tests
+  only). `tests/test_forced_gpu_ocr_fails_closed.py` asserts that the capped child reads a scanned page correctly or
+  refuses it `pdf-too-costly`, that a refused PDF is held at the gate with none of its text released, and that the
+  forced value reached the child. The 9 tests that assert a correct reading (marker `capped_child_ocr`) are skipped,
+  with that reason, when a session probe finds the child refused; unset or `cpu`, they run as before. The README says
+  how the suite is run in its three device configurations.
 
 ### The scheduler measures commit (09/12/2026, DD-66; decided by the coordinator for Chris, 09/12)
 
