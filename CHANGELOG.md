@@ -45,7 +45,10 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   the child's commit reached that cap on one scanned page (1,540 MB; 625 MB on the CPU, measured on Windows,
   10/12/2026), so every scanned or picture-bearing PDF was refused `pdf-too-costly`. The child now gets
   `THEMIS_OCR_DEVICE=cpu` unless the variable forces the GPU (`dml` or `gpu`; see the closed list above), and a
-  breach is still a refusal. The cap is not changed. OCR of pictures in the gate's own process keeps its device choice.
+  breach is still a refusal. The cap is not changed (DEV-DEBT DD-70). OCR of pictures in the gate's own process keeps
+  its device choice, **and so keeps the cause**: DirectML there still commits about 170 to 190 MB per new input shape
+  and keeps it, in a process with no cap (inferred from three shapes, not measured over a long run; open as DD-71;
+  `THEMIS_OCR_DEVICE=cpu` avoids it).
 - Tests that need the PDF or OCR extra now skip, with the reason, when it is not installed (5 failed before).
 - **With the GPU forced (`THEMIS_OCR_DEVICE=dml`) the suite asserts the refusal instead of failing on it** (tests
   only). `tests/test_forced_gpu_ocr_fails_closed.py` asserts that the capped child reads a scanned page correctly or

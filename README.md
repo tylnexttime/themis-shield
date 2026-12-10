@@ -427,7 +427,11 @@ process capped at 1,536 MB, and with DirectML that child's memory commit reached
 | anything else (`off`, `none`, a typing mistake) | CPU | CPU |
 
 A value outside the list is treated as `cpu` and the gate says so once per process on stderr (the warning names the
-variable and the four words, never the value). Before 0.6.0 every text except `cpu` meant the GPU. The `ocr` extra
+variable and the four words, never the value). Before 0.6.0 every text except `cpu` meant the GPU. Not fixed in
+0.6.0: in the gate's own process OCR on the GPU (the default when DirectML is there) keeps about 170 to 190 MB of
+memory commit for each new picture size it meets, so a long run over pictures of many sizes may grow until a finder
+load is refused; this is inferred from three sizes, not measured over a long run, and `THEMIS_OCR_DEVICE=cpu` avoids
+it (DEV-DEBT DD-71). The `ocr` extra
 takes about 160 MB of disk (measured on Windows, numpy included).
 
 The suite skips the live cloud test. To run it, put `ANTHROPIC_API_KEY` in your environment and run
