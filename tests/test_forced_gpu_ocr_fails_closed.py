@@ -1,10 +1,10 @@
-"""A GPU device forced for OCR fails closed in the capped PDF child (DECISIONS 10/12/2026, items 6 and 7; the project
-Lead's ruling of 10/12/2026: the forced-GPU suite asserts the refusal instead of failing on it).
+"""A GPU device forced for OCR fails closed in the capped PDF child (the release suite is run in three OCR device
+configurations; decided 10/12/2026: the forced-GPU suite asserts the refusal instead of failing on it).
 
 The invariant: with THEMIS_OCR_DEVICE forcing the GPU, a scanned PDF page in the capped child is either read correctly
 or refused "pdf-too-costly"; never anything else, and a refused PDF is never released. Whether the GPU fits under the
-1,536 MB cap depends on the machine (on the development laptop on 10/12/2026 it did not: 1,540 MB), so either outcome passes
-and nothing here assumes which one a machine gives.
+1,536 MB cap depends on the machine (on the development laptop on 10/12/2026 it did not: 1,540 MB), so either outcome
+passes and nothing here assumes which one a machine gives.
 
 Runs only in the forced-GPU configuration of the suite (THEMIS_OCR_DEVICE=dml, or any value but cpu) with the OCR
 and PDF extras and DirectML present; skipped, with the reason, otherwise. The default device inside the child is

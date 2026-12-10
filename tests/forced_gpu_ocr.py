@@ -1,5 +1,5 @@
 """Shared by tests/conftest.py and tests/test_forced_gpu_ocr_fails_closed.py: whether a GPU device is forced for OCR,
-and one scanned page to put through the capped PDF child (DECISIONS 10/12/2026, items 6 and 7: the suite is run with
+and one scanned page to put through the capped PDF child (decided 10/12/2026: the suite is run with
 the OCR device unset, with THEMIS_OCR_DEVICE=cpu and with the GPU forced). The page is drawn here; values are invented.
 Not a test module (no test_ prefix): pytest does not collect it."""
 
