@@ -275,6 +275,7 @@ class FinderCapture:
             previous = json.loads(manifest_path.read_text(encoding="utf-8"))
             if previous.get("identities") != identities:
                 raise SystemExit("capture folder holds responses from other model identities")
+            check_same_prompt(previous, manifest, f"capture folder {directory.name}")
             manifest["resumed_from"] = previous.get("resumed_from", []) + [previous.get("written_utc")]
         manifest_path.write_text(json.dumps(manifest, indent=1), encoding="utf-8")
         self.identities = identities
@@ -396,6 +397,40 @@ def prompt_fields(base: str, by_slot: dict | None) -> dict:
     versions = {slot: by_slot.get(slot, base) for slot in FINDER_IDS}
     distinct = set(versions.values())
     return {"prompt_version": distinct.pop() if len(distinct) == 1 else "mixed", "prompt_by_slot": versions}
+
+
+def prompt_arrangement(record: dict) -> dict:
+    """The finder prompt arrangement a run's config.json or a capture manifest records: ``prompt_version``,
+    ``prompt_by_slot`` (None without an override) and, where the record has it (config.json), the base version
+    ``finder_settings.prompt_version`` (--prompt)."""
+    arrangement = {"prompt_version": record.get("prompt_version"), "prompt_by_slot": record.get("prompt_by_slot")}
+    finder = record.get("finder_settings")
+    if isinstance(finder, dict) and "prompt_version" in finder:
+        arrangement["base"] = finder["prompt_version"]
+    return arrangement
+
+
+def _describe_prompt(arrangement: dict) -> str:
+    text = str(arrangement["prompt_version"])
+    if isinstance(arrangement.get("prompt_by_slot"), dict):
+        text += " (" + ", ".join(f"{slot}={version}" for slot, version in arrangement["prompt_by_slot"].items()) + ")"
+    if "base" in arrangement:
+        text += f", --prompt {arrangement['base']}"
+    return text
+
+
+def check_same_prompt(previous: dict, current: dict, what: str) -> None:
+    """A resumed run or capture continues only under the finder prompt arrangement it was started with (review of
+    a41f0b9, finding 4): its record names one arrangement, so cases done under another would be recorded wrongly.
+    The base version is compared only when both records hold it (a capture manifest does not)."""
+    before, after = prompt_arrangement(previous), prompt_arrangement(current)
+    if "base" not in before or "base" not in after:
+        before.pop("base", None)
+        after.pop("base", None)
+    if before != after:
+        raise SystemExit(f"{what} was started with finder prompt {_describe_prompt(before)}, not "
+                         f"{_describe_prompt(after)}; resume with the same --prompt and --prompt-slot, or start a "
+                         "new run")
 
 
 def configure_detection(args) -> dict:
@@ -656,6 +691,7 @@ def run_detection(args, run_dir: Path, cases: list[dict], log, case_hashes: dict
     config_path = run_dir / "config.json"
     if config_path.exists():
         previous = json.loads(config_path.read_text(encoding="utf-8"))
+        check_same_prompt(previous, config, f"run {run_dir.name}")
         config["resumed_from"] = previous.get("resumed_from", []) + [previous.get("written_utc")]
     config_path.write_text(json.dumps(config, indent=1), encoding="utf-8")
 

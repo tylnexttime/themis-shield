@@ -482,3 +482,89 @@ def test_a_mixed_run_replays_its_mixed_capture_and_records_each_slots_version(tm
         from themis_shield.detectors.rules import set_rule_packs
         llm_finder.configure_finder()
         set_rule_packs(None)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Review of a41f0b9, finding 4: --resume under another prompt arrangement is refused (run config and capture manifest)
+# --------------------------------------------------------------------------------------------------------------------
+MIXED = {"gemma4-26b-a4b": "v3"}
+
+
+def _run_config(base, slots):
+    return {**run_eval.prompt_fields(base, slots), "finder_settings": {"prompt_version": base}}
+
+
+def test_check_same_prompt_compares_the_whole_arrangement():
+    run_eval.check_same_prompt(_run_config("v2", MIXED), _run_config("v2", MIXED), "run r")
+    run_eval.check_same_prompt(_run_config("v2", None), _run_config("v2", {}), "run r")
+    # A record written before the per-slot setting existed (no prompt_by_slot) resumes as before.
+    run_eval.check_same_prompt({"prompt_version": "v2", "finder_settings": {"prompt_version": "v2"}},
+                               _run_config("v2", None), "run r")
+    both_v3 = {"gemma4-e4b": "v3", "gemma4-26b-a4b": "v3"}
+    for before, after in [
+        (_run_config("v2", MIXED), _run_config("v2", None)),                 # flag dropped
+        (_run_config("v2", None), _run_config("v2", MIXED)),                 # flag added
+        (_run_config("v2", MIXED), _run_config("v2", {"gemma4-e4b": "v3"})),  # another slot
+        (_run_config("v2", None), _run_config("v3", None)),                  # --prompt changed
+        (_run_config("v1", both_v3), _run_config("v2", both_v3)),            # same prompts sent, another base
+        (_run_config("v2", {"gemma4-e4b": "v2"}), _run_config("v2", None)),  # same prompts, override recorded
+    ]:
+        with pytest.raises(SystemExit, match="run r was started with finder prompt .*; resume with the same"):
+            run_eval.check_same_prompt(before, after, "run r")
+    # A capture manifest has no base version: the label and the per-slot versions are compared.
+    run_eval.check_same_prompt(run_eval.prompt_fields("v2", MIXED), run_eval.prompt_fields("v2", MIXED), "capture")
+    with pytest.raises(SystemExit, match=r"capture was started with finder prompt mixed \(gemma4-e4b=v2, "
+                                         r"gemma4-26b-a4b=v3\), not v2;"):
+        run_eval.check_same_prompt(run_eval.prompt_fields("v2", MIXED), run_eval.prompt_fields("v2", None), "capture")
+
+
+def test_a_capture_folder_resumes_only_under_its_prompt_arrangement(tmp_path):
+    folder = tmp_path / "cap"
+    run_eval.FinderCapture(folder, IDENTITIES, run_eval.prompt_fields("v2", MIXED)).close()
+    manifest = (folder / "manifest.json").read_bytes()
+    with pytest.raises(SystemExit, match="capture folder cap was started with finder prompt mixed"):
+        run_eval.FinderCapture(folder, IDENTITIES, run_eval.prompt_fields("v2", None))
+    assert (folder / "manifest.json").read_bytes() == manifest  # left as it was
+    run_eval.FinderCapture(folder, IDENTITIES, run_eval.prompt_fields("v2", MIXED)).close()
+    resumed = json.loads((folder / "manifest.json").read_text())
+    assert len(resumed["resumed_from"]) == 1 and resumed["prompt_by_slot"]["gemma4-26b-a4b"] == "v3"
+
+
+def test_a_resumed_run_under_another_prompt_arrangement_is_refused(tmp_path, monkeypatch):
+    """End to end through main() (replayed, no model): a mixed run resumed without --prompt-slot stops before anything
+    is written, and its config.json still says mixed; resumed with the same flag it continues."""
+    from themis_shield.detectors import engine, llm_finder
+    from themis_shield.runtime.catalogue import Catalogue
+    from test_canary import CanaryTracer
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr(engine, "tracer_for", lambda targets: CanaryTracer())
+    cases = scorer.load_gold("dev")[:2]
+    llm_finder.configure_finder(
+        context=run_eval.DEFAULT_CONTEXT, prompt_version="v2", prompt_by_slot=MIXED,
+        do_not_flag=load_profile_json("institution", run_eval.DEFAULT_PROFILE).get("finder_do_not_flag"),
+    )
+    capture = run_eval.FinderCapture(tmp_path / "cap", run_eval.finder_identities(Catalogue.load(None)), {})
+    _process(tmp_path, cases, run_eval.RecordingClient(FakeFinder(), capture=capture), "live")
+    capture.close()
+    runs = tmp_path / "runs"
+    argv = ["--split", "dev", "--run-name", "r", "--runs-dir", str(runs), "--ids", ",".join(c["id"] for c in cases),
+            "--replay-finders", str(tmp_path / "cap"), "--prompt-slot", "gemma4-26b-a4b=v3"]
+    try:
+        llm_finder.configure_finder()
+        assert run_eval.main(argv) == 0
+        config_path = runs / "r" / "config.json"
+        written = config_path.read_bytes()
+        predictions = (runs / "r" / "predictions.jsonl").read_bytes()
+        with pytest.raises(SystemExit, match=r"run r was started with finder prompt mixed \(gemma4-e4b=v2, "
+                                             r"gemma4-26b-a4b=v3\), --prompt v2, not v2, --prompt v2"):
+            run_eval.main(argv[:-2] + ["--resume"])
+        assert config_path.read_bytes() == written
+        assert (runs / "r" / "predictions.jsonl").read_bytes() == predictions
+        assert run_eval.main(argv + ["--resume"]) == 0
+        config = json.loads(config_path.read_text())
+        assert config["prompt_version"] == "mixed" and len(config["resumed_from"]) == 1
+    finally:
+        from themis_shield.detectors.rules import set_rule_packs
+        llm_finder.configure_finder()
+        set_rule_packs(None)
