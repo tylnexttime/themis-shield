@@ -15,9 +15,9 @@ fixture below pins Europe/Lisbon for every test so results do not depend on
 the host or the shipped UTC default.
 
 Tests marked ``capped_child_ocr`` need the capped PDF child to render and OCR a page. With a GPU device forced
-(``THEMIS_OCR_DEVICE`` set to anything but ``cpu``) one session probe asks the child to OCR a scanned page; if the
+(``THEMIS_OCR_DEVICE`` set to ``dml`` or ``gpu``) one session probe asks the child to OCR a scanned page; if the
 child is refused (``pdf-too-costly``) those tests are skipped with that reason, and the refusal itself is asserted in
-tests/test_forced_gpu_ocr_fails_closed.py. Unset or ``cpu``, nothing about them changes.
+tests/test_forced_gpu_ocr_fails_closed.py. With any other value, or unset, nothing about them changes.
 """
 
 from __future__ import annotations

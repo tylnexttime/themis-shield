@@ -6,7 +6,7 @@ or refused "pdf-too-costly"; never anything else, and a refused PDF is never rel
 1,536 MB cap depends on the machine (on the development laptop on 10/12/2026 it did not: 1,540 MB), so either outcome
 passes and nothing here assumes which one a machine gives.
 
-Runs only in the forced-GPU configuration of the suite (THEMIS_OCR_DEVICE=dml, or any value but cpu) with the OCR
+Runs only in the forced-GPU configuration of the suite (THEMIS_OCR_DEVICE=dml, or gpu) with the OCR
 and PDF extras and DirectML present; skipped, with the reason, otherwise. The default device inside the child is
 covered by test_ocr_in_capped_child.py. Every value is invented."""
 
@@ -30,7 +30,7 @@ from router_fakes import NOW, Finders, harness
 
 _MISSING = pdf_ocr_missing()
 pytestmark = [
-    pytest.mark.skipif(forced_device() is None, reason="THEMIS_OCR_DEVICE is unset, blank or cpu: no GPU device is "
+    pytest.mark.skipif(forced_device() is None, reason="THEMIS_OCR_DEVICE does not say dml or gpu: no GPU device is "
                                                        "forced (the forced-GPU suite sets THEMIS_OCR_DEVICE=dml)"),
     pytest.mark.skipif(_MISSING is not None, reason=_MISSING or ""),
     pytest.mark.skipif(not directml_available(), reason="DirectML is not available to ONNX Runtime here: a forced GPU "
@@ -96,7 +96,7 @@ def test_a_scanned_page_is_read_correctly_or_refused_too_costly(child_run):
 
 
 # -------------------------------------------------------------- (c) the forced value reached the child, and selects the GPU
-def test_the_forced_device_reaches_the_child_unchanged_and_selects_directml(child_run):
+def test_the_forced_device_reaches_the_child_and_selects_directml(child_run):
     """So that (a) cannot pass by the child quietly running on the CPU."""
     assert len(child_run.environments) == 1, "exactly one capped child should have been started"
     env = child_run.environments[0]

@@ -1,6 +1,7 @@
 """OCR inside the capped PDF child (finding of 10/12/2026). With DirectML the child's job commit reached the 1,536 MB
-cap and every scanned PDF was refused "pdf-too-costly"; the child now runs OCR on the CPU unless THEMIS_OCR_DEVICE is
-set, and a value the user sets still reaches the child unchanged. Every picture is drawn here; values are invented."""
+cap and every scanned PDF was refused "pdf-too-costly"; the child now runs OCR on the CPU unless THEMIS_OCR_DEVICE
+forces the GPU (dml or gpu). The variable is read from a closed list (pre-release review of 0.6, finding 2): any other
+value means the CPU in both places. Every picture is drawn here; values are invented."""
 
 from __future__ import annotations
 
@@ -21,23 +22,104 @@ def test_the_child_ocrs_on_the_cpu_when_the_device_is_not_set():
     assert pdf_child.child_env({ocr.OCR_DEVICE_ENV: "  "})[ocr.OCR_DEVICE_ENV] == "cpu"   # blank is unset
 
 
-@pytest.mark.parametrize("value", ["auto", "dml", "gpu", " CPU ", "cpu"])
-def test_a_device_the_user_set_reaches_the_child_unchanged(value):
-    assert pdf_child.child_env({ocr.OCR_DEVICE_ENV: value})[ocr.OCR_DEVICE_ENV] == value
+GPU_OFFERED = ["DmlExecutionProvider", "CPUExecutionProvider"]
+SILENT = "silent"            # the value is one of the accepted words: no warning
+WARNED = "warned"            # any other value: the CPU in both places, and one warning
+
+
+@pytest.mark.parametrize("value, device, child, warning", [
+    # unset, blank or auto: the default (the GPU if offered in the gate's own process, the CPU in the capped child)
+    (None, "auto", "cpu", SILENT), ("", "auto", "cpu", SILENT), ("   ", "auto", "cpu", SILENT),
+    ("auto", "auto", "cpu", SILENT), (" AUTO ", "auto", "cpu", SILENT), ('"auto"', "auto", "cpu", SILENT),
+    ('""', "auto", "cpu", SILENT),
+    # cpu: the CPU everywhere
+    ("cpu", "cpu", "cpu", SILENT), (" CPU ", "cpu", "cpu", SILENT), ('"cpu"', "cpu", "cpu", SILENT),
+    ("'cpu'", "cpu", "cpu", SILENT), (' "Cpu" ', "cpu", "cpu", SILENT), ('" cpu "', "cpu", "cpu", SILENT),
+    # dml or gpu: the GPU forced, in the child too
+    ("dml", "gpu", "dml", SILENT), ("DML", "gpu", "dml", SILENT), ("gpu", "gpu", "dml", SILENT),
+    ('"dml"', "gpu", "dml", SILENT), ("'gpu'", "gpu", "dml", SILENT), (" Gpu ", "gpu", "dml", SILENT),
+    # anything else: the CPU in both places (the reviewer's list, and near misses of the quoted form)
+    ("cpuu", "cpu", "cpu", WARNED), ("cpu;", "cpu", "cpu", WARNED), ("none", "cpu", "cpu", WARNED),
+    ("off", "cpu", "cpu", WARNED), ("0", "cpu", "cpu", WARNED), ("false", "cpu", "cpu", WARNED),
+    ('"cpu', "cpu", "cpu", WARNED), ("\"cpu'", "cpu", "cpu", WARNED), ('""cpu""', "cpu", "cpu", WARNED),
+    ("directml", "cpu", "cpu", WARNED), ("cuda", "cpu", "cpu", WARNED), ("dml,cpu", "cpu", "cpu", WARNED),
+    ('""dml""', "cpu", "cpu", WARNED), ("gpu0", "cpu", "cpu", WARNED), ("true", "cpu", "cpu", WARNED),
+])
+def test_the_device_is_read_from_a_closed_list_in_both_places(monkeypatch, capsys, value, device, child, warning):
+    """Pre-release review of 0.6, finding 2. One reading (ocr.ocr_device) for the gate's own process (ocr.use_gpu) and
+    for the capped child (pdf_child.child_env); a value that is not an accepted word never selects the GPU."""
+    monkeypatch.setattr(ocr, "_device_warned", False, raising=False)
+    given = {} if value is None else {ocr.OCR_DEVICE_ENV: value}
+    # The capped child: handed one of two fixed words, never the text the user wrote.
+    env = pdf_child.child_env(given)
+    assert env[ocr.OCR_DEVICE_ENV] == child
+    # The gate's own process.
+    if value is None:
+        monkeypatch.delenv(ocr.OCR_DEVICE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(ocr.OCR_DEVICE_ENV, value)
+    assert ocr.use_gpu(GPU_OFFERED) is (device != "cpu")
+    assert ocr.use_gpu(["CPUExecutionProvider"]) is False
+    assert ocr.ocr_device(given) == device
+    # The child's own decision, in the environment it was handed: the GPU only when it was forced.
+    monkeypatch.setenv(ocr.OCR_DEVICE_ENV, env[ocr.OCR_DEVICE_ENV])
+    assert ocr.use_gpu(GPU_OFFERED) is (child == "dml")
+    stderr = capsys.readouterr().err
+    if warning == SILENT:
+        assert stderr == ""
+    else:
+        # One warning for the process, however many times the value was read (four times above).
+        assert stderr.count(ocr.OCR_DEVICE_ENV) == 1 and stderr.count("\n") == 1
+        assert all(f"`{word}`" in stderr for word in ("cpu", "auto", "dml", "gpu"))
+        assert "on the CPU" in stderr
+
+
+@pytest.mark.parametrize("value", ["zz-not-a-device", '"zz-secret"', "C:\\zz\\path", "zz cpu"])
+def test_the_warning_never_prints_the_value(monkeypatch, capsys, value):
+    monkeypatch.setattr(ocr, "_device_warned", False, raising=False)
+    monkeypatch.setenv(ocr.OCR_DEVICE_ENV, value)
+    assert ocr.use_gpu(GPU_OFFERED) is False
+    assert pdf_child.child_env()[ocr.OCR_DEVICE_ENV] == "cpu"
+    assert ocr.use_gpu(GPU_OFFERED) is False
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.count("\n") == 1
+    assert "zz" not in captured.err and value not in captured.err
+    assert captured.err == ocr.DEVICE_WARNING + "\n" and ocr.OCR_DEVICE_ENV in ocr.DEVICE_WARNING
 
 
 def test_the_parent_keeps_its_own_device_choice(monkeypatch):
     """Only the child's environment changes: OCR in the gate's own process (pictures as files, pictures inside Office
-    files) keeps "auto"."""
+    files) keeps "auto", and the gate's own environment is never rewritten."""
     monkeypatch.delenv(ocr.OCR_DEVICE_ENV, raising=False)
     pdf_child.child_env()
     assert ocr.OCR_DEVICE_ENV not in os.environ
-    assert ocr.use_gpu(["DmlExecutionProvider", "CPUExecutionProvider"]) is True
+    assert ocr.use_gpu(GPU_OFFERED) is True
+    monkeypatch.setattr(ocr, "_device_warned", True, raising=False)
+    monkeypatch.setenv(ocr.OCR_DEVICE_ENV, "not-a-device")
+    assert pdf_child.child_env()[ocr.OCR_DEVICE_ENV] == "cpu"
+    assert os.environ[ocr.OCR_DEVICE_ENV] == "not-a-device"
 
 
-@pytest.mark.parametrize("value, expected", [(None, "cpu"), ("auto", "auto"), ("dml", "dml")])
+def test_the_forced_gpu_helper_agrees_with_the_product(monkeypatch):
+    """tests/forced_gpu_ocr.forced_device decides which configuration of the suite is running: it must read the
+    variable as the product does (the word the capped child is handed, or None when no GPU is forced)."""
+    from forced_gpu_ocr import forced_device
+    monkeypatch.setattr(ocr, "_device_warned", True, raising=False)
+    for value, expected in ((None, None), ("", None), ("auto", None), ("cpu", None), ('"cpu"', None), ("off", None),
+                            ("cpuu", None), ("dml", "dml"), ("gpu", "dml"), (' "DML" ', "dml")):
+        if value is None:
+            monkeypatch.delenv(ocr.OCR_DEVICE_ENV, raising=False)
+        else:
+            monkeypatch.setenv(ocr.OCR_DEVICE_ENV, value)
+        assert forced_device() == expected, repr(value)
+        assert (pdf_child.child_env()[ocr.OCR_DEVICE_ENV] == "dml") is (expected is not None)
+
+
+@pytest.mark.parametrize("value, expected", [(None, "cpu"), ("auto", "cpu"), ("dml", "dml"), ("gpu", "dml"),
+                                             ('"cpu"', "cpu"), ("off", "cpu")])
 def test_run_hands_the_child_that_environment(tmp_path, monkeypatch, value, expected):
     """What pdf_child.run passes to the capped launcher (and so to the child's Popen) carries the device."""
+    monkeypatch.setattr(ocr, "_device_warned", True, raising=False)
     if value is None:
         monkeypatch.delenv(ocr.OCR_DEVICE_ENV, raising=False)
     else:

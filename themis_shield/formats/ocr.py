@@ -2,7 +2,8 @@
 pictures embedded in Office, OpenDocument and Power BI files.
 
 Engine: RapidOCR 3.x with the PP-OCRv6 models shipped in its wheel (Apache-2.0), on ONNX Runtime (MIT), DirectML on
-Windows when available (THEMIS_OCR_DEVICE=cpu keeps it on the CPU). PDFs through pypdfium2 (Apache-2.0 / BSD). All optional: without them, scanned pages and
+Windows when available (THEMIS_OCR_DEVICE=cpu keeps it on the CPU; the accepted words are at OCR_DEVICE_ENV below).
+PDFs through pypdfium2 (Apache-2.0 / BSD). All optional: without them, scanned pages and
 pictures are held as "ocr-unavailable", never treated as empty. Nothing is downloaded at run time: the model files are
 pinned by sha256 (MODEL_SHA256) and the engine refuses to start if they differ.
 
@@ -43,15 +44,49 @@ _SIGNATURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"II*\x00", b"MM\x00
 
 _engine = None
 _engine_lock = threading.Lock()
-# THEMIS_OCR_DEVICE=cpu keeps OCR off the GPU (DirectML picks a GPU adapter itself, which may be the one a local model
-# server is using). Any other value, or unset, means "auto": DirectML when onnxruntime offers it, else the CPU.
-# PDF pages are OCR'd in the capped child, which gets "cpu" when this is unset or blank (pdf_child.child_env).
+# THEMIS_OCR_DEVICE is read from a closed list, in one place (ocr_device), after stripping spaces and one pair of
+# matching quotes, case ignored (pre-release review of 0.6, finding 2: before, every text but "cpu" meant the GPU):
+#   cpu                    OCR on the CPU everywhere (DirectML picks a GPU adapter itself, which may be the one a local
+#                          model server is using).
+#   unset, blank or auto   the default: DirectML when onnxruntime offers it in the gate's own process, else the CPU;
+#                          the CPU in the capped PDF child (pdf_child.child_env).
+#   dml or gpu             the GPU forced, in the capped PDF child too (where a breach of the cap is a refusal).
+#   anything else          treated as cpu in both places, with one warning per process on stderr (DEVICE_WARNING: it
+#                          names the variable and the accepted words, never the value).
 OCR_DEVICE_ENV = "THEMIS_OCR_DEVICE"
+DEVICE_WARNING = (f"themis: {OCR_DEVICE_ENV} is set to a value that is not one of `cpu`, `auto`, `dml`, `gpu`; "
+                  "OCR runs on the CPU, as for `cpu`.")
+_device_warned = False
+_device_warning_lock = threading.Lock()
+
+
+def ocr_device(environ=None) -> str:
+    """THEMIS_OCR_DEVICE as one of "cpu", "auto" or "gpu" (see the table above); ``environ`` defaults to os.environ.
+
+    The only reader of the variable: ``use_gpu`` (the gate's own process) and ``pdf_child.child_env`` (the capped
+    child) both decide from this. A value outside the list is "cpu", never the GPU, and is never printed."""
+    global _device_warned
+    word = (os.environ if environ is None else environ).get(OCR_DEVICE_ENV, "").strip()
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in "\"'":
+        word = word[1:-1].strip()
+    word = word.lower()
+    if word in ("", "auto"):
+        return "auto"
+    if word == "cpu":
+        return "cpu"
+    if word in ("dml", "gpu"):
+        return "gpu"
+    with _device_warning_lock:
+        if not _device_warned:
+            _device_warned = True
+            import sys
+            print(DEVICE_WARNING, file=sys.stderr)
+    return "cpu"
 
 
 def use_gpu(providers) -> bool:
     """Whether the engine may use DirectML, given onnxruntime's providers and THEMIS_OCR_DEVICE."""
-    if os.environ.get(OCR_DEVICE_ENV, "").strip().lower() == "cpu":
+    if ocr_device() == "cpu":
         return False
     return "DmlExecutionProvider" in providers
 

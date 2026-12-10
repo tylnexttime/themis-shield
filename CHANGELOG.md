@@ -13,6 +13,12 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 - **A `[detection]` key written under another table refuses the start** (`CONFIG_INVALID`; DD-67): for example
   `finder_prompt_by_slot` or `finder_prompt` under `[gate]`, `[profiles]` or `[register]`. Before, it was accepted
   there and ignored, and the default prompt ran. (`version` and `fixes` are not claimed: `[policy]` has a `version`.)
+- **`THEMIS_OCR_DEVICE` is read from a closed list** (DD-68): `cpu`; `auto` (the same as not set or blank); `dml` or
+  `gpu` (the GPU forced, in the capped PDF child too); case, spaces and one pair of quotes around the word ignored.
+  Any other value (`off`, `none`, `0`, `cpuu`) is now treated as `cpu` in both the gate's own process and the capped
+  PDF child, with one value-free warning per process on stderr. Before, every text except `cpu` was accepted and
+  selected the GPU in both places, `"cpu"` with its quotes included, and on a machine where GPU OCR breaches the
+  child's cap that refused every scanned PDF. `auto` no longer puts PDF OCR on the GPU: it is the default again.
 
 ### A finder prompt version per slot (10/12/2026, opt-in; feat/per-slot-prompt)
 
@@ -35,7 +41,7 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 - **PDF OCR runs on the CPU by default.** PDFs are read in a child process capped at 1,536 MB (DD-53). With DirectML
   the child's commit reached that cap on one scanned page (1,540 MB; 625 MB on the CPU, measured on Windows,
   10/12/2026), so every scanned or picture-bearing PDF was refused `pdf-too-costly`. The child now gets
-  `THEMIS_OCR_DEVICE=cpu` when the variable is unset or blank; a value you set is passed through unchanged, and a
+  `THEMIS_OCR_DEVICE=cpu` unless the variable forces the GPU (`dml` or `gpu`; see the closed list above), and a
   breach is still a refusal. The cap is not changed. OCR of pictures in the gate's own process keeps its device choice.
 - Tests that need the PDF or OCR extra now skip, with the reason, when it is not installed (5 failed before).
 - **With the GPU forced (`THEMIS_OCR_DEVICE=dml`) the suite asserts the refusal instead of failing on it** (tests

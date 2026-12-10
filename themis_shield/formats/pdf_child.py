@@ -34,22 +34,25 @@ _BOOT = ("import sys; sys.path.insert(0, sys.argv[1]); "
 TOO_COSTLY = "pdf-too-costly"
 CAP_UNAVAILABLE = "pdf-cap-unavailable"      # POSIX: the memory limit could not be set, so no child ran
 last_peak_bytes = 0                  # peak job commit of the last child (Windows), for diagnostics
-# OCR in the capped child runs on the CPU unless THEMIS_OCR_DEVICE says otherwise. Measured 10/12/2026 on Windows:
+# OCR in the capped child runs on the CPU unless THEMIS_OCR_DEVICE forces the GPU (dml or gpu). Measured 10/12/2026 on Windows:
 # DirectML commits about 170 to 190 MB for each new input shape it runs and keeps it, and one scanned page runs
 # several shapes (detection, angle, recognition batches), so the child's job commit reached the 1,536 MB cap and every
 # scanned PDF was refused; on the CPU the same page peaked at 625 MB. The cap stays as it is (DD-53).
 CHILD_OCR_DEVICE = "cpu"
+CHILD_OCR_DEVICE_FORCED = "dml"      # what the child is handed when THEMIS_OCR_DEVICE forces the GPU (dml or gpu)
 
 
 def child_env(environ=None) -> dict:
-    """The child's environment: the parent's, without PYTHONPATH (the child runs isolated), and with OCR on the CPU
-    when THEMIS_OCR_DEVICE is unset or blank. A value the user set is passed through unchanged: a user who forces the
-    GPU and breaches the cap gets the same refusal, pdf-too-costly."""
-    from .ocr import OCR_DEVICE_ENV
-    env = dict(os.environ if environ is None else environ)  # THEMIS_OCR_DEVICE and the thread caps pass through
+    """The child's environment: the parent's, without PYTHONPATH (the child runs isolated), and with THEMIS_OCR_DEVICE
+    set to one of two fixed words: "dml" when the user forced the GPU (dml or gpu; a breach of the cap is then the
+    same refusal, pdf-too-costly), "cpu" for everything else (unset, blank, auto, cpu, and any value outside the
+    closed list, which ocr.ocr_device warns about once). The text the user wrote is never passed on (pre-release
+    review of 0.6, finding 2: before, any non-blank value reached the child unchanged and every value but "cpu"
+    selected the GPU there)."""
+    from .ocr import OCR_DEVICE_ENV, ocr_device
+    env = dict(os.environ if environ is None else environ)  # the thread caps pass through
     env.pop("PYTHONPATH", None)
-    if not env.get(OCR_DEVICE_ENV, "").strip():
-        env[OCR_DEVICE_ENV] = CHILD_OCR_DEVICE
+    env[OCR_DEVICE_ENV] = CHILD_OCR_DEVICE_FORCED if ocr_device(env) == "gpu" else CHILD_OCR_DEVICE
     return env
 
 

@@ -6,7 +6,6 @@ Not a test module (no test_ prefix): pytest does not collect it."""
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 
 from themis_shield.formats import ocr
@@ -20,14 +19,13 @@ MARKER = "capped_child_ocr"
 
 
 def forced_device() -> str | None:
-    """THEMIS_OCR_DEVICE as set, when it asks for anything but the CPU; None when it is unset, blank or "cpu".
+    """The word the capped child is handed ("dml") when THEMIS_OCR_DEVICE forces the GPU (dml or gpu, any case, spaces
+    and one pair of quotes aside); None when it is unset, blank, auto, cpu or any other value (the CPU in the child).
 
-    The same reading as the product: ocr.use_gpu keeps OCR off the GPU only for "cpu" (any case, any spaces), and
-    pdf_child.child_env passes a non-blank value to the capped child unchanged."""
-    value = os.environ.get(ocr.OCR_DEVICE_ENV, "")
-    if not value.strip() or value.strip().lower() == "cpu":
-        return None
-    return value
+    The product's own reading, not a copy of it: ocr.ocr_device is the one function that reads the variable, and
+    pdf_child.child_env hands the child "dml" only when that says the GPU is forced."""
+    from themis_shield.formats import pdf_child
+    return pdf_child.CHILD_OCR_DEVICE_FORCED if ocr.ocr_device() == "gpu" else None
 
 
 def pdf_ocr_missing() -> str | None:

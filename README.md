@@ -416,9 +416,19 @@ GPU when one is there and keeps its GPU memory until the process ends. **With an
 `THEMIS_OCR_DEVICE=cpu` for `themis serve` and `themis vet`**, which load finder models on the same GPU; leave OCR on
 the GPU only for `themis extract`. PDF pages are OCR'd on the CPU by default, in every tool: they are read in a child
 process capped at 1,536 MB, and with DirectML that child's memory commit reached the cap on a single scanned page
-(measured on Windows, 10/12/2026), so every scanned PDF was refused. Setting `THEMIS_OCR_DEVICE` yourself still applies
-inside that child, and a breach is still a refusal (`pdf-too-costly`). About 160 MB of disk (measured on Windows,
-numpy included).
+(measured on Windows, 10/12/2026), so every scanned PDF was refused. `THEMIS_OCR_DEVICE` takes one of four words
+(case, spaces and one pair of quotes around the word are ignored, so `set THEMIS_OCR_DEVICE="cpu"` in cmd.exe works):
+
+| `THEMIS_OCR_DEVICE` | OCR in the gate's own process (pictures) | OCR of PDF pages (capped child) |
+|---|---|---|
+| `cpu` | CPU | CPU |
+| not set, blank or `auto` | GPU if DirectML is there, else CPU | CPU |
+| `dml` or `gpu` | GPU if DirectML is there, else CPU | GPU forced: on a machine where the child then breaches its cap, every scanned PDF is refused (`pdf-too-costly`) |
+| anything else (`off`, `none`, a typing mistake) | CPU | CPU |
+
+A value outside the list is treated as `cpu` and the gate says so once per process on stderr (the warning names the
+variable and the four words, never the value). Before 0.6.0 every text except `cpu` meant the GPU. The `ocr` extra
+takes about 160 MB of disk (measured on Windows, numpy included).
 
 The suite skips the live cloud test. To run it, put `ANTHROPIC_API_KEY` in your environment and run
 `pytest tests/test_cloud_live.py --run-cloud`. It makes real API calls on your account with three invented documents,
@@ -433,7 +443,7 @@ because OCR behaves differently in each (`pytest -rs` lists every skip with its 
   `tests/test_ocr_in_capped_child.py` asserts that a scanned page is read there within the cap.
   `tests/test_forced_gpu_ocr_fails_closed.py` is skipped (no GPU device forced).
 - **`THEMIS_OCR_DEVICE=cpu`**: the same, with OCR in the gate's own process on the CPU too.
-- **GPU forced** (`THEMIS_OCR_DEVICE=dml`, on Windows with DirectML): `tests/test_forced_gpu_ocr_fails_closed.py`
+- **GPU forced** (`THEMIS_OCR_DEVICE=dml` or `gpu`, on Windows with DirectML): `tests/test_forced_gpu_ocr_fails_closed.py`
   runs. It asserts that the capped child either reads a scanned page correctly or refuses it `pdf-too-costly` and
   nothing else, that a refused PDF is held at the gate (`BLOCK:file-not-read:pdf-too-costly`) with none of its text
   released, and that the forced value really reached the child. Which of the two happens depends on the machine: on
