@@ -203,11 +203,88 @@ def test_the_error_names_the_known_slots_and_versions():
 
 
 def test_a_bad_override_refuses_the_start_as_config_invalid():
-    for detection in ({"finder_prompt_by_slot": {"gemma4-e2b": "v3"}}, {"finder_prompt_by_slot": {FAST: "v9"}},
-                      {"finder_prompt_by_slot": "v3"}):
-        with pytest.raises(ValueError) as caught:
+    for detection, match in (
+        ({"finder_prompt_by_slot": {"gemma4-e2b": "v3"}}, "unknown finder slot 'gemma4-e2b'"),
+        ({"finder_prompt_by_slot": {FAST: "v9"}}, f"unknown finder prompt version for slot {FAST}"),
+        ({"finder_prompt_by_slot": "v3"}, "invalid finder_prompt_by_slot"),
+    ):
+        with pytest.raises(ValueError, match=match) as caught:
             configure_finder_prompt({"detection": detection}, None)
         assert classify(caught.value).code == "CONFIG_INVALID"
+
+
+def _rehearsal_with(tmp_path, line: str) -> Path:
+    """The rehearsal example (made buildable in a test, as test_cli_and_config does) with one [detection] line added."""
+    from test_cli_and_config import _rehearsal_copy
+    path = _rehearsal_copy(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    anchor = 'finder_prompt = "v2"\n'
+    assert text.count(anchor) == 1
+    path.write_text(text.replace(anchor, anchor + line + "\n"), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("line, match", [
+    ('finder_prompt_by_slot = { gemma4-e2b = "v3" }', "unknown finder slot"),
+    ('finder_prompt_by_slot = { gemma4-26b-a4b = "v9" }', "unknown finder prompt version for slot gemma4-26b-a4b"),
+    ('finder_prompt_by_slots = { gemma4-26b-a4b = "v3" }', r"unknown \[detection\] settings"),
+])
+def test_build_router_refuses_a_bad_override_and_the_start_is_config_invalid(tmp_path, monkeypatch, line, match):
+    """Review of a41f0b9, finding 5: the refusal through the start path itself (build_router, which `themis serve`
+    and `themis vet` call), not only through configure_finder_prompt. Fails if the refusal is removed: the same
+    file with a valid line builds (next test)."""
+    from themis_shield import startup
+    from themis_shield.integration import build_router
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    path = _rehearsal_with(tmp_path, line)
+    with pytest.raises(ValueError, match=match):
+        build_router(path)
+    with pytest.raises(startup.StartupRefused) as refused:
+        startup.build(path, build_router)
+    assert refused.value.code == "CONFIG_INVALID"
+    assert not llm_finder.finder_prompt_overridden()
+    assert not (tmp_path / "register.db").exists()  # refused before the register is opened
+
+
+def test_build_router_applies_a_valid_override(tmp_path, monkeypatch):
+    from themis_shield.integration import build_router
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    router = build_router(_rehearsal_with(tmp_path, 'finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }'))
+    try:
+        assert llm_finder.finder_prompt_versions() == {FAST: "v2", THOROUGH: "v3"}
+        assert vetting._finder_configuration(router)["prompt_by_slot"] == {FAST: "v2", THOROUGH: "v3"}
+    finally:
+        router.cloud.close()
+        router.vault.close()
+        router.runtime.close()
+
+
+def test_the_canary_finder_check_sends_each_slot_its_own_version():
+    """Review of a41f0b9, finding 6: the canary's finder check under an override (the reviewer checked it by hand).
+    Each slot's canary calls equal that slot's calls under its single version, and its system prompt is that
+    version's."""
+    from themis_shield import canary
+
+    def canary_calls(slot):
+        recorder = Recorder()
+        canary.check_finder(FinderModel(slot), recorder)
+        assert recorder.calls
+        return recorder.calls
+
+    single = {}
+    for version in ("v2", "v3"):
+        llm_finder.configure_finder(prompt_version=version)
+        single.update({(version, slot): canary_calls(slot) for slot in (FAST, THOROUGH)})
+    assert _system_sha(single[("v2", FAST)][0]) == V2_SHA256 != V3_1_SHA256 == _system_sha(single[("v3", FAST)][0])
+    for base, overrides, expected in (("v2", {THOROUGH: "v3"}, {FAST: "v2", THOROUGH: "v3"}),
+                                      ("v3", {THOROUGH: "v2"}, {FAST: "v3", THOROUGH: "v2"})):
+        llm_finder.configure_finder(prompt_version=base, prompt_by_slot=overrides)
+        for slot, version in expected.items():
+            calls = canary_calls(slot)
+            assert calls == single[(version, slot)]
+            assert _system_sha(calls[0]) == {"v2": V2_SHA256, "v3": V3_1_SHA256}[version]
 
 
 # ----------------------------------------------------------------------------------------------------------------------

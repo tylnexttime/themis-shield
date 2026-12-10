@@ -474,7 +474,7 @@ def test_a_mixed_run_replays_its_mixed_capture_and_records_each_slots_version(tm
         assert config["finder_settings"]["prompt_by_slot"] == config["prompt_by_slot"]
         assert "prompt=mixed gemma4-e4b=v2 gemma4-26b-a4b=v3 " in (runs / "r" / "run.log").read_text()
         # Without the flag the thorough slot's prompt is v2, whose hash the capture does not hold: refused.
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit, match="prompt hash differs for gemma4-26b-a4b"):
             run_eval.main(argv[:3] + ["r2"] + argv[4:-2])
         config = json.loads((runs / "r2" / "config.json").read_text())
         assert config["prompt_version"] == "v2" and "prompt_by_slot" not in config
@@ -564,6 +564,54 @@ def test_a_resumed_run_under_another_prompt_arrangement_is_refused(tmp_path, mon
         assert run_eval.main(argv + ["--resume"]) == 0
         config = json.loads(config_path.read_text())
         assert config["prompt_version"] == "mixed" and len(config["resumed_from"]) == 1
+    finally:
+        from themis_shield.detectors.rules import set_rule_packs
+        llm_finder.configure_finder()
+        set_rule_packs(None)
+
+
+class _FakeRuntime:
+    """Stands in for the gate's scheduler in a live run: nothing is loaded and nothing is started."""
+    memory_settle_seconds = None
+
+    def status(self):
+        return {}
+
+    def close(self):
+        pass
+
+
+def test_a_live_capture_writes_the_prompt_arrangement_into_its_manifest(tmp_path, monkeypatch):
+    """Review of a41f0b9, finding 6: the capture manifest's prompt fields as run_detection itself writes them (live
+    mode with a fake runtime and finder client, no model). The same folder is then refused to a run without the flag
+    (finding 4), and the capture replays under the flag."""
+    import themis_shield.runtime as runtime_package
+    from themis_shield.detectors import engine, llm_finder
+    from test_canary import CanaryFinder, CanaryTracer
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr(engine, "tracer_for", lambda targets: CanaryTracer())
+    monkeypatch.setattr(runtime_package, "build_runtime", lambda settings, catalogue: _FakeRuntime())
+    monkeypatch.setattr(run_eval, "SequentialFinderClient", lambda runtime: CanaryFinder())
+    cases = scorer.load_gold("dev")[:2]
+    runs, cap = tmp_path / "runs", tmp_path / "cap"
+    ids = ",".join(c["id"] for c in cases)
+    argv = ["--split", "dev", "--run-name", "r", "--runs-dir", str(runs), "--ids", ids,
+            "--capture-finders", str(cap), "--prompt-slot", "gemma4-26b-a4b=v3"]
+    try:
+        assert run_eval.main(argv) == 0
+        assert json.loads((runs / "r" / "config.json").read_text())["finder_mode"] == "live+capture"
+        manifest = json.loads((cap / "manifest.json").read_text())
+        assert manifest["prompt_version"] == "mixed"
+        assert manifest["prompt_by_slot"] == {"gemma4-e4b": "v2", "gemma4-26b-a4b": "v3"}
+        records = [json.loads(line) for line in (cap / "finders.jsonl").read_text().splitlines()]
+        assert {r["model"] for r in records} == {"gemma4-e4b", "gemma4-26b-a4b"}
+        written = (cap / "manifest.json").read_bytes()
+        with pytest.raises(SystemExit, match="capture folder cap was started with finder prompt mixed"):
+            run_eval.main(argv[:3] + ["r2"] + argv[4:-2])
+        assert (cap / "manifest.json").read_bytes() == written
+        assert run_eval.main(["--split", "dev", "--run-name", "r3", "--runs-dir", str(runs), "--ids", ids,
+                              "--replay-finders", str(cap), "--prompt-slot", "gemma4-26b-a4b=v3"]) == 0
     finally:
         from themis_shield.detectors.rules import set_rule_packs
         llm_finder.configure_finder()
