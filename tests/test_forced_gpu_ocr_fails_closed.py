@@ -21,7 +21,8 @@ from pathlib import Path
 import pytest
 
 from forced_gpu_ocr import (
-    LINES, REFUSED, WORDS, directml_available, forced_device, ocr_lines, pdf_ocr_missing, read_correctly, scanned_page,
+    AUTHOR, LINES, REFUSED, WORDS, directml_available, forced_device, leaks_in, ocr_lines, pdf_ocr_missing,
+    read_correctly, scanned_page,
 )
 from themis_shield.formats import FormatError, extract, ocr, pdf_child
 from themis_shield.vetting import ReleaseInfo, read_release, vet_release
@@ -118,10 +119,16 @@ def test_the_forced_device_reaches_the_child_and_selects_directml(child_run):
 
 # ------------------------------------------------------------------------- (b) refused at the gate: held, nothing out
 def test_a_refused_pdf_is_held_at_the_gate_and_none_of_its_text_is_released(tmp_path):
-    """The same path themis vet takes for a file: read_release (the adapters, the capped child) then vet_release."""
+    """The same path themis vet takes for a file: read_release (the adapters, the capped child) then vet_release.
+
+    Pre-release review of 0.6, finding 5: the page's words exist only as pixels, so looking for them as text in the
+    outputs could not fail on a refusal. The PDF now also carries an Author property holding two of the words (text
+    the child reads without OCR), and the outputs are checked for the file itself: a file with its sha256, or any
+    file that begins with %PDF (tests/test_ocr_in_capped_child.py shows that check failing on a planted copy)."""
     folder = tmp_path / "release-in"
     folder.mkdir()
-    scanned_page(folder / "scan.pdf")
+    pdf = scanned_page(folder / "scan.pdf", author=AUTHOR).read_bytes()
+    assert any(word in AUTHOR for word in WORDS)
     documents = read_release(folder)
     assert len(documents) == 1
     name, text, parts = documents[0]
@@ -140,9 +147,8 @@ def test_a_refused_pdf_is_held_at_the_gate_and_none_of_its_text_is_released(tmp_
             assert f"file-not-read:{REFUSED}" in (out / written).read_text(encoding="utf-8"), written
         assert released == [], f"a refused PDF left files in the release: {released}"
         assert record["part3_run"]["derived"].get("release_id") is None
-        everything = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in out.rglob("*") if p.is_file())
-        leaked = [word for word in WORDS if word.lower() in everything.lower()]
-        assert not leaked, f"text from the refused page is in the outputs: {leaked}"
+        leaked = leaks_in(out, pdf)
+        assert not leaked, f"the refused PDF, or text from it, is in the outputs: {leaked}"
     else:
         # Read on this machine: correctly, and with no person's picture decision the scanned page is not released.
         assert read_correctly(documents[0].extraction), ocr_lines(documents[0].extraction)

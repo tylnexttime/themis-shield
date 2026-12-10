@@ -163,3 +163,59 @@ def test_the_default_device_ocrs_a_scanned_page_inside_the_cap(tmp_path, monkeyp
         cap = DEFAULT_LIMITS.max_pdf_child_bytes
         assert 0 < pdf_child.last_peak_bytes < cap - 16 * 1024 * 1024, (
             f"child peak {pdf_child.last_peak_bytes / 2**20:.0f} MB of a {cap / 2**20:.0f} MB cap")
+
+
+# ------------------------------------------------- the leak check of the forced-GPU test can fail (review finding 5)
+def _vetting_outputs(root):
+    """A folder shaped like themis vet's output for a refused PDF: records, an empty release, nothing of the file."""
+    (root / "release").mkdir(parents=True)
+    (root / "local-only").mkdir()
+    (root / "vetting-record.json").write_text('{"reasons": ["BLOCK:file-not-read:pdf-too-costly"]}', encoding="utf-8")
+    (root / "vetting-record.md").write_text("file-not-read:pdf-too-costly\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("planted, expected", [
+    (None, []),
+    # The failure that matters and that the old check (the page's words, as text) could not see: the file copied out.
+    (("release/scan.pdf", "same"), ["release/scan.pdf: the refused PDF itself", "release/scan.pdf: a PDF file"]),
+    (("local-only/held.bin", "same"), ["local-only/held.bin: the refused PDF itself", "local-only/held.bin: a PDF file"]),
+    (("release/other.txt", b"%PDF-1.7 another file"), ["release/other.txt: a PDF file"]),
+    # A metadata surface (the Author property) released as text, in either encoding a PDF string may have.
+    (("release/scan.pdf.txt", "Author: mereana tipene".encode("utf-8")),
+     ["release/scan.pdf.txt: the word 'Mereana'", "release/scan.pdf.txt: the word 'Tipene'"]),
+    (("vetting-record-extra.json", "Tipene".encode("utf-16-be")), ["vetting-record-extra.json: the word 'Tipene'"]),
+])
+def test_the_refused_pdf_leak_check_sees_the_file_itself_and_its_metadata(tmp_path, planted, expected):
+    from forced_gpu_ocr import WORDS, leaks_in
+    pdf = b"%PDF-1.4\n" + bytes(range(256)) * 8 + b"\n%%EOF\n"          # stands for the scanned PDF: no word as text
+    out = _vetting_outputs(tmp_path / "out")
+    assert not any(word.lower().encode() in pdf.lower() for word in WORDS)
+    if planted is not None:
+        name, data = planted
+        (out / name).write_bytes(pdf if data == "same" else data)
+    assert leaks_in(out, pdf) == expected
+    # What the test asserted before: the words as text in every output file. It misses the copied file.
+    everything = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in out.rglob("*") if p.is_file())
+    old_check_saw_it = any(word.lower() in everything.lower() for word in WORDS)
+    if planted is not None and planted[1] == "same":
+        assert not old_check_saw_it and expected
+
+
+@needs_pdf_ocr
+def test_the_forced_gpu_pdf_carries_an_author_property_the_child_reads_without_ocr(tmp_path):
+    """So that a refusal which let a metadata surface through would put a word of the page in the outputs."""
+    import pypdfium2
+    from forced_gpu_ocr import AUTHOR, WORDS, scanned_page
+    path = scanned_page(tmp_path / "scan.pdf", author=AUTHOR)
+    document = pypdfium2.PdfDocument(str(path))
+    try:
+        assert document.get_metadata_value("Author") == AUTHOR
+    finally:
+        document.close()
+    assert sum(word in AUTHOR for word in WORDS) == 2
+    plain = pypdfium2.PdfDocument(str(scanned_page(tmp_path / "plain.pdf")))
+    try:
+        assert plain.get_metadata_value("Author") == ""
+    finally:
+        plain.close()

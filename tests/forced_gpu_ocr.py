@@ -46,8 +46,14 @@ def directml_available() -> bool:
     return "DmlExecutionProvider" in onnxruntime.get_available_providers()
 
 
-def scanned_page(path: Path) -> Path:
-    """A one-page PDF that is only a picture of LINES (no text layer): the capped child must render and OCR it."""
+AUTHOR = "Mereana Tipene"        # a document property holding two of WORDS (finding 5 of the pre-release review of 0.6)
+
+
+def scanned_page(path: Path, author: str | None = None) -> Path:
+    """A one-page PDF that is only a picture of LINES (no text layer): the capped child must render and OCR it.
+
+    With ``author`` the PDF also carries that Author property: text the child reads without OCR (a metadata
+    surface), so a refusal that let metadata through would put one of WORDS in the outputs."""
     from PIL import Image, ImageDraw, ImageFont
     try:
         font = ImageFont.truetype("arial.ttf", 44)
@@ -57,8 +63,33 @@ def scanned_page(path: Path) -> Path:
     draw = ImageDraw.Draw(image)
     for i, line in enumerate(LINES):
         draw.text((40, 30 + i * 70), line, fill="black", font=font)
-    image.save(path, "PDF", resolution=150)
+    if author is None:
+        image.save(path, "PDF", resolution=150)
+    else:
+        image.save(path, "PDF", resolution=150, author=author)
     return path
+
+
+def leaks_in(out: Path, pdf: bytes, words=WORDS) -> list[str]:
+    """What a refused PDF left under ``out``, as fixed descriptions (empty when nothing): a copy of the file itself
+    (same sha256), any file that is a PDF (begins with %PDF), or one of ``words`` in any file, read as UTF-8 and as
+    UTF-16 (a PDF text string is often UTF-16BE). Every file under ``out`` is read whole, whatever its name."""
+    import hashlib
+    digest = hashlib.sha256(pdf).hexdigest()
+    found = []
+    for path in sorted(p for p in Path(out).rglob("*") if p.is_file()):
+        data = path.read_bytes()
+        name = path.relative_to(out).as_posix()
+        if hashlib.sha256(data).hexdigest() == digest:
+            found.append(f"{name}: the refused PDF itself")
+        if data.lstrip()[:4] == b"%PDF":
+            found.append(f"{name}: a PDF file")
+        lowered = data.lower()
+        for word in words:
+            forms = {word.lower().encode(encoding) for encoding in ("utf-8", "utf-16-be", "utf-16-le")}
+            if any(form in lowered for form in forms):
+                found.append(f"{name}: the word {word!r}")
+    return found
 
 
 def ocr_lines(extraction) -> list[str]:
