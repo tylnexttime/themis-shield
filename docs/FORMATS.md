@@ -103,7 +103,8 @@ Scanned PDFs and pictures are read **before** markings, rules or finders run, so
   (MIT), DirectML on Windows when present (any DirectX 12 GPU; CPU otherwise; `THEMIS_OCR_DEVICE=cpu` forces the CPU).
   The OCR engine is created once per process and keeps its GPU memory until the process ends, so **with an 8 GB GPU
   set `THEMIS_OCR_DEVICE=cpu` for `themis serve` and `themis vet`**, which load finder models on the same GPU; leave
-  it on the GPU only for `themis extract`. PDFs through pypdfium2
+  it on the GPU only for `themis extract`. PDF pages are OCR'd in the capped PDF child, which uses the CPU unless
+  `THEMIS_OCR_DEVICE` is set (with DirectML its commit reached the 1,536 MB cap on one scanned page). PDFs through pypdfium2
   (Apache-2.0/BSD), not PyMuPDF (AGPL). Installed with the optional `ocr` extra; **no download at run time**: the
   three model files are pinned by sha256 and OCR refuses to run if they differ (`themis extract --ocr-status`).
 - **PDF:** document properties; each page's own text layer; annotations (comments, notes, form values) and their

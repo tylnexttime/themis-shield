@@ -415,7 +415,11 @@ and a picture is held as `ocr-unavailable`. Nothing is downloaded at run time: t
 (`themis extract --ocr-status` shows them). On Windows it installs the DirectML build of ONNX Runtime, which uses the
 GPU when one is there and keeps its GPU memory until the process ends. **With an 8 GB GPU, set
 `THEMIS_OCR_DEVICE=cpu` for `themis serve` and `themis vet`**, which load finder models on the same GPU; leave OCR on
-the GPU only for `themis extract`. About 160 MB of disk (measured on Windows, numpy included).
+the GPU only for `themis extract`. PDF pages are OCR'd on the CPU by default, in every tool: they are read in a child
+process capped at 1,536 MB, and with DirectML that child's memory commit reached the cap on a single scanned page
+(measured on Windows, 10/12/2026), so every scanned PDF was refused. Setting `THEMIS_OCR_DEVICE` yourself still applies
+inside that child, and a breach is still a refusal (`pdf-too-costly`). About 160 MB of disk (measured on Windows,
+numpy included).
 
 The suite skips the live cloud test. To run it, put `ANTHROPIC_API_KEY` in your environment and run
 `pytest tests/test_cloud_live.py --run-cloud`. It makes real API calls on your account with three invented documents,
