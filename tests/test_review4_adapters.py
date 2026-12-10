@@ -96,6 +96,7 @@ def _frames(fmt: str, count: int) -> bytes:
 
 # ------------------------------------------------------------------------------------------- R4-04: the page is a unit
 @needs_ocr
+@pytest.mark.capped_child_ocr
 def test_r4_04_pdf_picture_page_text_layer_and_annotations_carry_the_page_sha(tmp_path):
     path = tmp_path / "scan.pdf"
     path.write_bytes(_pdf(_picture("Room 4 Tuesday")))

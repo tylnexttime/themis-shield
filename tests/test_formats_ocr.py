@@ -69,6 +69,7 @@ def test_picture_file_is_read_and_still_held(tmp_path):
     assert any(u.reason == "picture-not-checked" for u in e.unreadable)
 
 
+@pytest.mark.capped_child_ocr
 def test_scanned_pdf_is_ocrd(tmp_path):
     p = tmp_path / "scan.pdf"
     _picture(f"Referral for {NAME}\nDiagnosis: type 2 diabetes").save(p, "PDF", resolution=150)

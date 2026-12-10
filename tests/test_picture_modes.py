@@ -268,6 +268,7 @@ def test_a_cleared_pictures_text_stays_and_is_de_identified(tmp_path):
 
 
 @needs_ocr
+@pytest.mark.capped_child_ocr
 def test_a_scanned_pdf_page_is_a_unit_and_block_withholds_its_text(tmp_path):
     from PIL import Image, ImageDraw, ImageFont
     try:

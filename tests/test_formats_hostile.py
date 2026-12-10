@@ -274,6 +274,7 @@ def _pdf(path: Path, pages: int, box: str = "0 0 612 792", xfa: bytes | None = N
 
 
 @needs_ocr
+@pytest.mark.capped_child_ocr
 def test_pdf_page_too_large_to_render_is_held_and_pages_are_capped(tmp_path):
     result = extract(_pdf(tmp_path / "huge.pdf", 1, "0 0 14400 14400"))
     assert [u.reason for u in result.unreadable] == ["page-too-large"]
@@ -282,6 +283,7 @@ def test_pdf_page_too_large_to_render_is_held_and_pages_are_capped(tmp_path):
 
 
 @needs_ocr
+@pytest.mark.capped_child_ocr
 def test_pdf_xfa_form_is_held(tmp_path):
     # PDFium shows an XFA form's pages as a placeholder; the fields and their data live in the XFA stream.
     data = (b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template/><xfa:datasets '

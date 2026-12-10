@@ -98,6 +98,7 @@ def test_pdf_is_read_in_a_child_that_imports_this_package_and_keeps_reason_codes
 
 
 # --------------------------------------------------------------------------------------------- R2-12 (a): deep picture
+@pytest.mark.capped_child_ocr
 def test_picture_nested_deep_in_form_xobjects_is_not_skipped(tmp_path):
     more = {11: _stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB "
                         "/BitsPerComponent 8", bytes(range(12)))}
@@ -114,6 +115,7 @@ def test_picture_nested_deep_in_form_xobjects_is_not_skipped(tmp_path):
 
 
 # ------------------------------------------------------------------------------------- R2-12 (b): annotation appearance
+@pytest.mark.capped_child_ocr
 def test_stamp_appearance_text_is_read_or_held(tmp_path):
     ap = _stream("/Type /XObject /Subtype /Form /BBox [0 0 300 100] /Resources << /Font << /F1 4 0 R >> >>",
                  b"BT /F1 28 Tf 10 40 Td (Approved by Nils Holm) Tj ET")
@@ -125,6 +127,7 @@ def test_stamp_appearance_text_is_read_or_held(tmp_path):
     assert "NilsHolm" in ocr_text or any(u.reason == "annotation-appearance" for u in result.unreadable)
 
 
+@pytest.mark.capped_child_ocr
 def test_picture_in_a_signature_appearance_is_held(tmp_path):
     ap = _stream("/Type /XObject /Subtype /Form /BBox [0 0 100 50] /Resources << /XObject << /Im 8 0 R >> >>",
                  b"q 100 0 0 50 0 0 cm /Im Do Q")
@@ -165,6 +168,7 @@ def test_bookmarks_and_link_targets_are_read(tmp_path):
 
 
 # ----------------------------------------------------------------------------------------- R2-12 (d): form fields
+@pytest.mark.capped_child_ocr
 def test_form_field_value_on_the_parent_field_is_read(tmp_path):
     more = {6: b"<< /FT /Tx /T (Applicant) /V (Mara Lindahl) /Kids [7 0 R] >>",
             7: b"<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [72 600 300 620] /P 3 0 R >>"}

@@ -13,6 +13,11 @@ once per release (docs/DEV-DEBT.md, DD-08).
 Business-hours tests need a fixed non-UTC zone with daylight saving; the
 fixture below pins Europe/Lisbon for every test so results do not depend on
 the host or the shipped UTC default.
+
+Tests marked ``capped_child_ocr`` need the capped PDF child to render and OCR a page. With a GPU device forced
+(``THEMIS_OCR_DEVICE`` set to anything but ``cpu``) one session probe asks the child to OCR a scanned page; if the
+child is refused (``pdf-too-costly``) those tests are skipped with that reason, and the refusal itself is asserted in
+tests/test_forced_gpu_ocr_fails_closed.py. Unset or ``cpu``, nothing about them changes.
 """
 
 from __future__ import annotations
@@ -59,6 +64,40 @@ def _shifted_wall_clock(request):
         assert datetime.now(timezone.utc) - real >= timedelta(days=days - 1)
         assert time.time() - real.timestamp() >= (days - 1) * 86400
         yield
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "capped_child_ocr: needs the capped PDF child to render and OCR a page; skipped, with the reason, when a GPU "
+        "device is forced for OCR and the child is refused pdf-too-costly on this machine (tests/forced_gpu_ocr.py)",
+    )
+
+
+@pytest.fixture(scope="session")
+def _forced_gpu_ocr_probe(tmp_path_factory) -> str:
+    """Asks the real capped child, once per session, to OCR one scanned page with the forced device: "read" or
+    "refused" (pdf-too-costly), or "error <reason>" for any other refusal (the marked tests then run, and show it).
+    Only requested when a GPU device is forced and a marked test runs."""
+    from forced_gpu_ocr import REFUSED, scanned_page
+    from themis_shield.formats import FormatError, extract
+    path = scanned_page(tmp_path_factory.mktemp("forced-gpu-probe") / "scan.pdf")
+    try:
+        extract(path)
+    except FormatError as error:
+        return "refused" if str(error) == REFUSED else f"error {error}"
+    return "read"
+
+
+@pytest.fixture(autouse=True)
+def _forced_gpu_ocr_refused(request):
+    """A test marked capped_child_ocr asserts a correct reading, which a refused child cannot give: with a GPU device
+    forced and the probe refused, it is skipped with the reason (never silently dropped). Otherwise it runs."""
+    from forced_gpu_ocr import MARKER, SKIP_REASON, forced_device, pdf_ocr_missing
+    if request.node.get_closest_marker(MARKER) is None or forced_device() is None or pdf_ocr_missing() is not None:
+        return
+    if request.getfixturevalue("_forced_gpu_ocr_probe") == "refused":
+        pytest.skip(SKIP_REASON)
 
 
 def pytest_collection_modifyitems(config, items):
