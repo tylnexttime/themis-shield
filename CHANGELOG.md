@@ -19,6 +19,9 @@ All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
   PDF child, with one value-free warning per process on stderr. Before, every text except `cpu` was accepted and
   selected the GPU in both places, `"cpu"` with its quotes included, and on a machine where GPU OCR breaches the
   child's cap that refused every scanned PDF. `auto` no longer puts PDF OCR on the GPU: it is the default again.
+- **`[detection] finder_context = false` refuses the start** (`CONFIG_INVALID`; DD-69), like `0`, `0.0`, an empty
+  list or an empty table. Before, each of these gave the default context without a word. Absent or `""` is still
+  the default, and a phrase is applied as before.
 
 ### A finder prompt version per slot (10/12/2026, opt-in; feat/per-slot-prompt)
 

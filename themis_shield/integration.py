@@ -188,15 +188,17 @@ def configure_finder_prompt(config: Mapping[str, Any], institution: Mapping | No
     ``[detection.finder_prompt_by_slot]`` (slot role id = version), and the institution profile's
     ``finder_do_not_flag`` list (the deployment's own "do not list" items).
 
-    An unknown ``[detection]`` key, an unknown slot or version in the override, or a ``finder_prompt`` that is not
-    a known version (``false`` included; absent or ``""`` is the default) raises ``ValueError``, so the start is
-    refused."""
+    An unknown ``[detection]`` key, an unknown slot or version in the override, a ``finder_prompt`` that is not
+    a known version (``false`` included; absent or ``""`` is the default), or a ``finder_context`` that is not a
+    phrase (``false``, ``0`` or an empty list included since the pre-release review of 0.6, finding 9; absent or
+    ``""`` is the default) raises ``ValueError``, so the start is refused."""
     check_detection_settings(config)
     detection = config.get("detection") or {}
     prompt = detection.get("finder_prompt")
+    context = detection.get("finder_context")
     from .detectors.llm_finder import DEFAULT_FINDER_CONTEXT
     return configure_finder(
-        context=detection.get("finder_context") or DEFAULT_FINDER_CONTEXT,
+        context=DEFAULT_FINDER_CONTEXT if context is None or context == "" else context,
         prompt_version=None if prompt is None or prompt == "" else prompt,
         do_not_flag=(institution or {}).get("finder_do_not_flag"),
         prompt_by_slot=detection.get("finder_prompt_by_slot"),

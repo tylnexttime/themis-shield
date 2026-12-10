@@ -335,6 +335,14 @@ def test_the_example_config_leaves_it_off_and_its_commented_example_is_valid():
     ('[detection]\nfinder_prompt = false\n', "unknown finder prompt version"),
     ('[detection]\nfinder_prompt = 0\n', "unknown finder prompt version"),
     ('[detection]\nfinder_prompt = []\n', "unknown finder prompt version"),
+    # Pre-release review of 0.6, finding 9: finder_context = false (0, an empty list or table) gave the default
+    # context without a word; refused like any other value that is not a phrase.
+    ('[detection]\nfinder_context = false\n', "invalid finder context"),
+    ('[detection]\nfinder_context = 0\n', "invalid finder context"),
+    ('[detection]\nfinder_context = 0.0\n', "invalid finder context"),
+    ('[detection]\nfinder_context = []\n', "invalid finder context"),
+    ('[detection]\nfinder_context = {}\n', "invalid finder context"),
+    ('[detection]\nfinder_context = true\n', "invalid finder context"),
     # Pre-release review of 0.6, finding 1: the six cases that were still accepted (both slots stayed on the default).
     # A table name nothing reads, beside a good [detection]:
     ('[detection]\nfinder_prompt = "v2"\n\n[detections]\nfinder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n',
@@ -397,6 +405,21 @@ def test_an_absent_or_empty_finder_prompt_is_still_the_default():
     for detection in ({}, {"finder_prompt": ""}):
         llm_finder.configure_finder(prompt_version="v3")
         assert configure_finder_prompt({"detection": detection}, None)["prompt_version"] == "v2"
+
+
+def test_an_absent_or_empty_finder_context_is_still_the_default_and_a_phrase_is_applied():
+    for detection in ({}, {"finder_context": ""}):
+        llm_finder.configure_finder(context="a test lab")
+        assert configure_finder_prompt({"detection": detection}, None)["context"] == llm_finder.DEFAULT_FINDER_CONTEXT
+    assert configure_finder_prompt({"detection": {"finder_context": "a test lab"}}, None)["context"] == "a test lab"
+
+
+def test_a_refused_finder_context_keeps_the_earlier_context():
+    llm_finder.configure_finder(context="a test lab")
+    with pytest.raises(ValueError, match="invalid finder context") as caught:
+        configure_finder_prompt({"detection": {"finder_context": False}}, None)
+    assert classify(caught.value).code == "CONFIG_INVALID"
+    assert "a test lab" in _call(FAST)["messages"][0]["content"] + _call(FAST)["messages"][-1]["content"]
 
 
 @pytest.mark.parametrize("name", ["themis.example.toml", "rehearsal.example.toml"])
