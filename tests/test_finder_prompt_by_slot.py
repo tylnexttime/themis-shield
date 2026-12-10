@@ -203,6 +203,54 @@ def test_the_example_config_leaves_it_off_and_its_commented_example_is_valid():
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# Review of a41f0b9, finding 1: a misspelt or misplaced [detection] key is refused, never ignored
+# ----------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("text, match", [
+    # The reviewer's three triggers: one letter too many, the table form misspelt, the key above the [detection] header.
+    ('[detection]\nfinder_prompt = "v2"\nfinder_prompt_by_slots = { gemma4-26b-a4b = "v3" }\n',
+     r"unknown \[detection\] settings"),
+    ('[detection]\nfinder_prompt = "v2"\n\n[detection.finder_prompts_by_slot]\ngemma4-26b-a4b = "v3"\n',
+     r"unknown \[detection\] settings"),
+    ('finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }\n\n[detection]\nfinder_prompt = "v2"\n',
+     r"\[detection\] settings outside the \[detection\] table"),
+    # The same for the older keys.
+    ('[detection]\nfinder_promt = "v3"\n', r"unknown \[detection\] settings"),
+    ('finder_prompt = "v3"\n\n[detection]\n', r"\[detection\] settings outside the \[detection\] table"),
+    ('[detection]\nrule_pack = ["core", "au"]\n', r"unknown \[detection\] settings"),
+    # finder_prompt = false (and other non-versions) used to give v2 without a word; refused like a bad version.
+    ('[detection]\nfinder_prompt = false\n', "unknown finder prompt version"),
+    ('[detection]\nfinder_prompt = 0\n', "unknown finder prompt version"),
+    ('[detection]\nfinder_prompt = []\n', "unknown finder prompt version"),
+])
+def test_a_misspelt_or_misplaced_detection_key_refuses_and_changes_nothing(text, match):
+    llm_finder.configure_finder(prompt_version="v1", prompt_by_slot={FAST: "v3"})
+    with pytest.raises(ValueError, match=match):
+        configure_finder_prompt(tomllib.loads(text), None)
+    assert llm_finder.finder_prompt_version() == "v1"
+    assert llm_finder.finder_prompt_versions() == {FAST: "v3", THOROUGH: "v1"}
+
+
+def test_an_absent_or_empty_finder_prompt_is_still_the_default():
+    for detection in ({}, {"finder_prompt": ""}):
+        llm_finder.configure_finder(prompt_version="v3")
+        assert configure_finder_prompt({"detection": detection}, None)["prompt_version"] == "v2"
+
+
+@pytest.mark.parametrize("name", ["themis.example.toml", "rehearsal.example.toml"])
+def test_every_detection_key_the_example_configs_set_or_document_is_allowed(name):
+    from themis_shield.integration import DETECTION_KEYS
+    text = (ROOT / "config" / name).read_text(encoding="utf-8")
+    config = tomllib.loads(text)
+    assert set(config["detection"]) <= DETECTION_KEYS
+    configure_finder_prompt(config, None)  # the shipped section is accepted as it stands
+    # Keys shown only in comments inside [detection] ("# fixes = ...", "# finder_prompt_by_slot = ...").
+    section = text.split("\n[detection]\n", 1)[1].split("\n[", 1)[0]
+    commented = {line[2:].split(" = ", 1)[0] for line in section.splitlines()
+                 if line.startswith("# ") and " = " in line and line[2:].split(" = ", 1)[0].isidentifier()}
+    assert commented and commented <= DETECTION_KEYS
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # Run records (vetting record, method baseline)
 # ----------------------------------------------------------------------------------------------------------------------
 ROUTER = SimpleNamespace(runtime_settings=SimpleNamespace(catalogue_file=None))

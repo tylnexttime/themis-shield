@@ -129,17 +129,49 @@ def institution_profile(config: Mapping[str, Any]) -> dict | None:
     return document
 
 
+# Every key the gate reads from [detection], and where: tracer_model_directory and tracer_artefact_manifest_id
+# (build_router; startup.check_tracer_manifest), rule_packs (configure_rule_packs), institution_profile
+# (institution_profile; catalogues.gate), finder_context, finder_prompt and finder_prompt_by_slot
+# (configure_finder_prompt), version and fixes (configure_versions).
+DETECTION_KEYS = frozenset({
+    "tracer_model_directory", "tracer_artefact_manifest_id", "rule_packs", "institution_profile",
+    "finder_context", "finder_prompt", "finder_prompt_by_slot", "version", "fixes",
+})
+# [detection] keys refused at the top level of the file (written above every table header, TOML puts them there and
+# nothing reads them). "version" and "fixes" are left out: as top-level names they are too generic to claim.
+DETECTION_ONLY_KEYS = DETECTION_KEYS - {"version", "fixes"}
+
+
+def check_detection_settings(config: Mapping[str, Any]) -> None:
+    """Refuse an unknown ``[detection]`` key, or a ``[detection]`` key written at the top level of the file.
+
+    Review of a41f0b9, finding 1: a misspelt key (``finder_prompt_by_slots``) was ignored without a word and the
+    default prompt ran; refused now, like [markings], [policy], [legend], [typed], [hooks] and [runtime] (DD-56)
+    (CONFIG_INVALID at start-up)."""
+    section = config.get("detection") or {}
+    if not isinstance(section, Mapping):
+        raise ValueError("invalid [detection] section")
+    if set(section) - DETECTION_KEYS:
+        raise ValueError("unknown [detection] settings")
+    if set(config) & DETECTION_ONLY_KEYS:
+        raise ValueError("[detection] settings outside the [detection] table")
+
+
 def configure_finder_prompt(config: Mapping[str, Any], institution: Mapping | None) -> dict:
     """Apply ``[detection] finder_context`` and ``finder_prompt``, the opt-in per-slot override
     ``[detection.finder_prompt_by_slot]`` (slot role id = version), and the institution profile's
     ``finder_do_not_flag`` list (the deployment's own "do not list" items).
 
-    An unknown slot or version in the override raises ``ValueError``, so the start is refused."""
+    An unknown ``[detection]`` key, an unknown slot or version in the override, or a ``finder_prompt`` that is not
+    a known version (``false`` included; absent or ``""`` is the default) raises ``ValueError``, so the start is
+    refused."""
+    check_detection_settings(config)
     detection = config.get("detection") or {}
+    prompt = detection.get("finder_prompt")
     from .detectors.llm_finder import DEFAULT_FINDER_CONTEXT
     return configure_finder(
         context=detection.get("finder_context") or DEFAULT_FINDER_CONTEXT,
-        prompt_version=detection.get("finder_prompt") or None,
+        prompt_version=None if prompt is None or prompt == "" else prompt,
         do_not_flag=(institution or {}).get("finder_do_not_flag"),
         prompt_by_slot=detection.get("finder_prompt_by_slot"),
     )
