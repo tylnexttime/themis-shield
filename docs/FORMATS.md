@@ -281,3 +281,27 @@ Each family gets tests that build the file from scratch in the test (no binary f
 **the documents a body-only reader would release**: personal data only in a comment, only in the author property, only
 on a hidden sheet, only in speaker notes, only in a deleted SQLite row, only in a Power BI filter value. Before any
 format is claimed in a release it gets its own evaluation set, as every split has.
+
+**The file test set (11/12/2026; DD-45, release checklist item 6).** `tools/make_file_test_set.py` writes 24
+real-looking files with a fixed seed (5 Word, 5 Excel, 4 PowerPoint, 4 ODT, 3 ODS, 3 ODP: headings, tables of
+contents, tables, headers and footers, footnotes, comments, tracked changes, charts, pictures, hidden sheets, defined
+names, pivot tables, conditional formats, validation, slide masters, grouped shapes, speaker notes). 12 are clean (no
+personal data at all; authors are roles) and 12 carry 68 invented personal values, some in less obvious parts (a
+comment author, a hidden sheet or column, speaker notes, a pivot cache whose source sheet was deleted, a chart series
+name, a SharePoint people field, a custom property). `tools/file_test_set_report.py` reads each file through
+`formats.extract` and `render`, as `themis extract` does, with OCR off; `tests/test_file_test_set.py` pins the result.
+**What it showed:** every file read, none refused, none crashed; all 68 planted values extracted, 7 of them only
+through the generic part reader (pivot cache, chart cache, SharePoint item). 9 of the 12 clean files are held, by 19
+parts: 12 embedded objects or binary parts (the workbook Office embeds with every Word or PowerPoint chart;
+`printerSettings1.bin`, which Office writes once a sheet or deck has been set up to print; the four parts of a
+LibreOffice chart object), 4 pictures (held by design), and 3 `unknown-part` holds from the generic reader
+(LibreOffice Writer's `layout-cache`, twice; an Excel `docProps/thumbnail.wmf`, which the thumbnail rule names but
+`is_image` does not recognise). Leaving pictures aside, 6 of the 12 clean files are still held. The generic reader
+held no XML part; its cost on the clean half is text: 6,457 of the 24,852 characters extracted (settings, chart styles,
+slide masters and layouts) go to the detectors. **What it does not show:** the files are written by the generator with
+the standard library, not by Microsoft Office or LibreOffice, and not by python-docx, openpyxl, python-pptx or odfpy
+(none is installed in the project's environment); the parts modelled on Office and LibreOffice output (printer
+settings, layout cache, thumbnails, chart parts) follow the specifications and those programs' known habits and were
+not checked against files those programs saved. There are no real documents in it, so it cannot say how often real
+files carry these parts, and no detection ran, so the friction that the added text causes in detection is not
+measured.
