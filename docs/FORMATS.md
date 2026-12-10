@@ -109,7 +109,10 @@ Scanned PDFs and pictures are read **before** markings, rules or finders run, so
   the same as not set or blank (the GPU if DirectML is there in the gate's own process, the CPU in the capped child);
   `dml` or `gpu` (the GPU forced, in the capped child too, where a breach of the cap refuses the PDF,
   `pdf-too-costly`). Any other value is treated as `cpu` in both places, with one warning per process on stderr that
-  names the variable and the four words and never the value. PDFs through pypdfium2
+  names the variable and the four words and never the value. Scanned pages take a few seconds each on the CPU
+  (about 2 to 3 seconds per A4 page, measured over 1 to 24 pages on a loaded laptop) and the whole file has 300
+  seconds, so a scanned PDF of roughly 100 pages or more would be refused: that figure is extrapolated from 24
+  pages, not measured (DEV-DEBT DD-73). PDFs through pypdfium2
   (Apache-2.0/BSD), not PyMuPDF (AGPL). Installed with the optional `ocr` extra; **no download at run time**: the
   three model files are pinned by sha256 and OCR refuses to run if they differ (`themis extract --ocr-status`).
 - **PDF:** document properties; each page's own text layer; annotations (comments, notes, form values) and their
