@@ -127,8 +127,11 @@ The built-in catalogue puts the Gemma pair behind them: that is the default and 
 measured on. The shipped catalogue profile `qwen4-pair` (`profiles/catalogue/qwen4-pair.json`, selected with
 `[runtime] catalogue = "qwen4-pair"`) keeps the ids and swaps the fast slot for Qwen4-35B-A3B; both entries are
 mmap-only on the b12994 engine. Nothing in the code knows which model is behind a role: the finder prompt is chosen
-separately (`[detection] finder_prompt`), and v3 is meant for the Qwen4 pair only (README, "Choosing the finder
-pair"). `tests/test_finder_pair_choice.py` pins the defaults and both prompts' sha256.
+separately (`[detection] finder_prompt` for both slots; since 0.6 `[detection] finder_prompt_by_slot`, opt-in, gives
+one slot another version by role id), and v3 is meant for the Qwen4 pair only (README, "Choosing the finder
+pair"). An unknown slot or version, the setting under another table, or a table the gate does not read refuses the
+start (`integration.check_detection_settings`, `CONFIG_TABLES`). `tests/test_finder_pair_choice.py` pins the
+defaults and both prompts' sha256; `tests/test_finder_prompt_by_slot.py` covers the per-slot setting.
 
 **The GPU memory probe (DD-35).** Before a model is admitted the scheduler reads free GPU memory with `nvidia-smi`
 (`runtime/resources.py`). On a busy machine the probe can be slow, so a probe that times out is retried with

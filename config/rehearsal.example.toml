@@ -68,7 +68,8 @@ business_timezone = "UTC"            # IANA name used for approval deadlines
 # Empty uses the per-user defaults: <app data>/engine/llama-server and the
 # GGUF files in <app data>/models. To keep them elsewhere, name a JSON runtime
 # settings file here (engine_path, models_dir; README step 2): models_dir is
-# not a key of this table, and keys this table does not know are ignored.
+# not a key of this table, and a key this table does not know refuses the
+# start (CONFIG_INVALID).
 # (`themis runtime list` shows the built-in catalogue; it does not read this
 # file.)
 settings_file = ""
@@ -95,6 +96,11 @@ rule_packs = ["core", "au", "intl"]
 finder_context = "a training and research institute"
 finder_prompt = "v2"
 # finder_prompt = "v3"   # only with catalogue = "qwen4-pair"
+# Opt-in (new in 0.6), off unless set: another prompt version for one finder
+# slot, named by role id (gemma4-e4b is the fast slot, gemma4-26b-a4b the
+# thorough one). An unknown slot or version refuses the start, and so does
+# this line outside [detection]; config/themis.example.toml says more.
+# finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }
 institution_profile = "harbourline-eval"
 # Detection behaviour: "v0.2" (default) or "v0.1" (the evaluated v0.1
 # detection, kept as a negative control).

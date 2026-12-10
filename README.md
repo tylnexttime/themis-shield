@@ -397,7 +397,7 @@ cd C:\themis-shield
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,tracer]"   # tracer = PII-Tracer (torch, transformers)
 .\.venv\Scripts\python.exe -m pip install -e ".[ocr]"          # optional: PDFs and text inside pictures
-.\.venv\Scripts\python.exe -m pytest                             # offline test suite, about a minute
+.\.venv\Scripts\python.exe -m pytest                             # offline test suite, about six minutes
 .\.venv\Scripts\themis.exe --version                            # 0.6.0
 ```
 
@@ -441,7 +441,8 @@ once through Anthropic's OpenAI-compatible endpoint and once through the native 
 the file.
 
 **The suite in three OCR device configurations.** A release candidate's suite is run three times, one after another,
-because OCR behaves differently in each (`pytest -rs` lists every skip with its reason):
+because OCR behaves differently in each (`pytest -rs` lists every skip with its reason). Each run takes about six
+minutes (5 min 21 s to 5 min 43 s on the development laptop, 10/12/2026):
 
 - **Default** (`THEMIS_OCR_DEVICE` not set): everything runs. PDF OCR inside the capped child runs on the CPU, and
   `tests/test_ocr_in_capped_child.py` asserts that a scanned page is read there within the cap.
@@ -896,7 +897,11 @@ finder_prompt_by_slot = { gemma4-26b-a4b = "v3" }
 ```
 
 Absent or empty, nothing changes: both slots get exactly the prompt they got before. An unknown slot or version
-refuses the start (`CONFIG_INVALID`) and is never replaced by another prompt. With an override set, the vetting
+refuses the start (`CONFIG_INVALID`) and is never replaced by another prompt. The line has to be inside
+`[detection]`: since 0.6.0 the same line under another table (`[gate]`, for example), above every table header, or
+under a table name the gate does not read (`[detections]`) refuses the start too, where before it was ignored and
+the default prompt ran. What is still not noticed: a misspelt key name inside `[gate]`, `[profiles]`, `[register]`
+or `[capacity]`, which do not check their keys (DEV-DEBT DD-75). With an override set, the vetting
 record's `finder` entry gives `prompt` as `mixed` (or the one version both slots use) and each slot's version under
 `prompt_by_slot`, and, when any slot's version is not `v2`, the method baseline says no frozen evaluation covers the
 configuration. The evaluation harness takes the same setting as `--prompt-slot SLOT=VERSION` (repeatable) and
