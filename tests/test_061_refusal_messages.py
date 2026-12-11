@@ -312,13 +312,33 @@ def test_the_cloud_failures_and_the_other_codes_without_text_now_have_text():
         assert code in reasons, code
 
 
-def test_held_reasons_say_waiting_for_a_person_nothing_removed_nothing_sent():
-    from themis_shield.web.reasons import HELD_CODES, catalogue
-    reasons = catalogue()
-    for code in HELD_CODES:
-        assert reasons[code].endswith("Waiting for a person: nothing was removed and nothing was sent."), code
-    assert reasons["TRIPWIRE_NOT_CONVERGED"].startswith("NOT CONVERGED:")
+TRIPWIRE_HELD = ("TRIPWIRE_NOT_CONVERGED", "TRIPWIRE_REVIEW_REQUIRED", "TRIPWIRE_FLAGGED")
+
+
+def test_held_reasons_say_waiting_for_a_person_and_only_what_is_true_with_the_trip_wire_on():
+    """Review H1: with `[tripwire] before_human` on, the cloud double-check reads the de-identified package before any
+    person confirms or approves it (router_flow.handle); the after-approval check reads the approved package. So no
+    held text may say "nothing was sent", and the static texts of the two approval holds must hold either way."""
+    from themis_shield.web.reasons import HELD_CODES, catalogue, next_steps
+    reasons, steps = catalogue(), next_steps()
+    assert set(TRIPWIRE_HELD) <= set(HELD_CODES)
     assert "OPERATOR_APPROVAL_REQUIRED" in HELD_CODES and "REQUESTER_CONFIRM_REQUIRED" in HELD_CODES
+    for code in HELD_CODES:
+        text = reasons[code].lower()
+        # One held sentence, at the end, starting with the words the page recognises (it then says it once, not twice).
+        assert text.count("waiting for a person:") == 1, code
+        assert reasons[code].rsplit(" Waiting for a person:", 1)[1], code
+        assert "nothing was sent" not in text and "nothing was removed and nothing" not in text, code
+    for code in TRIPWIRE_HELD:
+        assert "has read" in reasons[code] and "trip-wire" in reasons[code], code
+    assert "replaced" in reasons["TRIPWIRE_NOT_CONVERGED"].split("Waiting for a person:")[1]
+    for code in ("OPERATOR_APPROVAL_REQUIRED", "REQUESTER_CONFIRM_REQUIRED"):
+        assert "nothing has been sent to the cloud answer model" in reasons[code]
+        assert "where the cloud double-check (trip-wire) runs before the person" in reasons[code]
+    assert reasons["TRIPWIRE_NOT_CONVERGED"].startswith("NOT CONVERGED:")
+    # The cloud route's next step no longer promises that an Operator approves before anything is sent.
+    assert "before anything is sent" not in steps["ROUTE_CLOUD_PII"]
+    assert "trip-wire" in steps["ROUTE_CLOUD_PII"] and "approval" in steps["ROUTE_CLOUD_PII"]
 
 
 def test_every_code_in_the_catalogue_has_a_next_step_and_none_holds_a_value_placeholder():

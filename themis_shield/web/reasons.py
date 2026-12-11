@@ -239,14 +239,40 @@ PLAIN_POLICY = {
     "AMBIGUOUS_TOKEN": "A placeholder in the answer could stand for more than one original.",
 }
 
-# 0.6.1: the codes of a job that is held, said plainly: stopped for a person, nothing removed, nothing sent (map 9.1,
+# 0.6.1: the codes of a job that is held, said plainly: stopped for a person, and what has left this computer (map 9.1,
 # item 1). Only codes given to a held response and never to a refusal (router_flow.held, the confirmation hold,
 # catalogues.tripwire); the known-miss codes are left out because a job already approved is refused under them.
-HELD = "Waiting for a person: nothing was removed and nothing was sent."
-HELD_CODES = (
-    "OPERATOR_APPROVAL_REQUIRED", "REQUESTER_CONFIRM_REQUIRED", "TRIPWIRE_NOT_CONVERGED", "TRIPWIRE_REVIEW_REQUIRED",
-    "TRIPWIRE_FLAGGED",
-)
+# The text is static, so it must be true in every configuration: with `[tripwire] before_human` on (or the deprecated
+# `enabled`), the cloud double-check has read the de-identified package before any person confirms or approves it
+# (router_flow.handle, catalogues.tripwire.protect), so "nothing was sent" is never said here. Every sentence starts
+# "Waiting for a person:"; the page leaves that sentence out where it says the same thing itself (once, not twice).
+HELD_PREFIX = "Waiting for a person:"
+HELD = {
+    # Before any approval. The trip-wire may or may not be on: say only what is true either way.
+    "REQUESTER_CONFIRM_REQUIRED": (
+        "Waiting for a person: nothing has been sent to the cloud answer model; where the cloud double-check "
+        "(trip-wire) runs before the person, it has already read the de-identified text."
+    ),
+    "OPERATOR_APPROVAL_REQUIRED": (
+        "Waiting for a person: nothing has been sent to the cloud answer model; where the cloud double-check "
+        "(trip-wire) runs before the person, it has already read the de-identified text."
+    ),
+    # Only the correction loop (before_human) gives this code: the cloud double-check read every round's package.
+    "TRIPWIRE_NOT_CONVERGED": (
+        "Waiting for a person: the cloud double-check (trip-wire) has read the de-identified text and its correction "
+        "rounds replaced with placeholders the values they could; the task was not sent to the cloud answer model."
+    ),
+    # Only the check of the approved package (after_human) gives these two: that package was read, the task not sent.
+    "TRIPWIRE_FLAGGED": (
+        "Waiting for a person: the cloud double-check (trip-wire) has read the approved de-identified package; the "
+        "task was not sent to the cloud answer model."
+    ),
+    "TRIPWIRE_REVIEW_REQUIRED": (
+        "Waiting for a person: the cloud double-check (trip-wire) has read the approved de-identified package; the "
+        "task was not sent to the cloud answer model."
+    ),
+}
+HELD_CODES = tuple(HELD)
 
 # 0.6.1: what the person can do, one plain sentence per catalogue code (GET /api/reasons "next_steps"). Fixed text
 # only: no value, no placeholder to fill, nothing from a file. A job the gate refused stays refused, and the same text
@@ -278,8 +304,9 @@ NEXT_STEPS = {
     ),
     "ROUTE_CLOUD_HANDLING_ASK": "Use the local route, or choose the cloud route and confirm when the gate asks you to.",
     "ROUTE_CLOUD_PII": (
-        "Send it if you want the cloud route: names and details are replaced first, and an Operator must approve the "
-        "job before anything is sent."
+        "Choose \"Send to the cloud, de-identified\" if you want the cloud: names and details are replaced first, and "
+        "nothing reaches the cloud answer model until the job has its approval; a cloud double-check (trip-wire), "
+        "where it is switched on before the person, reads the de-identified text before that."
     ),
     "ROUTE_LOCAL_POLICY": (
         "Use the local route; only the maintainer can authorise the cloud, in the configuration file, with a restart."
@@ -736,7 +763,7 @@ def catalogue():
     for code in MARKING_REASONS:
         result.setdefault(code, FIXED.get(code, code.replace("_", " ").capitalize() + "."))
     for code in HELD_CODES:
-        result[code] = result[code] + " " + HELD
+        result[code] = result[code] + " " + HELD[code]
     return result
 
 
