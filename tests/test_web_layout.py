@@ -837,3 +837,39 @@ def real_status(tmp_path, role="client"):
             return pool.submit(asyncio.run, fetch()).result()
     finally:
         h.cloud.close()
+
+
+def test_l10_the_page_renders_the_real_status_shape(browser, tmp_path):
+    """Review L10: the fake gate serves the real GET /api/status body (roles, unavailable, enabled, maintenance,
+    unlisted_keys present), so the page is checked against the shape the server actually sends."""
+    from themis_shield.web.reasons import next_steps
+    body = real_status(tmp_path)
+    assert {"roles", "unavailable"} <= set(body) and "maintenance" in body["detection"]
+    assert "enabled" in body["stores"]["known_miss"] and body["config"]["unlisted_keys"]
+    page = open_page(browser, FakeGate(status=body, next_steps=next_steps()))
+    assert page.locator("#role-title").inner_text() == "You are the requester"
+    assert "Signed in with a token" in page.locator("#role-session").inner_text()
+    machine = page.locator("#ov-machine").inner_text()
+    assert "No check running" in machine and "Fast finder" in machine
+    assert "OCR model files are missing" in machine  # the OCR reason through its reason block
+    gate_text = page.locator("#ov-gate").inner_text()
+    assert "Vault: not available" in gate_text and "Previously missed details: off" in gate_text
+    assert "TRIPWIRE" not in gate_text or "deprecated" in gate_text
+    # [tripwire] before_human = true in the real record: the held sentence says the double-check has read the text.
+    assert "already been read by the cloud double-check" in page.locator("#ov-waiting-hint").inner_text()
+    page.locator('[data-screen="settings"]').click()
+    config = page.locator("#config-in-force").inner_text()
+    assert "[gate]" in config and "[tripwire]" in config
+    assert "1 setting in [gate] is not read by the gate" in config
+    assert "1 setting outside every table is not read by the gate" in config
+    assert "a misspelt synthetic key" not in config and "stray_setting" not in config
+    assert page.errors == []
+
+
+def test_l10_an_operator_session_from_the_real_status_lands_on_the_queue(browser, tmp_path):
+    body = real_status(tmp_path, role="operator")
+    assert body["role"] == "operator" and body["roles"] == ["operator"]
+    page = open_page(browser, FakeGate(status=body, health_status=401))
+    page.locator("#screen-queue").wait_for(state="visible")
+    assert page.locator("#role-title").inner_text() == "You are the Operator"
+    assert page.errors == []
