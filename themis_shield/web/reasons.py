@@ -373,7 +373,8 @@ NEXT_STEPS = {
     "TOOL_PROTOCOL": _NEW_CONVERSATION,
     "CLOUD_INCOMPLETE": _CLOUD_RETRY,
     "TOOL_NOT_ALLOWED": (
-        "Ask without that tool, or ask the maintainer whether it should be allowed ([gate] allowed_local_tools)."
+        "Ask again in a new conversation without asking for that tool, or choose \"Send using the local model\"; "
+        "which tools are allowed is the maintainer's decision, not a step to get past this refusal."
     ),
     "TOOL_TOKEN_NOT_STRICT": "Ask again in a new conversation, or choose \"Send using the local model\".",
     "RESTORATION_OR_REQUIRED_STAGE_FAILED": _NEW_CONVERSATION,
@@ -425,8 +426,10 @@ NEXT_STEPS = {
         "Nothing is needed from you: another page tried to reach the gate and was refused; use the gate's own page."
     ),
     "LOCAL_BEARER_REQUIRED": (
-        "Sign in again: stop the gate (Ctrl+C in its window) and start it with `themis serve --open`, which opens a "
-        "new link to the page."
+        "Operator: run `themis serve --open-operator` again while the gate runs; requester: open the page again with "
+        "the gate's link, and if that link was used or your 8-hour session ended, ask whoever runs the gate to start "
+        "it again with `themis serve --open`, after the Operator's open reviews are done, because a restart clears "
+        "them."
     ),
     "OPERATOR_CREDENTIAL_REQUIRED": (
         "Open the Operator's page with `themis serve --open-operator` while the gate runs; the requester's sign-in "

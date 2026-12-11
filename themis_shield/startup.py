@@ -151,7 +151,8 @@ NEXT_STEPS = {
     ),
     "TRACER_MANIFEST_PLACEHOLDER": (
         "Set [detection] tracer_artefact_manifest_id to the PII-Tracer revision you reviewed (its name, an @ and the "
-        "full 40-character commit) or to a plain label without angle brackets, then start the gate again."
+        "full 40-character commit), then start the gate again; a plain label without angle brackets is accepted too, "
+        "but it records no reviewed revision, so use one only for a rehearsal with invented data."
     ),
     "TRACER_EXTRA_MISSING": (
         "From the project folder, run the virtual environment's python with -m pip install -e \".[tracer]\", then "

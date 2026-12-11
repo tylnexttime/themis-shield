@@ -493,3 +493,21 @@ def test_next_steps_name_only_controls_the_page_has():
         if code in ("ROUTINE_APPROVED", "BOARD_APPROVED", "OPERATOR_APPROVAL_REQUIRED"):
             assert '"Send now"' in step, code
     assert quoted > 40
+
+
+def test_what_to_do_never_invites_weakening_a_check_and_fits_both_roles():
+    """Review L9: the reviewed revision comes first and the plain label is for a rehearsal only; a tool refusal does
+    not suggest widening the allowed list as the way past it; the missing-credential step is right for the Operator
+    (a new Operator link, never a restart) and for the requester."""
+    from themis_shield.web.reasons import next_steps
+    steps = next_steps()
+    tracer = startup.NEXT_STEPS["TRACER_MANIFEST_PLACEHOLDER"]
+    assert tracer.index("revision you reviewed") < tracer.index("plain label")
+    assert "rehearsal" in tracer[tracer.index("plain label"):] and " or to a plain label" not in tracer
+    assert "allowed_local_tools" not in steps["TOOL_NOT_ALLOWED"]
+    assert not steps["TOOL_NOT_ALLOWED"].lower().startswith("ask the maintainer")
+    bearer = steps["LOCAL_BEARER_REQUIRED"]
+    operator, requester = bearer.split("requester:", 1)
+    assert operator.startswith("Operator:") and "--open-operator" in operator
+    assert "stop" not in operator.lower() and "restart" not in operator.lower() and "start it" not in operator
+    assert "--open" in requester
