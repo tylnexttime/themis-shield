@@ -284,3 +284,111 @@ def test_serve_prints_the_what_to_do_sentence_and_still_exits_2(tmp_path, monkey
 def test_vet_prints_the_what_to_do_sentence_because_it_prints_str_of_the_refusal():
     refusal = StartupRefused("MODEL_MISSING", "finder.gguf")
     assert str(refusal) == refusal.message and "What to do: " in str(refusal)
+
+
+# ------------------------------------------------------------------------------------------- the reason catalogue
+CLOUD_CODES = (
+    "CREDENTIAL_UNAVAILABLE", "CREDENTIAL_IN_PAYLOAD", "CLOUD_HTTP", "CLOUD_TRANSPORT", "CLOUD_PROTOCOL",
+    "CLOUD_INCOMPLETE", "CLOUD_REFUSED", "CLOUD_RESPONSE_BOUND", "CLOUD_EVENT_BOUND", "CLOUD_RELEASE_LOCK",
+    "CAPTURE_UNAVAILABLE", "UNSUPPORTED_REQUEST", "UNSUPPORTED_TOOL", "INVALID_JOB_ID",
+)
+
+
+def test_every_code_in_the_catalogue_has_plain_one_line_text():
+    from themis_shield.web.reasons import catalogue
+    for code, text in catalogue().items():
+        assert isinstance(text, str) and text.strip() == text and text, code
+        assert "\n" not in text and not text.startswith("Technical policy reason:"), code
+        assert "\u2013" not in text and "\u2014" not in text, code
+
+
+def test_the_cloud_failures_and_the_other_codes_without_text_now_have_text():
+    """Map 10.1: the 14 cloud failure codes and OUTBOUND_MESSAGES_MISMATCH fell through to the page's unknown-code
+    fallback; so did the bare KNOWN_MISS_DEADLINE a known-miss hold or refusal carries (catalogues.gate)."""
+    from themis_shield.catalogues.gate import KnownMissSweep  # noqa: F401  (the code's own source of the bare code)
+    from themis_shield.web.reasons import catalogue
+    reasons = catalogue()
+    for code in (*CLOUD_CODES, "OUTBOUND_MESSAGES_MISMATCH", "KNOWN_MISS_DEADLINE"):
+        assert code in reasons, code
+
+
+def test_held_reasons_say_waiting_for_a_person_nothing_removed_nothing_sent():
+    from themis_shield.web.reasons import HELD_CODES, catalogue
+    reasons = catalogue()
+    for code in HELD_CODES:
+        assert reasons[code].endswith("Waiting for a person: nothing was removed and nothing was sent."), code
+    assert reasons["TRIPWIRE_NOT_CONVERGED"].startswith("NOT CONVERGED:")
+    assert "OPERATOR_APPROVAL_REQUIRED" in HELD_CODES and "REQUESTER_CONFIRM_REQUIRED" in HELD_CODES
+
+
+def test_every_code_in_the_catalogue_has_a_next_step_and_none_holds_a_value_placeholder():
+    from themis_shield.web.reasons import catalogue, next_steps
+    steps, reasons = next_steps(), catalogue()
+    assert set(steps) == set(reasons)
+    for code, step in steps.items():
+        _plain_step(step)
+        assert step != reasons[code], code  # what to do, not a repeat of what happened
+
+
+def test_next_steps_are_fixed_text_that_no_configuration_reaches(tmp_path, monkeypatch):
+    """Built from a configuration holding a marker in free-text settings, the route still answers only fixed text."""
+    import asyncio
+    import httpx
+    from test_cli_and_config import _rehearsal_copy
+    from themis_shield.integration import build_router
+    from themis_shield.web.app import create_app
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    path = _rehearsal_copy(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    for old, new in (('requester_identity = "', 'requester_identity = "zz-marker-'),
+                     ('operator_identity = "', 'operator_identity = "zz-marker-')):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8")
+    router = build_router(path)
+    try:
+        assert router.identity.startswith("zz-marker-")
+
+        async def fetch():
+            app = create_app(router, token="synthetic-token")
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+                base_url="http://127.0.0.1:8742", headers={"Authorization": "Bearer synthetic-token"},
+            ) as client:
+                return await client.get("/api/reasons")
+
+        response = asyncio.run(fetch())
+        assert response.status_code == 200 and MARK not in response.text.lower()
+    finally:
+        router.cloud.close()
+        router.vault.close()
+        router.runtime.close()
+
+
+def test_api_reasons_keeps_reasons_unchanged_and_adds_next_steps(tmp_path):
+    import asyncio
+    import httpx
+    from router_fakes import harness
+    from themis_shield.web.app import create_app
+    from themis_shield.web.reasons import catalogue, next_steps
+
+    h = harness(tmp_path)
+
+    async def fetch(headers):
+        app = create_app(h.router, token="synthetic-token")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)),
+            base_url="http://127.0.0.1:8742", headers=headers,
+        ) as client:
+            return await client.get("/api/reasons")
+
+    try:
+        refused = asyncio.run(fetch({}))
+        assert refused.status_code == 401  # the credential rule of the route is as before
+        body = asyncio.run(fetch({"Authorization": "Bearer synthetic-token"})).json()
+        assert set(body) == {"reasons", "next_steps"}
+        assert body["reasons"] == catalogue() and all(isinstance(text, str) for text in body["reasons"].values())
+        assert body["next_steps"] == next_steps() and set(body["next_steps"]) <= set(body["reasons"])
+    finally:
+        h.cloud.close()

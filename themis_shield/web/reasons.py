@@ -163,6 +163,439 @@ FIXED = {
         "Nothing is waiting for a trip-wire decision on this job: re-approve and refuse apply only to a package the "
         "check after approval sent back."
     ),
+    # 0.6.1: codes a person met with no text (the page showed its unknown-code fallback). The bare sweep code is the
+    # response code of a hold or refusal (catalogues.gate KnownMissSweep.reason), beside KNOWN_MISS_HIT and _STALE.
+    "KNOWN_MISS_DEADLINE": (
+        "The known-miss sweep did not finish within its deadline, so a person checks the text before it is sent."
+    ),
+    "OUTBOUND_MESSAGES_MISMATCH": (
+        "The messages the gate de-identified could not be paired with your own messages, so the answer was not "
+        "restored or shown (fail closed)."
+    ),
+}
+
+# 0.6.1: the cloud client's failure codes (cloud/openai_compat.py, cloud/anthropic_messages.py). The router refuses
+# the job with the code (router_flow.handle, fail_job), so the page showed the unknown-code fallback for all of them.
+CLOUD = {
+    "CREDENTIAL_UNAVAILABLE": (
+        "The cloud key could not be read: the environment variable named by [cloud] api_key_env is empty or not "
+        "in the form of a key. The request was not sent."
+    ),
+    "CREDENTIAL_IN_PAYLOAD": "The cloud key itself appeared in the text about to be sent, so it was not sent.",
+    "CLOUD_HTTP": "The cloud service answered with an error instead of an answer.",
+    "CLOUD_TRANSPORT": "The connection to the cloud service failed.",
+    "CLOUD_PROTOCOL": "The cloud service's answer was not in the expected format, so it was not used.",
+    "CLOUD_REFUSED": "The cloud service refused to answer this request.",
+    "CLOUD_RESPONSE_BOUND": "The cloud answer was larger or slower than the gate's limit, so it was not used.",
+    "CLOUD_EVENT_BOUND": "One part of the streamed cloud answer was larger than the gate's limit, so it was not used.",
+    "CLOUD_RELEASE_LOCK": (
+        "The gate's last check before sending refused the package (its marking, its fingerprint or an original "
+        "value in it), so nothing was sent."
+    ),
+    "CAPTURE_UNAVAILABLE": (
+        "The gate could not write its local copy of what it sends, so it did not send anything."
+    ),
+    "UNSUPPORTED_REQUEST": (
+        "The request uses something the configured cloud interface does not support, so it was not sent."
+    ),
+    "UNSUPPORTED_TOOL": "The request names a tool the configured cloud interface does not support, so it was not sent.",
+    "INVALID_JOB_ID": "The job identifier was not in the expected form, so nothing was sent.",
+}
+
+# 0.6.1: plain text for the policy codes that had only generated text ("Technical policy reason: ..."). Used for the
+# catalogue only; the Operator's point lines (point_reason) keep reading POLICY.
+PLAIN_POLICY = {
+    "SECURITY_MARKING": "A security marking at or above the local-only level keeps this text away from the cloud.",
+    "NON_CONVERGENCE": "De-identification did not settle: replacing values kept producing new findings.",
+    "UNSUPPORTED_CONTENT": "The text holds content the gate cannot inspect, so it is not released.",
+    "DESTINATION_DENIED": "The cloud destination is not allowed for this use, so nothing is released to it.",
+    "AUTHENTICATION_FAILED": "The gate could not authenticate the request, so nothing is released.",
+    "VAULT_UNAVAILABLE": (
+        "The encrypted local store of originals could not be used, so nothing is replaced or sent."
+    ),
+    "TOKEN_EXHAUSTED": "The gate ran out of placeholder codes for this conversation.",
+    "PAYLOAD_CHANGED": "What would be sent changed after the check, so it is not released.",
+    "AMBIGUOUS_ENTITY": "The gate could not tell which person or thing a word refers to.",
+    "UNKNOWN_TOKEN": "The answer held a placeholder the gate did not issue for this conversation.",
+    "DROPPED_TOKEN": "The answer left out a placeholder that was in what was sent.",
+    "INVENTED_TOKEN": "The answer held a placeholder that the cloud made up.",
+    "MANGLED_TOKEN": "The answer changed the written form of a placeholder; the gate matched it to its original.",
+    "AMBIGUOUS_TOKEN": "A placeholder in the answer could stand for more than one original.",
+}
+
+# 0.6.1: the codes of a job that is held, said plainly: stopped for a person, nothing removed, nothing sent (map 9.1,
+# item 1). Only codes given to a held response and never to a refusal (router_flow.held, the confirmation hold,
+# catalogues.tripwire); the known-miss codes are left out because a job already approved is refused under them.
+HELD = "Waiting for a person: nothing was removed and nothing was sent."
+HELD_CODES = (
+    "OPERATOR_APPROVAL_REQUIRED", "REQUESTER_CONFIRM_REQUIRED", "TRIPWIRE_NOT_CONVERGED", "TRIPWIRE_REVIEW_REQUIRED",
+    "TRIPWIRE_FLAGGED",
+)
+
+# 0.6.1: what the person can do, one plain sentence per catalogue code (GET /api/reasons "next_steps"). Fixed text
+# only: no value, no placeholder to fill, nothing from a file. A job the gate refused stays refused, and the same text
+# sent again in the same conversation finds that job again (router_flow.log), so a fresh start means a new conversation.
+_FAULT = "Reload the page and try again; if it happens again, tell the maintainer: it points to a fault, not your text."
+_NEW_CONVERSATION = "Start the work again in a new conversation; if the same code comes back, tell the maintainer."
+_RECORD = "Nothing is needed from you: this is a line in the job's record, which the Jobs screen shows."
+_STAGES = "Nothing is needed from you: this records a step of the Operator's two approvals."
+_POINT_RECORD = "Nothing is needed from you: this records what an Operator did with a highlighted point."
+_BOARD = (
+    "Wait for the review board's decision, which is recorded outside this page with the themis register command; "
+    "nothing is sent until then."
+)
+_ESCALATE = "Nothing is needed from you: the thorough finder also runs, so the check takes longer."
+_FINDINGS = "Read the findings, then confirm the de-identified package, edit the text, or use the local route."
+_RESTORE = "Ask again in a new conversation; if it keeps happening, use the local route."
+_CLOUD_RETRY = (
+    "Start the work again in a new conversation later; if it fails again, tell the maintainer, who can check the cloud "
+    "endpoint and the key."
+)
+_MARKING = "Nothing is needed from you unless the marking shown is wrong; then correct it in the text and check again."
+
+NEXT_STEPS = {
+    # Route reasons (the route choice after a check).
+    "ROUTE_LOCAL_MARKING": "Use the local route; only if the marking is wrong, correct it in the text and check again.",
+    "ROUTE_SENSITIVE_LOCAL_OR_CONFIRM": (
+        "Choose the local route, or choose the cloud route and confirm the finished de-identified package when it is "
+        "shown."
+    ),
+    "ROUTE_CLOUD_HANDLING_ASK": "Use the local route, or choose the cloud route and confirm when the gate asks you to.",
+    "ROUTE_CLOUD_PII": (
+        "Send it if you want the cloud route: names and details are replaced first, and an Operator must approve the "
+        "job before anything is sent."
+    ),
+    "ROUTE_LOCAL_POLICY": (
+        "Use the local route; only the maintainer can authorise the cloud, in the configuration file, with a restart."
+    ),
+    # Gate and web codes.
+    "INVALID_CONVERSATION": _FAULT,
+    "REGISTER_INTAKE_CONTRACT": (
+        "Try again in a moment; if it happens again, tell the maintainer and keep the gate's terminal "
+        "open."
+    ),
+    "ROUTER_RECORD_CAPACITY": (
+        "Try again later, when older jobs have closed; if it keeps happening, the maintainer restarts the gate."
+    ),
+    "DETECTION_UNAVAILABLE": (
+        "Try again when the computer is less busy (close programs that use the GPU or memory); if it keeps happening, "
+        "look at the self-test and the memory figures and tell the maintainer."
+    ),
+    "DETECTION_TIMEOUT": "Send a shorter text, or try again when the computer is idle.",
+    "GATE_BUSY": "Wait for the other check to finish, then try again.",
+    "POLICY_BLOCK": "Read the findings to see why, then remove what was blocked or use the local route.",
+    "CANONICAL_HISTORY_NEEDS_REASSESSMENT": (
+        "Start a new conversation and send the text there: an earlier message in this one now needs a check it "
+        "cannot get."
+    ),
+    "PII_IN_PROTOCOL_FIELD": (
+        "Remove the personal detail from that field (a field such as a tool name the gate cannot rewrite), or use the "
+        "local route."
+    ),
+    "TOOL_PROTOCOL": _NEW_CONVERSATION,
+    "CLOUD_INCOMPLETE": _CLOUD_RETRY,
+    "TOOL_NOT_ALLOWED": (
+        "Ask without that tool, or ask the maintainer whether it should be allowed ([gate] allowed_local_tools)."
+    ),
+    "TOOL_TOKEN_NOT_STRICT": "Ask again in a new conversation, or use the local route.",
+    "RESTORATION_OR_REQUIRED_STAGE_FAILED": _NEW_CONVERSATION,
+    "REGISTER_UNAVAILABLE": (
+        "Try again in a moment; if it happens again, restart the gate and tell the maintainer, because the job "
+        "register could not be checked."
+    ),
+    "INVALID_REQUEST": "Send a shorter text or fewer attachments; if it happens again, tell the maintainer.",
+    "CONVERSATION_CAPACITY": (
+        "Wait for idle conversations to close (after 4 hours), or ask the maintainer to restart the gate."
+    ),
+    "CONVERSATION_BUSY": "Wait for the answer to the message already being processed, then send again.",
+    "JOB_ALREADY_COMPLETED": "Read the answer already given; for new work, start a new conversation.",
+    "APPROVAL_NOT_ACTIVE": "Start the work again in a new conversation; this job is closed and cannot be reopened.",
+    "LOCAL_AUTHORITY_REQUIRED": (
+        "Ask the maintainer to switch on local answering ([gate] local_authorised) and restart the gate; until then "
+        "nothing is answered on the local route."
+    ),
+    "SPARK_NOT_CONFIGURED": "Set the local target back to the laptop in Settings, then send again.",
+    "LOCAL_OUTPUT_INCOMPLETE": "Send again, or ask a shorter question; if it keeps happening, tell the maintainer.",
+    "DESTINATION_NOT_AUTHORISED": (
+        "Use the local route; only the maintainer can authorise the cloud, in the configuration file, with a restart."
+    ),
+    "PACKAGE_CHANGED": "Send again: the job is checked afresh against what would now be sent.",
+    "REQUESTER_CONFIRM_REQUIRED": (
+        "Open the job, read the finished de-identified package, and confirm it if it is right, or use the local route."
+    ),
+    "OPERATOR_APPROVAL_REQUIRED": (
+        "Wait for an Operator to approve both stages (the job shows its due time), then send again to release it."
+    ),
+    "APPROVED_TOKENISED": (
+        "Read the answer; the job shows what the cloud saw, which held placeholders instead of names and details."
+    ),
+    "UNSUPPORTED_OR_UNSAFE_CONTENT": (
+        "Send plain text instead (no pictures, files or other content the gate cannot "
+        "read)."
+    ),
+    "REQUIRED_STAGE_FAILED": _NEW_CONVERSATION,
+    "LOOPBACK_REQUIRED": "Use the browser on this computer; the gate only answers this computer.",
+    "LOOPBACK_HOST_REQUIRED": (
+        "Open the page at the address 127.0.0.1 with the gate's port, not at localhost or a "
+        "name."
+    ),
+    "ORIGIN_DENIED": (
+        "Nothing is needed from you: another page tried to reach the gate and was refused; use the gate's own page."
+    ),
+    "LOCAL_BEARER_REQUIRED": (
+        "Sign in again: stop the gate (Ctrl+C in its window) and start it with `themis serve --open`, which opens a "
+        "new link to the page."
+    ),
+    "OPERATOR_CREDENTIAL_REQUIRED": (
+        "Open the Operator's page with `themis serve --open-operator` while the gate runs; the requester's sign-in "
+        "cannot do this."
+    ),
+    "CONTENT_ENCODING_UNSUPPORTED": _FAULT,
+    "FRONT_DOOR_FAILED": _FAULT,
+    "CALIBRATION_MAINTENANCE": "Wait for the calibration to finish, then try again.",
+    "NOT_FOUND_OR_EXPIRED": "Start again: the job or check is no longer there (it expired, or the gate restarted).",
+    "OPERATION_REFUSED": (
+        "Look at the job's state: the action is not allowed now (an approval of your own job, or a closed job, for "
+        "example)."
+    ),
+    "INVALID_OR_UNSAFE_REQUEST": _FAULT,
+    "REQUIRED_SERVICE_UNAVAILABLE": (
+        "Try again in a moment; if it happens again, look at the gate's terminal and tell the maintainer."
+    ),
+    "LAUNCHER_CODE_INVALID": (
+        "Requester: stop the gate and start it again with `themis serve --open`; Operator: run "
+        "`themis serve --open-operator` again while the gate runs. A link works once, within 2 minutes."
+    ),
+    "RUNTIME_UNAVAILABLE": "Reload the page; if it happens again, tell the maintainer.",
+    "INVALID_PREVIEW": _FAULT,
+    "PREVIEW_EXPIRED": "Check the text again before sending: a check is valid for 10 minutes.",
+    "INVALID_CHAT_OR_PREVIEW_BINDING": "Check the text again before sending: it changed after it was checked.",
+    "CHAT_FAILED": "Look at the jobs list before trying again: a job may have been made.",
+    "INVALID_JSON": _FAULT,
+    "OPERATOR_CONSOLE_DISABLED": (
+        "Ask the maintainer to set [gate] operator_console_enabled = true and restart the gate."
+    ),
+    "INVALID_OPERATOR_ACTION": _FAULT,
+    "INVALID_HANDOVER": _FAULT,
+    "INVALID_PEER_CHECK": _FAULT,
+    "INVALID_SETTINGS": "Choose one of the values offered in Settings, then save again.",
+    "INVALID_CALIBRATION": _FAULT,
+    "CALIBRATION_JOB_CAPACITY": "Wait for a calibration already running to finish, then start this one again.",
+    "CALIBRATION_FAILED": (
+        "Close programs that use the GPU or memory and run the calibration again; if it fails again, tell the "
+        "maintainer."
+    ),
+    "CALIBRATION_NOT_FOUND": "Start the calibration again.",
+    "HOOK_OPERATION_FAILED": (
+        "Check that the gate is running on port 8742, then repeat the action in the coding assistant."
+    ),
+    # Major-job reasons (the job goes to the review board).
+    "VOLUME": (
+        "Split the work into requests of at most 5 documents and 20,000 words, or wait for the review board's "
+        "decision."
+    ),
+    "LONG_DURATION": "Ask for a shorter period (at most 7 days), or wait for the review board's decision.",
+    "REPEAT_SIGNAL": _BOARD,
+    "NEW_SOURCE": _BOARD,
+    "NEW_CONFIGURATION": _BOARD,
+    "BATCH": _BOARD,
+    "CONTRACT_SCOPE": _BOARD,
+    "NO_ENDORSEMENT": _BOARD,
+    "STATE_CHANGE": _BOARD,
+    "SENSITIVE_STATEMENT": "Use the local route, or wait for the review board's decision on the cloud route.",
+    # Marking reasons.
+    "ASSESSED": _MARKING,
+    "UNMARKED": _MARKING,
+    "UNRESOLVED": "Correct the marking so the gate can read it, or use the local route.",
+    "MANDATORY_LOCAL": "Use the local route for this text.",
+    # Completion and peer-check codes.
+    "FINISHED": "Nothing is needed from you: the job is finished.",
+    "NO_OUTPUT": "Start the work again in a new conversation if you still need an answer.",
+    "STOPPED": "Nothing is needed from you: nothing of this job was sent; start a new conversation for new work.",
+    "CHECKED": "Nothing is needed from you: the clean package was checked by a second person.",
+    "REVIEW_REQUIRED": "Ask a second person to check the clean package again before it is used.",
+    # Known miss and trip-wire.
+    "KNOWN_MISS_HIT": _FINDINGS,
+    "KNOWN_MISS_STALE": (
+        "Read the de-identified text carefully before confirming, or ask the Operator to import a current list of "
+        "past misses."
+    ),
+    "KNOWN_MISS_DEADLINE": "Read the de-identified text carefully before confirming it, or use the local route.",
+    "TRIPWIRE_UNAVAILABLE": _NEW_CONVERSATION,
+    "TRIPWIRE_FLAGGED": (
+        "Operator: read the listed findings, then re-approve the same package or refuse it; requester: wait for that."
+    ),
+    "TRIPWIRE_REVIEW_REQUIRED": (
+        "Operator: re-approve or refuse the flagged package in the trip-wire section; requester: wait for that."
+    ),
+    "TRIPWIRE_NOT_CONVERGED": (
+        "Operator: read the listed rounds and the package, then approve or refuse it; requester: wait for that."
+    ),
+    "TRIPWIRE_NOT_RUN": "Start the work again in a new conversation, so the package is made and checked afresh.",
+    # Operator review.
+    "REVIEW_UNAVAILABLE": (
+        "Requester: send the same text again, so the highlighted text is rebuilt; Operator: wait for that, then settle "
+        "the points."
+    ),
+    "REVIEW_REBUILD_REQUIRED": (
+        "Requester: send again to rebuild the package; Operator: then settle the point on the new text."
+    ),
+    "INVALID_REVIEW_ACTION": _FAULT,
+    "INVALID_REPLACEMENT_SPAN": (
+        "Choose a span that covers the point, keeps whole placeholders and is not blank, then replace again."
+    ),
+    "OPERATOR_REPLACEMENT_NOT_APPLIED": _NEW_CONVERSATION,
+    "POINT_NOT_SETTLED": "Nothing to undo: settle the point first (Not personal, Replace, or Stop).",
+    "UNDO_UNAVAILABLE": "Stop the document, or approve it as it stands.",
+    "PLACEHOLDER_IN_USE": "Leave the replacement as it is, or stop the document.",
+    "REVIEW_CLOSED": "Nothing is needed: the job is closed; start a new conversation for new work.",
+    "PLACEHOLDER_SHARED": "Undo the other replacement that uses the same placeholder first, then this one.",
+    "REPLACEMENT_TOO_SHORT": (
+        "Widen the span to take in a neighbouring word, or settle the point another way (Not personal or Stop)."
+    ),
+    "REPLACEMENT_NOT_ACCEPTED": (
+        "Choose the placeholder's own category, widen the span to take in a neighbouring word, or settle the point "
+        "another way."
+    ),
+    "REPLACEMENT_CATEGORY_WEAKER": "Choose that placeholder's category or a stronger one, then replace again.",
+    "TRIPWIRE_NOT_PENDING": "Nothing is needed: there is no trip-wire decision to make on this job.",
+    # Register reasons (lines of a job's record).
+    "INTAKE": _RECORD,
+    "LOCAL_AUTHORISED": _RECORD,
+    "SUBMITTED": _RECORD,
+    "MAJOR": _BOARD,
+    "OPERATOR_DOUBT": _BOARD,
+    "ROUTINE_APPROVED": "Send again to release the job, if you have not already.",
+    "BOARD_APPROVED": "Send again to release the job, if you have not already.",
+    "PILOT_APPROVED": (
+        "Nothing is needed from you: the gate approved this itself (test mode, the pilot fixture), not a person."
+    ),
+    "REFUSED": (
+        "Start again differently in a new conversation (for example on the local route); this job will not be "
+        "sent."
+    ),
+    "REFERRED": _BOARD,
+    "WITHDRAWN": "Start the work again in a new conversation if you still need it.",
+    "COMPLETED": "Nothing is needed from you: the job is finished.",
+    "EXPIRED": "Start the work again in a new conversation: the approval lasted 7 days and has lapsed.",
+    "BINDING_CHANGED": "Send again: what was approved changed, so the job is checked afresh.",
+    "REVISED": _RECORD,
+    "OFFLINE": "Restart the gate and tell the maintainer: the job register or its audit could not be used.",
+    "RECONCILED": _RECORD,
+    "PEER_CHECKED": _RECORD,
+    "CONFIRMED": _RECORD,
+    "SYNCED": _RECORD,
+    # Gate records (trip-wire, known miss, self-test).
+    "TRIPWIRE_SENT": _RECORD,
+    "TRIPWIRE_CORRECTED": _RECORD,
+    "TRIPWIRE_CLEAR": _RECORD,
+    "TRIPWIRE_MALFORMED": _NEW_CONVERSATION,
+    "KNOWN_MISS_ASK": (
+        "Operator: read the package for the listed past miss before approving it; requester: wait for "
+        "that."
+    ),
+    "TRIPWIRE_CONFIRMED": "Start again differently in a new conversation; this job will not be sent.",
+    "TRIPWIRE_REJECTED": _RECORD,
+    "DETECTOR_CANARY_FAILED": (
+        "Run the detector self-test again; if it fails again, close programs that use the GPU or memory, or tell the "
+        "maintainer."
+    ),
+    "DETECTOR_CANARY_PENDING": (
+        "Run the detector self-test now, or wait for it; cloud-bound work waits until it "
+        "passes."
+    ),
+    # Operator review records.
+    "POINT_NOT_PERSONAL": _POINT_RECORD,
+    "POINT_REPLACED": _POINT_RECORD,
+    "STOPPED_BY_OPERATOR": (
+        "Start again differently in a new conversation if you still need it; nothing of this job is "
+        "sent."
+    ),
+    "PACKAGE_REOPENED": "Requester: send again, so the clean package is rebuilt with the Operator's replacement.",
+    "REVIEW_POINTS_UNRESOLVED": "Settle every highlighted point (Not personal, Replace, or Stop), then approve.",
+    "POINT_UNDONE": "Operator: settle the point again before approving.",
+    # The Operator's two stages.
+    "STAGE1_REQUESTED": "Operator: read the de-identified summary and approve it (stage 1) or refuse it.",
+    "STAGE1_APPROVED": _STAGES,
+    "PACKAGE_READY": "Operator: approve the exact text that will be sent (stage 2) or refuse it.",
+    "PACKAGE_FAILED": _NEW_CONVERSATION,
+    "STAGE2_APPROVED": _STAGES,
+    "STAGE1_REASSESS": "Operator: read the changed summary and approve stage 1 again, or refuse it.",
+    "GATE_REFUSED": _NEW_CONVERSATION,
+    "SEND_AUTHORISED": _STAGES,
+    "ABANDONED_SYNTHETIC": "Start the work again in a new conversation; this one was withdrawn after 30 idle minutes.",
+    # Escalation: both finders run.
+    "ESCALATE:tier1-personal-finding": _ESCALATE,
+    "ESCALATE:document-sensitivity": _ESCALATE,
+    "ESCALATE:text-length": _ESCALATE,
+    "ESCALATE:attachment": _ESCALATE,
+    "ESCALATE:injection-signal": _ESCALATE,
+    "ESCALATE:thorough": _ESCALATE,
+    # Policy reasons.
+    "BLOCK:stage-failed": (
+        "Try again when the computer is less busy (close programs that use the GPU or memory), or use the local route."
+    ),
+    "BLOCK:stage-timeout": "Send a shorter text, or try again when the computer is idle.",
+    "BLOCK:stage-missing": "Try again; if it happens again, tell the maintainer.",
+    "BLOCK:malformed-output": "Try again; if it happens again, tell the maintainer.",
+    "BLOCK:incomplete-output": "Try again; if it happens again, tell the maintainer.",
+    "ASK:unmatched-llm-values": "Read the whole de-identified text before you confirm it.",
+    "BLOCK:secret": "Remove the password, key or token from the text, then check again.",
+    "BLOCK:security-marking": "Use the local route for this text.",
+    "BLOCK:non-convergence": "Shorten or simplify the text, then check again.",
+    "BLOCK:unsupported-content": "Send plain text instead.",
+    "BLOCK:destination-denied": "Use the local route.",
+    "BLOCK:authentication-failed": "Reload the page and sign in again; if it happens again, tell the maintainer.",
+    "BLOCK:vault-unavailable": "Restart the gate and tell the maintainer.",
+    "BLOCK:token-exhausted": "Start a new conversation and send the text there.",
+    "BLOCK:payload-changed": "Check the text again before sending.",
+    "ASK:sensitive": "Confirm the de-identified package if it is right, or use the local route.",
+    "ASK:disagreement-empty-llm": "Read the text for names and details yourself, then confirm or edit it.",
+    "ASK:disagreement-few-persons": "Check the names in the text yourself, then confirm or edit it.",
+    "ASK:quasi-identifier": "Confirm, or edit the text so the detail no longer singles someone out.",
+    "ASK:injection-signal": "Check that the instruction-like words are meant, then confirm or edit the text.",
+    "ASK:ambiguous-entity": "Check the text yourself, then confirm or edit it.",
+    "ASK:typed-indirect": _FINDINGS,
+    "ASK:known-miss-hit": _FINDINGS,
+    "ASK:known-miss-stale": _FINDINGS,
+    "BLOCK:known-miss-unreadable": (
+        "Tell the maintainer, who can check the known-miss register file; nothing is released until "
+        "then."
+    ),
+    "ASK:known-miss-deadline": _FINDINGS,
+    "RESTORE:unknown-token": _RESTORE,
+    "RESTORE:dropped-token": (
+        "Check the answer for anything it left out, and ask again in a new conversation if that matters."
+    ),
+    "RESTORE:invented-token": _RESTORE,
+    "RESTORE:mangled-token": "Read the answer as usual: the changed placeholder was matched to its original.",
+    "RESTORE:ambiguous-token": _RESTORE,
+    # Cloud failures (the job was refused; nothing more is sent for it).
+    "CREDENTIAL_UNAVAILABLE": (
+        "Ask the maintainer to put the cloud key in the environment variable that [cloud] api_key_env names and "
+        "restart the gate; then start the work again in a new conversation."
+    ),
+    "CREDENTIAL_IN_PAYLOAD": (
+        "Remove the key from your text, start the work again in a new conversation, and tell the maintainer to "
+        "replace the key."
+    ),
+    "CLOUD_HTTP": _CLOUD_RETRY,
+    "CLOUD_TRANSPORT": (
+        "Check this computer's network connection, then start the work again in a new conversation."
+    ),
+    "CLOUD_PROTOCOL": _CLOUD_RETRY,
+    "CLOUD_REFUSED": "Rephrase the request and start again in a new conversation, or use the local route.",
+    "CLOUD_RESPONSE_BOUND": "Ask for a shorter answer in a new conversation, or use the local route.",
+    "CLOUD_EVENT_BOUND": _CLOUD_RETRY,
+    "CLOUD_RELEASE_LOCK": _NEW_CONVERSATION,
+    "CAPTURE_UNAVAILABLE": (
+        "Tell the maintainer that the gate's capture folder cannot be written; then start the work again in a new "
+        "conversation."
+    ),
+    "UNSUPPORTED_REQUEST": "Send plain text without tools or attachments, in a new conversation.",
+    "UNSUPPORTED_TOOL": "Ask without that tool, in a new conversation.",
+    "INVALID_JOB_ID": _NEW_CONVERSATION,
+    "OUTBOUND_MESSAGES_MISMATCH": _NEW_CONVERSATION,
 }
 POLICY = {
     "STAGE_FAILED": "A required detection stage failed.",
@@ -246,7 +679,7 @@ def point_reason(reason, label):
 
 
 def catalogue():
-    result = {**FIXED, **REASONS, **STAGE_REASONS, **GATE_RECORD_REASONS, **REVIEW_REASONS}
+    result = {**FIXED, **CLOUD, **REASONS, **STAGE_REASONS, **GATE_RECORD_REASONS, **REVIEW_REASONS}
     result.update({
         PII_FOUND: "Tier-1 personal findings require both finder tiers.",
         DOCUMENT_SENSITIVE: "The document sensitivity score requires both finder tiers.",
@@ -260,9 +693,16 @@ def catalogue():
     for item in ReasonCode:
         # Every installed enum member gets readable text. Named technical
         # reasons have explicit explanations, including BLOCK:/ASK: values.
-        result[item.value] = POLICY.get(
+        result[item.value] = POLICY.get(item.name) or PLAIN_POLICY.get(
             item.name, "Technical policy reason: " + item.name.replace("_", " ").lower() + ".",
         )
     for code in MARKING_REASONS:
         result.setdefault(code, FIXED.get(code, code.replace("_", " ").capitalize() + "."))
+    for code in HELD_CODES:
+        result[code] = result[code] + " " + HELD
     return result
+
+
+def next_steps():
+    """One plain sentence per catalogue code: what the person can do (0.6.1). Fixed text only, value-free."""
+    return dict(NEXT_STEPS)

@@ -240,7 +240,10 @@ def create_app(
 
     @app.get("/api/reasons")
     async def reasons():
-        return {"reasons": catalogue()}
+        # 0.6.1: "next_steps" (what the person can do, per code) is additive; "reasons" is unchanged. Imported here so
+        # that this handler is the only part of app.py package B changes.
+        from .reasons import next_steps
+        return {"reasons": catalogue(), "next_steps": next_steps()}
 
     @app.get("/api/models")
     async def models():
