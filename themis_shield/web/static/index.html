@@ -88,7 +88,7 @@
           <article class="card" aria-labelledby="ov-waiting-label">
             <div class="label" id="ov-waiting-label">Waiting for a person</div>
             <div id="ov-waiting" class="figure">0</div>
-            <p id="ov-waiting-hint" class="hint">Held means waiting for a person: nothing was removed and nothing was sent.</p>
+            <p id="ov-waiting-hint" class="hint">Held means waiting for a person. Nothing has been sent to the cloud answer model; where the cloud double-check (trip-wire) runs before the person, it has already read the de-identified text.</p>
           </article>
           <article class="card" aria-labelledby="ov-ready-label">
             <div class="label" id="ov-ready-label">Approved, ready to send</div>
@@ -120,7 +120,7 @@
         <div class="screen-head">
           <div>
             <h1 id="chat-heading">Chat</h1>
-            <p>Every message is checked on this computer before it can go anywhere. A cloud send waits for the Operator.</p>
+            <p>Every message is checked on this computer before it can go anywhere. A cloud send waits for its approval.</p>
           </div>
           <button type="button" id="new-chat">New conversation</button>
         </div>
@@ -216,8 +216,7 @@
         <div class="screen-head">
           <div>
             <h1 id="queue-heading">Queue</h1>
-            <p>Everything waiting for the Operator. Held means waiting for a person: nothing was removed and nothing
-              was sent.</p>
+            <p>Everything waiting for the Operator. <span id="queue-held">Held means waiting for a person. Nothing has been sent to the cloud answer model; where the cloud double-check (trip-wire) runs before the person, it has already read the de-identified text.</span></p>
           </div>
           <button type="button" id="refresh-operator">Refresh</button>
         </div>

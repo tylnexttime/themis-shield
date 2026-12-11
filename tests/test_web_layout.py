@@ -130,13 +130,13 @@ class FakeGate:
     until `release_preview()` (so a test can look at the progress panel)."""
 
     def __init__(self, *, status=None, next_steps=None, operator_enabled=True, jobs=None, queue=None,
-                 preview=None, health_status=200, hold_preview=False, chat=None):
+                 preview=None, health_status=200, hold_preview=False, chat=None, pilot=False, errors=None):
         self.responses = {
             "/api/reasons": {"reasons": catalogue(), **({"next_steps": next_steps} if next_steps is not None else {})},
             "/api/settings": {
                 "local_target": "laptop", "default_local_model": "gemma4-e4b",
                 "default_cloud_model": "themis/cloud:example-cloud-model",
-                "operator_console_enabled": operator_enabled, "pilot_fixture_enabled": False,
+                "operator_console_enabled": operator_enabled, "pilot_fixture_enabled": pilot,
             },
             "/api/models": {"local": [local_model()], "cloud": [{
                 "id": "themis/cloud:example-cloud-model", "display_name": "Synthetic cloud",
@@ -163,6 +163,9 @@ class FakeGate:
                        "scheduler": {"status": "ready"}, "canary": {"enabled": True}, "synthetic_only": True,
                        "pilot_fixture": False}
         self.hold_preview = hold_preview
+        # {(method, path): (status, code)}: the gate refuses that request with that code (value-free error body).
+        self.errors = errors or {}
+        self.bodies = []
         self.held = []
         self.chat = chat
         self.calls = []
@@ -181,7 +184,13 @@ class FakeGate:
     def __call__(self, route):
         path = route.request.url.split("8742", 1)[-1].split("?", 1)[0]
         self.calls.append((route.request.method, path))
-        if path.endswith("/reveal"):
+        if route.request.method == "POST":
+            self.bodies.append((path, route.request.post_data))
+        if (route.request.method, path) in self.errors:
+            status, code = self.errors[(route.request.method, path)]
+            route.fulfill(status=status, content_type="application/json",
+                          body=json.dumps({"error": {"message": code, "type": "themis_error", "code": code}}))
+        elif path.endswith("/reveal"):
             self.revealed.append(route.request.method)
             route.fulfill(content_type="application/json",
                           body=json.dumps({"point_id": POINT["id"], "original": "Synthetic Blake", "reveals": 1}))
@@ -246,7 +255,9 @@ def browser():
 
 @pytest.mark.parametrize("width,height", [(1280, 800), (1440, 1000)])
 def test_findings_single_scroll_column_and_polish(browser, width, height):
-    gate = FakeGate()
+    # Review H1: "An Operator still approves every cloud send" is said only when the gate reports a configuration in
+    # which it is true (here: the trip-wire off, the test mode off), so this test's gate now supplies its status.
+    gate = FakeGate(status=status_body("client"))
     page = open_page(browser, gate, width=width, height=height, timezone_id="Europe/Lisbon")
     page.locator('[data-screen="chat"]').click()  # 0.6.1 opens on the Overview; Chat is one click away
     page.locator("#prompt").fill("Synthetic question.")
@@ -518,4 +529,83 @@ def test_keyboard_focus_is_visible(browser, scheme):
         return { screen: el.dataset.screen, outline: style.outlineStyle, width: parseFloat(style.outlineWidth) };
     }""")
     assert focused["screen"] == "overview" and focused["outline"] != "none" and focused["width"] >= 2
+    assert page.errors == []
+
+
+# -- review fixes (0.6.1 pre-release review) ---------------------------------------------------------------------
+
+HELD_CHAT = [{"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+              "themis": {"route": "held", "reason": "OPERATOR_APPROVAL_REQUIRED", "job_id": "JOB-2026-0002"}}]
+# The three held sentences and the RELEASE sentences the page may use (review H1), by configuration.
+HELD_OFF = "Held means waiting for a person. Nothing was removed and nothing was sent."
+HELD_BEFORE = ("Held means waiting for a person. The de-identified text has already been read by the cloud "
+               "double-check (trip-wire); nothing else was sent.")
+HELD_ANY = ("Held means waiting for a person. Nothing has been sent to the cloud answer model; where the cloud "
+            "double-check (trip-wire) runs before the person, it has already read the de-identified text.")
+RELEASE_OFF = "An Operator still approves every cloud send before anything leaves this computer."
+RELEASE_BEFORE = ("An Operator still approves every send to the cloud answer model. Before that approval the cloud "
+                  "double-check (trip-wire) reads the de-identified text; nothing else leaves this computer first.")
+RELEASE_ANY = ("Nothing is sent to the cloud answer model until the job is approved. Where the cloud double-check "
+               "(trip-wire) runs before the person, it reads the de-identified text first.")
+
+
+def _with_tripwire(tripwire):
+    body = status_body("client")
+    if tripwire is not None:
+        body["config"]["tables"]["tripwire"] = tripwire
+    return body
+
+
+@pytest.mark.parametrize("status,held,release", [
+    (_with_tripwire(None), HELD_OFF, RELEASE_OFF),                                       # no [tripwire]: off
+    (_with_tripwire({"enabled": False}), HELD_OFF, RELEASE_OFF),
+    (_with_tripwire({"before_human": True}), HELD_BEFORE, RELEASE_BEFORE),
+    (_with_tripwire({"enabled": True}), HELD_BEFORE, RELEASE_BEFORE),                    # the deprecated alias
+    (_with_tripwire({"enabled": True, "after_human": True}), None, RELEASE_OFF),        # toggles decide: after only
+    (None, HELD_ANY, RELEASE_ANY),                                                       # no /api/status (0.6.0)
+    ({**status_body("client"), "config": None, "unavailable": ["config"]}, HELD_ANY, RELEASE_ANY),
+], ids=["no-table", "off", "before", "alias", "after-only", "no-status", "config-unavailable"])
+def test_held_and_release_wording_says_only_what_is_true_for_the_trip_wire(browser, status, held, release):
+    """Review H1: "nothing was sent" and "an Operator approves before anything leaves" only when the gate reports a
+    configuration where that is true; with the trip-wire before the person it says the cloud double-check has read
+    the text; without the configuration, the wording that is true in every configuration."""
+    gate = FakeGate(status=status, chat=HELD_CHAT, jobs=[LOCAL_JOB, {**QUEUE_JOB, "status": "Awaiting-Operator"}])
+    page = open_page(browser, gate)
+    hint = page.locator("#ov-waiting-hint").inner_text()
+    if held:
+        assert held in hint
+    else:
+        assert "sent back after approval has already been read" in hint and "Nothing was removed" not in hint
+    page.locator('[data-screen="chat"]').click()
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    page.locator("#findings").wait_for(state="visible")
+    findings = page.locator("#findings").inner_text()
+    assert release in findings
+    if release != RELEASE_OFF:
+        assert RELEASE_OFF not in findings
+    page.get_by_role("button", name="Send to the cloud, de-identified").click()
+    box = page.locator(".held-box")
+    box.wait_for()
+    callout = box.locator(".callout").inner_text()
+    if held:
+        assert callout == held
+    # Said once: the reason above the box leaves out the catalogue's own "Waiting for a person" sentence.
+    answer = page.locator("article.message.assistant").inner_text()
+    assert answer.count("Waiting for a person") == 0 and answer.count("Held means waiting for a person") == 1
+    if held != HELD_OFF:
+        assert "Nothing was removed and nothing was sent" not in page.locator("main").inner_text()
+    assert page.errors == []
+
+
+def test_the_test_mode_that_approves_by_itself_is_never_called_an_operator_approval(browser):
+    gate = FakeGate(status=_with_tripwire(None), pilot=True)
+    page = open_page(browser, gate)
+    page.locator('[data-screen="chat"]').click()
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    page.locator("#findings").wait_for(state="visible")
+    findings = page.locator("#findings").inner_text()
+    assert "Test mode is on: the gate may approve a routine cloud job by itself, with no person." in findings
+    assert "An Operator still approves every" not in findings
     assert page.errors == []

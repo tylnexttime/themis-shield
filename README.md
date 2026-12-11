@@ -588,7 +588,11 @@ explained next to it.
 (`operator-token` beside `gate-token`, same format). Give the gate token to API clients and hooks; never the Operator
 token.
 
-Send a chat message. If it would go to the cloud, it is held: waiting for a person, nothing removed and nothing sent.
+Send a chat message. If it would go to the cloud, it is held: waiting for a person. Nothing has been sent to the cloud
+answer model; only if the cloud double-check is switched on before the person (`[tripwire] before_human`, or the
+deprecated `enabled`; the rehearsal configuration leaves it off) has it already read the de-identified text. With
+`[gate] pilot_fixture_enabled` on (a test mode, off in the rehearsal configuration) the gate may approve a routine
+job by itself, with no person.
 To decide, open the Operator session: while the gate runs, `themis serve --open-operator` reads `operator-token`, asks
 the gate for a one-use Operator code (two minutes) and opens the browser with it. In **Queue**, open the job's
 **Review**, settle each hold point, then approve in two steps (the summary, then the exact text that will be sent).

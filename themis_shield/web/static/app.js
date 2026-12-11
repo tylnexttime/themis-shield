@@ -96,7 +96,7 @@ const STAGE_WORDS = {
   overrun: "Still checking, past the time allowed: the result will be refused"
 };
 const DECISIONS = {
-  RELEASE: ["No problems found", "ok", "An Operator still approves every cloud send before anything leaves this computer."],
+  RELEASE: ["No problems found", "ok", null],  // the sentence depends on the configuration: releaseWords()
   ASK: ["A person must look first", "held", "Confirm the finished package, edit the text, or use the local route."],
   BLOCK: ["Cannot go to the cloud", "stop", "Use the local route, or remove the cause and check again. There is no override."]
 };
@@ -104,7 +104,59 @@ const ROUTE_WORDS = {
   local: "Answered on this computer", "cloud-tokenised": "Sent to the cloud with placeholders",
   held: "Held: waiting for a person", blocked: "Blocked: nothing sent"
 };
+/* What has left this computer while a job waits (review H1). The cloud trip-wire's before_human mode reads the
+   de-identified package BEFORE any person confirms or approves it; its after_human mode reads the approved package
+   just before the task. The page says "nothing was sent" only when the gate reports a configuration in which that is
+   true; when it cannot tell, it uses the wording that is true in every configuration. */
 const HELD_MEANS = "Held means waiting for a person. Nothing was removed and nothing was sent.";
+const HELD_TRIPWIRE_BEFORE = "Held means waiting for a person. The de-identified text has already been read by the cloud double-check (trip-wire); nothing else was sent.";
+const HELD_TRIPWIRE_AFTER = "Held means waiting for a person. Nothing was sent to the cloud answer model; a job the cloud double-check (trip-wire) sent back after approval has already been read by it.";
+const HELD_ANY = "Held means waiting for a person. Nothing has been sent to the cloud answer model; where the cloud double-check (trip-wire) runs before the person, it has already read the de-identified text.";
+const RELEASE_OPERATOR = "An Operator still approves every cloud send before anything leaves this computer.";
+const RELEASE_OPERATOR_TRIPWIRE = "An Operator still approves every send to the cloud answer model. Before that approval the cloud double-check (trip-wire) reads the de-identified text; nothing else leaves this computer first.";
+const RELEASE_PILOT = "Test mode is on: the gate may approve a routine cloud job by itself, with no person.";
+const RELEASE_ANY = "Nothing is sent to the cloud answer model until the job is approved. Where the cloud double-check (trip-wire) runs before the person, it reads the de-identified text first.";
+/* The trip-wire's two modes from the configuration file as loaded ([tripwire]; catalogues.gate.settings): with
+   before_human or after_human written, those decide; with neither, the deprecated `enabled` means before_human.
+   null when the gate did not supply its configuration. */
+function tripwireModes() {
+  if (state.statusSource !== "ok" || unavailable("config")) return null;
+  const tables = state.status.config.tables;
+  if (!tables || typeof tables !== "object") return null;
+  const trip = tables.tripwire;
+  if (trip === undefined) return { before: false, after: false };
+  if (!trip || typeof trip !== "object") return null;
+  if ("before_human" in trip || "after_human" in trip) return { before: trip.before_human === true, after: trip.after_human === true };
+  return { before: trip.enabled === true, after: false };
+}
+/* The test mode that approves by itself: from /api/settings; null when the gate did not say. */
+function pilotSetting() {
+  const value = state.settings?.pilot_fixture_enabled;
+  return typeof value === "boolean" ? value : null;
+}
+function heldMeans({ local = false } = {}) {
+  if (local) return HELD_MEANS;  // the trip-wire never runs for local-only work
+  const modes = tripwireModes();
+  if (!modes) return HELD_ANY;
+  if (modes.before) return HELD_TRIPWIRE_BEFORE;
+  if (modes.after) return HELD_TRIPWIRE_AFTER;
+  return HELD_MEANS;
+}
+function releaseWords() {
+  const pilot = pilotSetting(), modes = tripwireModes();
+  if (pilot === true) {
+    if (modes && !modes.before) return RELEASE_PILOT;
+    return `${RELEASE_PILOT} ${modes ? "Before that, the cloud double-check (trip-wire) reads the de-identified text." : "Where the cloud double-check (trip-wire) runs before the person, it reads the de-identified text first."}`;
+  }
+  if (pilot === null || !modes) return RELEASE_ANY;
+  return modes.before ? RELEASE_OPERATOR_TRIPWIRE : RELEASE_OPERATOR;
+}
+/* A held reason's catalogue text without its own "Waiting for a person: ..." sentence, where the page says what held
+   means itself (said once, not twice). */
+function withoutHeldSentence(code) {
+  const text = why(code), at = text.indexOf(" Waiting for a person:");
+  return at > 0 ? text.slice(0, at) : text;
+}
 function finderName(slot) { return SLOT_JOBS[slot] || slot; }
 
 /* ------------------------------------------------------------------------------------------- status ---- */
@@ -175,7 +227,7 @@ function renderOverview() {
     $("ov-waiting").textContent = String(operator + board);
     const parts = [`${operator} for the Operator`, `${board} for the review board`];
     if (offline) parts.push(`${offline} held because the register was unavailable`);
-    $("ov-waiting-hint").textContent = `${parts.join(", ")}. ${HELD_MEANS}`;
+    $("ov-waiting-hint").textContent = `${parts.join(", ")}. ${heldMeans()}`;
     $("ov-ready").textContent = String(jobs.filter(approved).length);
   }
   renderHealth(); renderSelfTest(); renderMachine(); renderGate();
@@ -420,9 +472,7 @@ function renderPreview(record, message = "") {
   const [words, tone, then] = DECISIONS[preview.decision];
   const outcome = node("div", null, "outcome");
   outcome.append(chip(words, tone), node("span", `Decision code ${preview.decision}`, "hint code"));
-  findings.append(outcome, node("p", preview.decision === "RELEASE" && pilotOn()
-    ? "Test mode is on: the gate may approve a routine cloud job by itself, with no person."
-    : then));
+  findings.append(outcome, node("p", preview.decision === "RELEASE" ? releaseWords() : then));
   if (Array.isArray(preview.reasons) ? preview.reasons.length : preview.reasons) findings.append(reasonBlock(preview.reasons));
   findings.append(node("h3", `Protective marking: ${preview.marking.label || preview.marking.class}`), reasonBlock(preview.marking.reason_code));
   if (mandatoryLocal(preview.marking) || preview.marking.banner) findings.append(node("p",
@@ -462,8 +512,9 @@ function renderPreview(record, message = "") {
   else findings.append(node("p", "Blocked. Edit and check again; there is no override.", "protected"));
   findings.append(controls);
   if (preview.decision !== "BLOCK" && routeOptions(preview).some(option => option.route === "cloud")) findings.append(node("p",
-    pilotOn() ? "A cloud send is approved automatically in test mode when it is routine; otherwise it waits for the Operator."
-      : `A cloud send is held for the Operator first. ${HELD_MEANS}`, "hint"));
+    pilotSetting() === true ? "A cloud send is approved automatically in test mode when it is routine; otherwise it waits for the Operator."
+      : pilotSetting() === false ? `A cloud send is held for the Operator first. ${heldMeans()}`
+        : `A cloud send waits for its approval first. ${heldMeans()}`, "hint"));
   findings.hidden = false;
   $("discard-preview").hidden = false;
   findings.scrollIntoView({ block: "start" });
@@ -556,7 +607,7 @@ async function sendChecked(intent) {
       if (!isRetry) { $("prompt").value = ""; state.attachments = []; renderAttachments(); }
       state.retry = null;
       invalidate();
-      notice(metadata.route === "held" ? `Held for approval. ${HELD_MEANS} This page never sends by itself.` : "Response complete.");
+      notice(metadata.route === "held" ? `Held for approval. ${heldMeans({ local: intent === "local" })} This page never sends by itself.` : "Response complete.");
       await loadCanary().catch(() => {});
     } catch (error) {
       if (scheduled) clearTimeout(scheduled);
@@ -569,7 +620,9 @@ async function sendChecked(intent) {
 }
 function finishAnswer(answer, text, metadata, snapshot, intent) {
   answer.route.replaceChildren(badge(metadata.route, ROUTE_WORDS[metadata.route]));
-  answer.reason.replaceChildren(node("strong", "Why: "), reasonBlock(metadata.reason));
+  // A held reason's own "Waiting for a person" sentence is left out here: the held box below says it, once.
+  answer.reason.replaceChildren(node("strong", "Why: "), metadata.route === "held" && typeof metadata.reason === "string"
+    ? reasonBlock(metadata.reason, { text: withoutHeldSentence(metadata.reason) }) : reasonBlock(metadata.reason));
   if (metadata.tiers_ms) answer.extras.append(node("p", "Check times: " + Object.entries(metadata.tiers_ms)
     .map(([tier, ms]) => `${["", "quick checks", "fast finder", "thorough finder"][tier] || `tier ${tier}`} ${numeric(Number.isFinite(ms) ? ms / 1000 : null, " s")}`).join(" · "), "hint"));
   if (metadata.unknown_tokens || metadata.dropped_tokens) answer.extras.append(node("p",
@@ -578,7 +631,7 @@ function finishAnswer(answer, text, metadata, snapshot, intent) {
     `Withheld in a link: ${numeric(metadata.withheld_in_url)} placeholder${metadata.withheld_in_url === 1 ? "" : "s"} the cloud wrote inside a web address ` +
     "stayed as placeholders, so no real value goes into a link. Do not guess values.", "protected"));
   if (metadata.route === "cloud-tokenised") cloudView(answer.extras, metadata.job_id, text);
-  if (metadata.route === "held") startHeld(answer, metadata.job_id, snapshot, intent);
+  if (metadata.route === "held") startHeld(answer, metadata.job_id, snapshot, intent, metadata.reason);
   if (state.localOnly && metadata.route === "cloud-tokenised") fail(new GateError("Safety mismatch: cloud processing reported for a local-only conversation. Stop and investigate."));
 }
 /* "Show what the cloud saw": the exact de-identified payload and the cloud's tokenised answer, fetched on request.
@@ -618,7 +671,16 @@ function stageIndicators(job) {
     badge(job.stage2, `Step 2, the exact text: ${STEP_WORDS[job.stage2] || job.stage2 || "not started"}`));
   return result;
 }
-function startHeld(answer, id, snapshot, intent) {
+/* The held sentence for one job: from the configuration when the gate supplies it; otherwise the reason's own
+   catalogue sentence (written to be true in every configuration), or the page's own sentence that is. */
+function heldFor(reason, local) {
+  if (local || tripwireModes()) return heldMeans({ local });
+  const text = typeof reason === "string" ? why(reason) : "", at = text.indexOf(" Waiting for a person:");
+  if (at < 0) return HELD_ANY;
+  const rest = text.slice(at + " Waiting for a person:".length).trim();
+  return `Held means waiting for a person. ${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
+}
+function startHeld(answer, id, snapshot, intent, reason) {
   const box = node("section", null, "held-box"), detail = node("div"), pollStatus = node("p", "Checking approval status…", "hint");
   const send = button("Send now", () => action(async () => {
     if (state.busy || state.reading) throw new GateError("Finish the current local action first.");
@@ -629,8 +691,11 @@ function startHeld(answer, id, snapshot, intent) {
   const record = { id, detail, pollStatus, send, timer: null, errors: 0, polling: false };
   const actions = node("div", null, "actions");
   actions.append(send, button("Check status again", () => action(() => pollHeld(record))));
-  box.append(node("p", HELD_MEANS, "callout held"),
-    node("p", "The Operator approves in two steps: the summary, then the exact text that will be sent. When both are done, Send now checks the same text again and sends it. This page never sends by itself."),
+  box.append(node("p", heldFor(reason, intent === "local"), "callout held"),
+    node("p", (pilotSetting() === false ? "The Operator approves in two steps: "
+      : pilotSetting() === true ? "Test mode is on: the gate may approve a routine job by itself; otherwise the Operator approves in two steps: "
+        : "Where the test mode that approves by itself is on, the gate may approve a routine job; otherwise the Operator approves in two steps: ")
+      + "the summary, then the exact text that will be sent. When both are done, Send now checks the same text again and sends it. This page never sends by itself."),
     node("h3", `Held job ${id}`), detail, pollStatus, actions);
   answer.extras.append(box);
   state.held.set(record, record);
@@ -1118,9 +1183,9 @@ function tripwireSection(id, review) {
           await loadOperator();
         }), { primary: true }),
         button("Refuse the job", () => action(async () => {
-          if (!window.confirm("Refuse this job? Nothing is sent.")) return;
+          if (!window.confirm("Refuse this job? The task is not sent; the cloud double-check has already read this package.")) return;
           await api(`/api/operator/${idPath(id)}/tripwire/refuse`, { method: "POST", body: {} });
-          notice("Refused. Nothing was sent.");
+          notice("Refused. The task was not sent to the cloud answer model.");
           await loadOperator();
         }), { kind: "danger" }));
       section.append(actions);
@@ -1162,13 +1227,14 @@ function waitsFor(job) {
   if (job.stage1 === "requested") return [review.total ? "Every point is settled: ready for step 1" : "Nothing was held, but every cloud message waits for the Operator", "Read the text that would be sent, then approve the summary."];
   if (job.package === "building") return ["The exact text is being built", "It is built and bound when the requester sends again."];
   if (job.stage2 === "pending" && job.package === "ready") return ["Ready for step 2", "Approve the exact text that will be sent."];
-  return ["Waiting for the Operator", HELD_MEANS];
+  return ["Waiting for the Operator", heldMeans()];
 }
 function renderQueue() {
   const list = $("operator-queue");
   list.replaceChildren();
   const label = state.queueLabel && state.queueLabel.toLowerCase() !== "synthetic rehearsal" ? ` (${state.queueLabel})` : "";
   $("queue-label").textContent = `Synthetic rehearsal${label}`;
+  $("queue-held").textContent = heldMeans();
   $("queue-since").hidden = !state.queue.length || state.queue.some(sinceOf);
   for (const job of state.queue) {
     const id = jobID(job), [title, hint] = waitsFor(job), item = node("div", null, "row");
@@ -1287,7 +1353,7 @@ async function renderReview() {
     return;
   }
   const review = job.review;
-  $("review-sub").textContent = `${sinceOf(job) ? waitingSince(job) + " " : ""}Due ${date(job.due)}. Held means waiting for a person: nothing was removed and nothing was sent.`;
+  $("review-sub").textContent = `${sinceOf(job) ? waitingSince(job) + " " : ""}Due ${date(job.due)}. ${heldMeans()}`;
   $("review-state").append(statusChip(job.status));
   const layout = node("div", null, "review-layout"), main = node("div", null, "review-side"), side = node("div", null, "review-side");
   const textCard = node("section", null, "card");

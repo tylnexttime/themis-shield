@@ -12,9 +12,13 @@ released, held or blocked, in who may approve, or in the boundary (this computer
 - **The six-tab page is replaced** by a sidebar interface in plain HTML, CSS and JavaScript (no framework, no build
   step, nothing loaded from outside this computer). Requester: Overview, Chat, Jobs, Handover, Models, Settings.
   Operator: Queue and Review (the old Operator tab, split). Every action of the old page is kept.
-- **It says what things mean.** "Held" is explained at first use and on every held job: waiting for a person, nothing
-  removed, nothing sent. A decision of RELEASE is shown as "No problems found" with the code small beside it and the
-  sentence that an Operator still approves every cloud send. The two approval stages read "Approve the summary" and
+- **It says what things mean.** "Held" is explained at first use and on every held job: waiting for a person, and
+  what has left this computer. The sentence follows the configuration the gate reports (`GET /api/status`, `[tripwire]`,
+  and the test mode from `/api/settings`): "nothing was removed and nothing was sent" only with the cloud trip-wire
+  off; with it on before the person, that the cloud double-check has already read the de-identified text and nothing
+  else was sent; when the gate does not report its configuration, a sentence true in every configuration. A decision
+  of RELEASE is shown as "No problems found" with the code small beside it and, by the same rule, that an Operator
+  still approves every cloud send (or that the test mode may approve a routine job by itself). The two approval stages read "Approve the summary" and
   "Approve the exact text that will be sent", each with why it is not yet possible. Finders are named by job (fast,
   thorough) with their model. Every reason shows its plain text, a "What to do" line and its code.
 - **It says who you are.** A role card shows requester or Operator and when the session ends, and states that the same
@@ -50,7 +54,8 @@ released, held or blocked, in who may approve, or in the boundary (this computer
   read `CONFIG_INCOMPLETE` with a text about `[gate]`). Exit statuses are unchanged.
 - **The reason catalogue** has text for every code (185 to 211: the cloud failure codes, `OUTBOUND_MESSAGES_MISMATCH`
   and others had none), and `/api/reasons` adds `next_steps`: one sentence per code on what the person can do.
-  Reasons that only hold a job end with "Waiting for a person: nothing was removed and nothing was sent."
+  Reasons that only hold a job end with a "Waiting for a person:" sentence that is true with the cloud trip-wire on
+  and off: the three trip-wire holds say that the cloud double-check has read the text and the task was not sent.
 - Not done: the messages of the coding-assistant hooks (DD-83) and `themis vet` errors outside the start-up path
   (DD-81).
 
