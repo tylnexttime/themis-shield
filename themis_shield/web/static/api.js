@@ -1,13 +1,18 @@
 /* Same-origin cookie authentication. No bearer token is held by JavaScript. */
 import { why } from "./reasons.js";
 
+/* A refusal keeps the gate's reason code (a closed, value-free code, checked below) and a lead sentence without the
+   reason's text, so the page can show the reason as everywhere else: plain text, "What to do", the code small. */
 export class GateError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, code = "", lead = "") {
     super(message);
     this.name = "GateError";
     this.status = status;
+    this.code = code;
+    this.lead = lead;
   }
 }
+const safeCode = candidate => typeof candidate === "string" && /^[A-Za-z0-9_:.-]{1,128}$/.test(candidate) ? candidate : "";
 export async function request(path, { method = "GET", body, signal, accept = "application/json" } = {}) {
   if (!path.startsWith("/api/")) throw new GateError("Unsupported local endpoint.");
   let response;
@@ -25,15 +30,16 @@ export async function request(path, { method = "GET", body, signal, accept = "ap
     let code = "";
     try {
       const data = await response.json();
-      const candidate = data.error?.code ?? data.reason_code ?? data.reason ?? data.detail?.reason;
-      if (typeof candidate === "string" && /^[A-Za-z0-9_:.-]{1,128}$/.test(candidate)) code = candidate;
+      code = safeCode(data.error?.code ?? data.reason_code ?? data.reason ?? data.detail?.reason);
     } catch { /* Never echo arbitrary error bodies. */ }
     if (response.status === 401 || response.status === 403) {
-      throw new GateError("The local session is missing or this action is not permitted. Open through the local launcher. " + why(code), response.status);
+      const lead = "The gate refused this request from this browser's session.";
+      throw new GateError(`${lead} ${why(code)}`, response.status, code, lead);
     }
+    const lead = `The gate refused the request (${response.status}). Check the register before retrying a send.`;
     throw new GateError(
       `The gate refused the request (${response.status}): ${why(code)} Check the register before retrying a send.`,
-      response.status
+      response.status, code, lead
     );
   }
   return response;
@@ -82,7 +88,10 @@ export async function streamChat(body, onChunk, signal) {
     let chunk;
     try { chunk = JSON.parse(value); }
     catch { throw new GateError("A stream event was malformed. Check the register."); }
-    if (chunk.error) throw new GateError(why(chunk.error.code));
+    if (chunk.error) {
+      const code = safeCode(chunk.error.code);
+      throw new GateError(why(code), 0, code, "The gate stopped this answer. Check the register before retrying a send.");
+    }
     const content = chunk.choices?.[0]?.delta?.content;
     if (content !== undefined && typeof content !== "string") throw new GateError("Unsupported stream content.");
     if (chunk.themis !== undefined && chunk.themis && chunk.themis.route === undefined) {

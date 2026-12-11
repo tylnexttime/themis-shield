@@ -105,7 +105,10 @@ main:focus { outline:none; }
 .band.held { background:var(--held-bg); color:var(--held-ink); border:1px solid var(--held-ink); }
 .band button { background:var(--panel); color:var(--ink); }
 .error { border:1px solid var(--stop-ink); border-radius:var(--radius); background:var(--stop-bg); color:var(--stop-ink);
-  padding:10px 14px; max-height:140px; overflow:auto; font-weight:550; }
+  padding:10px 14px; max-height:240px; overflow:auto; font-weight:550; }
+.error p { margin:0; }
+.error .reason .reason-text, .error .reason .reason-next, .error .reason .reason-code { color:var(--stop-ink); font-weight:400; }
+.error .reason .reason-code { font-size:.8rem; }
 .notice { color:var(--muted); font-size:.86rem; min-height:1.3rem; margin:0; }
 .screen { min-width:0; display:flex; flex-direction:column; gap:16px; flex:0 0 auto; }
 .screen-head { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap; }

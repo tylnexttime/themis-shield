@@ -43,15 +43,20 @@ function listResponse(data, key) {
   if (Array.isArray(data?.[key])) return data[key];
   throw new GateError(`The ${key} list is incomplete.`);
 }
+/* The error banner. A refusal that carries the gate's reason code shows it through the same reason block as the rest
+   of the page (review M1): the plain text, "What to do", and the code small. */
 function fail(error) {
   if (error?.name === "AbortError") return;
-  $("error").textContent = error?.message || "The local action failed. Nothing further was sent.";
-  $("error").hidden = false;
+  const banner = $("error");
+  if (typeof error?.code === "string" && error.code) {
+    banner.replaceChildren(node("p", error.lead || "The gate refused the request.", "error-lead"), reasonBlock(error.code));
+  } else banner.replaceChildren(node("p", error?.message || "The local action failed. Nothing further was sent.", "error-lead"));
+  banner.hidden = false;
 }
 function notice(text) { $("notice").textContent = text; }
 async function action(work) {
   $("error").hidden = true;
-  $("error").textContent = "";
+  $("error").replaceChildren();
   try { return await work(); } catch (error) { fail(error); return null; }
 }
 /* Background refreshes never raise the error banner; the screen they feed says "not available" instead. */

@@ -609,3 +609,33 @@ def test_the_test_mode_that_approves_by_itself_is_never_called_an_operator_appro
     assert "Test mode is on: the gate may approve a routine cloud job by itself, with no person." in findings
     assert "An Operator still approves every" not in findings
     assert page.errors == []
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_refused_request_shows_its_reason_what_to_do_and_the_code(browser, scheme):
+    """Review M1: a refusal reaches the person through the same reason block as the rest of the page: the plain
+    text, "What to do" and the code small; for a refused request and for an error inside the answer's stream."""
+    from themis_shield.web.reasons import catalogue, next_steps
+    reasons, steps = catalogue(), next_steps()
+    gate = FakeGate(status=status_body("client"), next_steps=steps,
+                    errors={("POST", "/api/preview"): (503, "GATE_BUSY")})
+    page = open_page(browser, gate, scheme=scheme)
+    page.locator('[data-screen="chat"]').click()
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    banner = page.locator("#error")
+    banner.wait_for(state="visible")
+    text = banner.inner_text()
+    assert reasons["GATE_BUSY"] in text
+    assert "What to do: " + steps["GATE_BUSY"] in text and "Code GATE_BUSY" in text
+    assert banner.locator(".reason-code").inner_text() == "Code GATE_BUSY"
+    assert page.evaluate(CONTRAST) == []
+    # An error event inside the streamed answer is shown the same way.
+    del gate.errors[("POST", "/api/preview")]
+    gate.chat = [{"error": {"code": "CLOUD_HTTP", "message": "CLOUD_HTTP"}}]
+    page.locator("#check").click()
+    page.locator("#findings").wait_for(state="visible")
+    page.get_by_role("button", name="Send to the cloud, de-identified").click()
+    page.locator("#error .reason-code").get_by_text("Code CLOUD_HTTP").wait_for()
+    assert "What to do: " + steps["CLOUD_HTTP"] in banner.inner_text()
+    assert page.errors == []
