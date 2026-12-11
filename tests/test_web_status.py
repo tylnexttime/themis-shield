@@ -371,6 +371,9 @@ def test_ocr_from_the_real_module_without_an_engine(monkeypatch):
     from themis_shield.formats import ocr
     monkeypatch.setattr(ocr, "_device_warned", True)  # its warn-once state is restored after this test
     probe = status.OcrProbe()
+    # An earlier test in the same run may already have built the engine (a module global): the probe must not build
+    # or replace one, whatever was there before.
+    engine_before = ocr._engine
     for written, setting, child in (
         ("", "auto", "cpu"), (" 'CPU' ", "cpu", "cpu"), ("gpu", "gpu", "gpu"), ("dml", "gpu", "gpu"),
         (ENV_MARKER, "cpu", "cpu"),
@@ -384,7 +387,7 @@ def test_ocr_from_the_real_module_without_an_engine(monkeypatch):
         assert value["gate_process"] in {"cpu", "gpu", None}
         if setting == "cpu":
             assert value["gate_process"] == "cpu"
-    assert ocr._engine is None
+    assert ocr._engine is engine_before
 
 
 def test_ocr_unavailable_gives_the_closed_reason():
