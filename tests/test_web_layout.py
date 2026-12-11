@@ -409,7 +409,11 @@ def test_the_operator_lands_on_the_queue_and_requester_actions_say_why_they_are_
 
 
 def test_progress_is_shown_while_a_check_runs(browser):
-    status = status_body("client", detection={"active": True, "stage": "pii-tracer", "started_at": _iso(timedelta()),
+    # Review L6: the stage is one the gate really sends (web/detection.py DETECTION_STAGES), and the panel says the
+    # step is the gate's current check, which may be another request's while this one waits.
+    from themis_shield.web.detection import DETECTION_STAGES
+    assert "detecting" in DETECTION_STAGES
+    status = status_body("client", detection={"active": True, "stage": "detecting", "started_at": _iso(timedelta()),
                                                "elapsed_seconds": 41, "deadline_seconds": 600, "waiting": 1})
     gate = FakeGate(status=status, hold_preview=True)
     page = open_page(browser, gate)
@@ -417,8 +421,10 @@ def test_progress_is_shown_while_a_check_runs(browser):
     page.locator("#prompt").fill("Synthetic question.")
     page.locator("#check").click()
     progress = page.locator("#check-progress")
-    progress.get_by_text("Looking for names and details").wait_for(timeout=10000)
-    assert "41 s of the 10 min allowed" in progress.inner_text() and "1 more waiting" in progress.inner_text()
+    progress.get_by_text("Checking a text").wait_for(timeout=10000)
+    text = progress.inner_text()
+    assert "41 s of the 10 min allowed" in text and "1 more waiting behind it" in text
+    assert "The gate's current check, which may be another request's while this one waits" in text
     gate.release_preview()
     page.locator("#findings").wait_for(state="visible")
     assert progress.is_hidden()

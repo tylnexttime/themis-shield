@@ -86,18 +86,9 @@ const STEP_WORDS = { requested: "waiting", pending: "waiting", approved: "approv
 const PACKAGE_WORDS = { building: "being built", ready: "built", failed: "could not be built" };
 const JOB_WORDS = { fast: "Fast finder", thorough: "Thorough finder" };
 const SLOT_JOBS = { "gemma4-e4b": "Fast finder", "gemma4-26b-a4b": "Thorough finder" };
+// The closed list the gate sends (web/detection.py DETECTION_STAGES); any other value is shown as its code.
 const STAGE_WORDS = {
-  waiting: "Waiting for another check to finish", queued: "Waiting for another check to finish",
-  admission: "Waiting for another check to finish", markings: "Looking for protective markings",
-  rules: "Checking identifier rules", tracer: "Looking for names and details (PII-Tracer)",
-  "pii-tracer": "Looking for names and details (PII-Tracer)", loading: "Loading a model",
-  "model-loading": "Loading a model", "fast-finder": "Fast finder reading the text",
-  "finder-fast": "Fast finder reading the text", "gemma4-e4b": "Fast finder reading the text",
-  "thorough-finder": "Thorough finder taking a second look", "finder-thorough": "Thorough finder taking a second look",
-  "gemma4-26b-a4b": "Thorough finder taking a second look", typed: "Asking the local model short questions",
-  policy: "Deciding", known_miss: "Comparing with previously missed details", "known-miss": "Comparing with previously missed details",
-  // The closed list the gate sends today (web/detection.py DETECTION_STAGES).
-  detecting: "Checking the text", "self-test": "Running the detector self-test",
+  detecting: "Checking a text", "self-test": "Running the detector self-test",
   overrun: "Still checking, past the time allowed: the result will be refused"
 };
 const DECISIONS = {
@@ -331,7 +322,7 @@ function detectionText(detection) {
   const stage = detection.stage ? STAGE_WORDS[detection.stage] || `Step: ${detection.stage}` : "Starting";
   const spent = duration(detection.elapsed_seconds), limit = duration(detection.deadline_seconds);
   return `${stage}. ${spent || "Time not supplied"}${limit ? ` of the ${limit} allowed` : ""}.` +
-    (detection.waiting ? ` ${detection.waiting} more waiting.` : "");
+    (detection.waiting ? ` ${detection.waiting} more waiting behind it.` : "");
 }
 function renderGate() {
   const box = $("ov-gate"), status = state.status;
@@ -423,6 +414,9 @@ function renderProgress() {
   box.replaceChildren(node("p", progress.kind === "recheck"
     ? "Checking the same text again before sending, on this computer."
     : "Checking on this computer. Nothing leaves this computer during the check.", ""));
+  // Review L6: the gate reports its own detection, whoever started it (this page, another tab, a coding assistant);
+  // so the step shown is the gate's current check, and the others wait behind it.
+  if (detection?.active) box.append(node("p", "The gate's current check, which may be another request's while this one waits:", "hint"));
   if (detection?.active) {
     const bar = node("progress");
     if (Number.isFinite(detection.deadline_seconds) && detection.deadline_seconds > 0 && Number.isFinite(detection.elapsed_seconds)) {
