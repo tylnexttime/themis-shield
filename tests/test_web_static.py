@@ -403,3 +403,100 @@ def test_withheld_in_url_reaches_the_page_and_the_page_shows_it(tmp_path):
     # The page reads the field next to unknown_tokens / dropped_tokens (headless Chrome shows it: runs/webui).
     script = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "metadata.withheld_in_url" in script and "metadata.unknown_tokens" in script
+
+# ------------------------------------------------------------------------------------ the 0.6.1 interface ---
+SHIPPED_TEXT = sorted(path for path in STATIC.iterdir() if path.suffix in {".html", ".css", ".js", ".svg"})
+
+
+class _Markup(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.inline_scripts, self.styles, self.handlers, self.style_attributes, self.csp = 0, 0, [], [], None
+        self._script = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "script":
+            self._script = not attrs.get("src")
+        if tag == "style":
+            self.styles += 1
+        if tag == "meta" and (attrs.get("http-equiv") or "").lower() == "content-security-policy":
+            self.csp = attrs.get("content")
+        self.handlers += [f"{tag} {name}" for name in attrs if name.lower().startswith("on")]
+        if "style" in attrs:
+            self.style_attributes.append(tag)
+
+    def handle_data(self, data):
+        if self._script and data.strip():
+            self.inline_scripts += 1
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._script = False
+
+
+def test_the_page_keeps_its_content_security_policy_and_needs_no_inline_code():
+    markup = _Markup()
+    markup.feed((STATIC / "index.html").read_text(encoding="utf-8"))
+    assert markup.csp is not None
+    policy = dict(part.strip().split(" ", 1) for part in markup.csp.split(";") if part.strip())
+    assert policy["default-src"] == "'none'" and policy["script-src"] == "'self'" and policy["style-src"] == "'self'"
+    assert policy["connect-src"] == "'self'" and policy["font-src"] == "'none'"
+    assert "unsafe" not in markup.csp
+    assert markup.inline_scripts == 0 and markup.styles == 0
+    assert markup.handlers == [] and markup.style_attributes == []
+
+
+@pytest.mark.parametrize("path", SHIPPED_TEXT, ids=lambda path: path.name)
+def test_nothing_is_loaded_from_outside_and_no_server_value_becomes_html(path):
+    source = path.read_text(encoding="utf-8")
+    # No network resource: no web font, no CDN, no remote image (the SVG namespace is a name, not a request).
+    assert not re.search(r"https?://(?!www\.w3\.org/2000/svg)", source), "a remote reference"
+    assert "@import" not in source and "url(" not in source and "@font-face" not in source
+    if path.suffix == ".js":
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+                     "setAttribute(\"style\"", ".style."):
+            assert sink not in source, f"{path.name} uses {sink}"
+
+
+@pytest.mark.parametrize("path", SHIPPED_TEXT, ids=lambda path: path.name)
+def test_public_repository_hygiene_in_the_page(path):
+    source = path.read_text(encoding="utf-8")
+    assert "\u2013" not in source and "\u2014" not in source, "an en or em dash"
+    assert not re.search("|".join(("plu" + "mb", "Wod" + "onga", "TA" + "FE", "D" + "&" + "A", "Cl" + "aude", "Kilo" + " Code", "VS" + " Code")), source, re.I)
+
+
+def test_the_page_never_reads_release_as_sent_and_says_what_held_means():
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "Technical decision" not in script
+    assert "Held means waiting for a person. Nothing was removed and nothing was sent." in script
+    assert "An Operator still approves every cloud send" in script
+    # Finders are named by job (map 9.1 item 9), never "finder E4B" / "finder 26B".
+    assert "finder E4B" not in script and "finder 26B" not in script
+    assert "Fast finder" in script and "Thorough finder" in script
+
+
+def test_the_page_uses_the_status_and_next_steps_contract_and_tolerates_their_absence():
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    reasons = (STATIC / "reasons.js").read_text(encoding="utf-8")
+    assert '"/api/status"' in script and "error?.status === 404" in script
+    assert "catalogue.next_steps" in script and "not given by this version of the gate" in reasons
+
+
+def test_the_only_browser_storage_is_the_theme_choice():
+    for path in STATIC.glob("*.js"):
+        source = path.read_text(encoding="utf-8")
+        if path.name == "theme.js":
+            assert re.findall(r"localStorage\.(\w+)\(", source) == ["getItem", "setItem", "removeItem"]
+            assert 'var KEY = "themis-theme";' in source
+        else:
+            assert "localStorage" not in source and "sessionStorage" not in source and "indexedDB" not in source
+
+
+def test_the_settings_descriptions_carry_only_the_four_risk_grades():
+    source = (STATIC / "settings-meta.js").read_text(encoding="utf-8")
+    meta = json.loads(source[source.index("Object.freeze(") + len("Object.freeze("):source.rindex(");")])
+    grades = {entry["risk"] for table in meta.values() for entry in table.values()}
+    assert grades == {"cosmetic", "changes friction", "changes what is released", "can make the gate refuse to start"}
+    assert {"gate", "detection", "vault", "cloud"} <= set(meta)
+    assert all(entry["meaning"].strip() for table in meta.values() for entry in table.values())
