@@ -173,6 +173,32 @@ FIXED = {
         "The messages the gate de-identified could not be paired with your own messages, so the answer was not "
         "restored or shown (fail closed)."
     ),
+    # 0.6.1 review M2: codes the page puts in a reason block that had no text. The start-up notice (Overview) reuses
+    # the notice's own fixed text (catalogues.gate.TRIPWIRE_ALIAS_TEXT, below); the hold point an Operator settles;
+    # the two kinds of point the gate or the trip-wire settled by themselves.
+    "TRIPWIRE_UNREPLACED": (
+        "The cloud trip-wire flagged a short or common-word name that the gate never replaces by itself, so an Operator "
+        "decides it."
+    ),
+    "REPLACED_BY_GATE": "The gate replaced this value with a placeholder by itself; no person needs to settle it.",
+    "REPLACED_BY_TRIPWIRE": (
+        "The cloud trip-wire's correction loop replaced this value with a placeholder; no person needs to settle it."
+    ),
+}
+
+# 0.6.1 review M2: why text in pictures cannot be read (formats.ocr.available; GET /api/status ocr.reason). Fixed words.
+OCR = {
+    "ocr-unavailable": (
+        "Text in pictures cannot be read on this computer: the optional OCR packages are not installed, so scanned "
+        "pages and pictures are held, never treated as empty."
+    ),
+    "ocr-models-missing": (
+        "Text in pictures cannot be read: the OCR model files are missing, so scanned pages and pictures are held."
+    ),
+    "ocr-models-changed": (
+        "Text in pictures cannot be read: the OCR model files differ from the ones the gate pins, so OCR is not "
+        "started and scanned pages and pictures are held."
+    ),
 }
 
 # 0.6.1: the cloud client's failure codes (cloud/openai_compat.py, cloud/anthropic_messages.py). The router refuses
@@ -660,6 +686,29 @@ NEXT_STEPS = {
     "stage-failed:os": "Run the self-test again; if it keeps failing, tell the maintainer.",
     "stage-failed:out-of-memory": "Close programs that use the GPU or memory, then run the self-test again.",
     "stage-timeout": "Run the self-test again when the computer is idle.",
+    # 0.6.1 review M2: codes the page shows that had no next step.
+    "TRIPWIRE_ENABLED_ALIAS": (
+        "Ask the maintainer to replace [tripwire] enabled with before_human = true or after_human = true, whichever "
+        "placement is meant, and restart the gate."
+    ),
+    "TRIPWIRE_UNREPLACED": (
+        "Operator: settle the point (\"Not personal: leave it\", \"Replace it\" or \"Stop the document\") before "
+        "approving; requester: wait for that."
+    ),
+    "REPLACED_BY_GATE": _POINT_RECORD,
+    "REPLACED_BY_TRIPWIRE": _POINT_RECORD,
+    "ocr-unavailable": (
+        "Nothing is needed for plain text; to read scanned pages and pictures, the maintainer installs the OCR extra "
+        "(pip install -e \".[ocr]\") and restarts the gate."
+    ),
+    "ocr-models-missing": (
+        "Ask the maintainer to reinstall the OCR extra (pip install -e \".[ocr]\"), which brings the model files, and "
+        "restart the gate."
+    ),
+    "ocr-models-changed": (
+        "Ask the maintainer to reinstall the pinned OCR package version (pip install -e \".[ocr]\") and restart the "
+        "gate; changed model files are never used."
+    ),
 }
 POLICY = {
     "STAGE_FAILED": "A required detection stage failed.",
@@ -743,7 +792,11 @@ def point_reason(reason, label):
 
 
 def catalogue():
-    result = {**FIXED, **CLOUD, **STAGE_FAILURES, **REASONS, **STAGE_REASONS, **GATE_RECORD_REASONS, **REVIEW_REASONS}
+    from themis_shield.catalogues.gate import TRIPWIRE_ALIAS_NOTICE, TRIPWIRE_ALIAS_TEXT
+    result = {
+        **FIXED, **CLOUD, **STAGE_FAILURES, **OCR, **REASONS, **STAGE_REASONS, **GATE_RECORD_REASONS,
+        **REVIEW_REASONS, TRIPWIRE_ALIAS_NOTICE: TRIPWIRE_ALIAS_TEXT,
+    }
     result.update({
         PII_FOUND: "Tier-1 personal findings require both finder tiers.",
         DOCUMENT_SENSITIVE: "The document sensitivity score requires both finder tiers.",

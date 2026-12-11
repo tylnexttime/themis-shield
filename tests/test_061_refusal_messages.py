@@ -422,3 +422,50 @@ def test_the_stage_failure_kinds_the_self_test_reports_have_text_and_a_next_step
     reasons, steps = catalogue(), next_steps()
     for code in ("stage-failed", "stage-timeout", *(code for _, code in _FAILURE_KINDS)):
         assert code in reasons and code in steps, code
+
+
+def _codes_the_page_can_show():
+    """Every code the page can put in a reason block, derived from the code that makes them (review M2): the hold
+    points' reasons, the start-up notice codes, the OCR reasons, and every code the server answers a refused request
+    with (the page's error banner shows its reason block since review M1)."""
+    import ast
+    import inspect
+    import re
+    from pathlib import Path
+    from themis_shield.formats import ocr
+    from themis_shield.register.review_records import POINT_REASONS as REGISTER_POINT_REASONS
+    from themis_shield.startup import config_notices
+    from themis_shield.web.reasons import POINT_REASONS
+    from themis_shield.web.status import _NOTICE_CODE
+
+    codes = {}
+    for code in (*POINT_REASONS, *REGISTER_POINT_REASONS):
+        codes[code] = "hold point"
+    for line in config_notices({"tripwire": {"enabled": True}}):
+        codes[_NOTICE_CODE.search(line).group(1)] = "start-up notice"
+    returns = [node.value.value for node in ast.walk(ast.parse(inspect.getsource(ocr.available)))
+               if isinstance(node, ast.Return) and isinstance(node.value, ast.Constant) and node.value.value]
+    assert len(returns) == 3, returns  # the three reasons OCR can be unavailable
+    for code in returns:
+        codes[code] = "OCR reason"
+    package = Path(__file__).parents[1] / "themis_shield"
+    for path in package.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        for pattern in (r"\berror\(\s*\"([A-Za-z_:\-]+)\"", r"GateFailure\(\s*\"([A-Za-z_:\-]+)\"",
+                        r"CloudFailure\(\s*\"([A-Za-z_:\-]+)\""):
+            for match in re.finditer(pattern, source):
+                codes.setdefault(match.group(1), f"refusal in {path.name}")
+    return codes
+
+
+def test_every_code_the_page_can_show_has_text_and_a_next_step():
+    from themis_shield.web.reasons import catalogue, next_steps
+    reasons, steps = catalogue(), next_steps()
+    codes = _codes_the_page_can_show()
+    for code in ("TRIPWIRE_ENABLED_ALIAS", "TRIPWIRE_UNREPLACED", "ocr-unavailable", "ocr-models-missing",
+                 "ocr-models-changed", "GATE_BUSY", "PREVIEW_EXPIRED", "CLOUD_HTTP"):
+        assert code in codes, code  # the derivation finds the codes the review named
+    missing = sorted(f"{code} ({where})" for code, where in codes.items() if code not in reasons or code not in steps)
+    assert missing == []
+    from themis_shield.catalogues.gate import TRIPWIRE_ALIAS_TEXT
+    assert reasons["TRIPWIRE_ENABLED_ALIAS"] == TRIPWIRE_ALIAS_TEXT
