@@ -90,7 +90,10 @@ const STAGE_WORDS = {
   "finder-fast": "Fast finder reading the text", "gemma4-e4b": "Fast finder reading the text",
   "thorough-finder": "Thorough finder taking a second look", "finder-thorough": "Thorough finder taking a second look",
   "gemma4-26b-a4b": "Thorough finder taking a second look", typed: "Asking the local model short questions",
-  policy: "Deciding", known_miss: "Comparing with previously missed details", "known-miss": "Comparing with previously missed details"
+  policy: "Deciding", known_miss: "Comparing with previously missed details", "known-miss": "Comparing with previously missed details",
+  // The closed list the gate sends today (web/detection.py DETECTION_STAGES).
+  detecting: "Checking the text", "self-test": "Running the detector self-test",
+  overrun: "Still checking, past the time allowed: the result will be refused"
 };
 const DECISIONS = {
   RELEASE: ["No problems found", "ok", "An Operator still approves every cloud send before anything leaves this computer."],
