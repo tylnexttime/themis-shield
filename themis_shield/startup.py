@@ -98,6 +98,92 @@ REASONS = {
     "STARTUP_FAILED": "Startup failed for another reason; check the configuration and dependencies.",
 }
 
+# 0.6.1: one "What to do:" sentence per refusal, printed after the reason by `themis serve` and `themis vet` (which
+# prints str() of the refusal). Fixed text only: no value, no path from the configuration, no placeholder to fill.
+NEXT_STEPS = {
+    "CONFIG_MISSING": (
+        "Copy config/rehearsal.example.toml to config/local.toml under the folder you start the gate from, or give "
+        "the file's path with --config or in the THEMIS_CONFIG environment variable."
+    ),
+    "CONFIG_UNREADABLE": (
+        "Correct the TOML syntax at the line and column shown (a missing quote or bracket is the usual cause; if no "
+        "line is shown, save the file as UTF-8 text), then start the gate again."
+    ),
+    "CONFIG_INCOMPLETE": (
+        "Add the missing setting, comparing the file with config/rehearsal.example.toml, then start the gate again."
+    ),
+    "CONFIG_INVALID": (
+        "Correct or remove the setting at the place shown, using config/themis.example.toml for the names and the "
+        "allowed values, then start the gate again."
+    ),
+    "CONFIG_REFERENCE_MISSING": (
+        "Run `themis profiles` (with --dir if [profiles] dir names a folder) to list the profile and catalogue names "
+        "the gate can find, correct the name or the file path in the configuration, and start the gate again."
+    ),
+    "SYNTHETIC_ONLY_REQUIRED": (
+        "Set [gate] synthetic_only = true; this preview may only be used with invented test data."
+    ),
+    "OPERATOR_IS_REQUESTER": (
+        "Give [gate] operator_identity a name different from requester_identity, then start the gate again."
+    ),
+    "GATE_TOKEN_MISSING": (
+        "Start with `themis serve --open`, which makes the token and opens the page, or run "
+        "`themis serve --provision-token` once."
+    ),
+    "OPERATOR_TOKEN_UNAVAILABLE": (
+        "Delete the operator-token file beside gate-token in the gate's app data folder; the next start makes a new "
+        "one."
+    ),
+    "OPERATOR_LAUNCH_FAILED": (
+        "Start the gate first (`themis serve`, with [gate] operator_console_enabled = true), then run "
+        "`themis serve --open-operator` from another window while it runs."
+    ),
+    "PORT_IN_USE": (
+        "Stop the program using the port, often a gate you started earlier (press Ctrl+C in its window), or choose "
+        "another --port; --open and the hooks always use 8742."
+    ),
+    "VAULT_PROTECTOR_UNAVAILABLE": (
+        "On Windows, start the gate as the Windows user who created the vault; elsewhere, set [vault] protector = "
+        "\"passphrase\" and put a passphrase of at least 12 characters in the environment variable that "
+        "[vault] passphrase_env names."
+    ),
+    "VAULT_KEY_REJECTED": (
+        "Start the gate with the passphrase, or as the Windows user, that created this vault; keep the vault file, "
+        "because what it holds cannot be read without that key."
+    ),
+    "TRACER_MANIFEST_PLACEHOLDER": (
+        "Set [detection] tracer_artefact_manifest_id to the PII-Tracer revision you reviewed (its name, an @ and the "
+        "full 40-character commit) or to a plain label without angle brackets, then start the gate again."
+    ),
+    "TRACER_EXTRA_MISSING": (
+        "From the project folder, run the virtual environment's python with -m pip install -e \".[tracer]\", then "
+        "start the gate again."
+    ),
+    "TRACER_WEIGHTS_MISSING": (
+        "Download the PII-Tracer model folder as the README's Quick start step 2 describes, into the models folder "
+        "under the gate's app data folder, or set [detection] tracer_model_directory to where it is."
+    ),
+    "ENGINE_MISSING": (
+        "Install llama-server with the files beside it as the README's Quick start step 2 describes: the default "
+        "engine in the engine folder under the gate's app data folder, an alternative engine that the catalogue "
+        "names in a folder inside [runtime] engines_dir."
+    ),
+    "MODEL_MISSING": (
+        "Run `themis runtime --config` with your configuration file's path and then the word list, to see every "
+        "model file the gate looks for; put the file the detail names into the models folder (every part of a split "
+        "model) and start the gate again."
+    ),
+    "CANARY_FAILED": (
+        "Read the detail: for not-enough-memory close the programs using the GPU or memory and start again; for "
+        "runtime or target-unavailable check the engine and the model files; if a detector answered wrongly, check "
+        "its model files and tell the maintainer."
+    ),
+    "STARTUP_FAILED": (
+        "Check the configuration and the installation against the README, and give the maintainer the error class "
+        "name shown; the gate prints nothing more, so that no value from the file is shown."
+    ),
+}
+
 FINDER_ROLES = ("finder-fast", "finder-thorough")
 
 
@@ -123,7 +209,7 @@ class StartupRefused(Exception):
     @property
     def message(self) -> str:
         suffix = f" ({self.detail})" if self.detail else ""
-        return f"Themis startup refused [{self.code}]: {REASONS[self.code]}{suffix}"
+        return f"Themis startup refused [{self.code}]: {REASONS[self.code]}{suffix} What to do: {NEXT_STEPS[self.code]}"
 
 
 GATE_KEYS_DETAIL = "[gate] needs synthetic_only and requester_identity"

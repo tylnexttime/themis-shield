@@ -104,7 +104,8 @@ def test_check_config_names_the_two_gate_keys_when_they_are_missing(tmp_path):
     (lambda: configure_legend_settings({"legend": {"zz_key": 1}}), "an unknown setting in [legend]"),
     (lambda: configure_typed_tier({"typed": {"zz_key": 1}}), "an unknown setting in [typed]"),
     (lambda: runtime_settings({"runtime": {"zz_key": "1"}}), "an unknown setting in [runtime]"),
-    (lambda: cloud_settings({"cloud": {"zz_setting": "1"}}), "an unknown setting in [cloud]"),  # "key" would read as a credential
+    # (not "zz_key": a key name holding "key" is refused as a credential-like setting, tested below)
+    (lambda: cloud_settings({"cloud": {"zz_setting": "1"}}), "an unknown setting in [cloud]"),
     (lambda: check_detection_settings({"detection": {"zz_key": 1}}), "an unknown setting in [detection]"),
     (lambda: __import__("themis_shield.canary", fromlist=["x"]).canary_settings({"canary": {"zz_key": 1}}),
      "an unknown setting in [canary]"),
@@ -245,3 +246,41 @@ def test_load_config_refuses_bad_toml_without_quoting_the_file(tmp_path):
         load_config(path)
     assert isinstance(caught.value, tomllib.TOMLDecodeError)  # the same class, so every caller catches it as before
     assert MARK not in str(caught.value) and "line 3" in str(caught.value)
+
+
+# ---------------------------------------------------------------------------------------- start-up: "What to do:"
+# A next step names no value: no angle-bracket or brace placeholder, no format field, no gate placeholder.
+PLACEHOLDER_MARKS = ("<", ">", "{", "}", "%s", "%(", "\u27e6", "\u27e7")
+
+
+def _plain_step(step: str) -> None:
+    assert isinstance(step, str) and step.strip() == step and step.endswith(".")
+    assert "\n" not in step and not any(mark in step for mark in PLACEHOLDER_MARKS), step
+    assert "\u2013" not in step and "\u2014" not in step  # no en or em dash
+
+
+def test_every_start_up_refusal_has_one_what_to_do_sentence():
+    assert set(startup.NEXT_STEPS) == set(startup.REASONS)
+    for code, step in startup.NEXT_STEPS.items():
+        _plain_step(step)
+        for detail in (None, "at line 3, column 1"):
+            message = StartupRefused(code, detail).message
+            assert message.startswith(f"Themis startup refused [{code}]: {startup.REASONS[code]}")
+            assert message.count(" What to do: ") == 1 and message.endswith(" What to do: " + step)
+            assert "\n" not in message and (detail is None or f"({detail})" in message)
+
+
+def test_serve_prints_the_what_to_do_sentence_and_still_exits_2(tmp_path, monkeypatch, capsys):
+    from themis_shield.web.__main__ import main as serve
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    with pytest.raises(SystemExit) as caught:
+        serve(["--config", str(tmp_path / "absent.toml")])
+    assert caught.value.code == 2
+    err = capsys.readouterr().err
+    assert "[CONFIG_MISSING]" in err and "What to do: " + startup.NEXT_STEPS["CONFIG_MISSING"] in err
+
+
+def test_vet_prints_the_what_to_do_sentence_because_it_prints_str_of_the_refusal():
+    refusal = StartupRefused("MODEL_MISSING", "finder.gguf")
+    assert str(refusal) == refusal.message and "What to do: " in str(refusal)
