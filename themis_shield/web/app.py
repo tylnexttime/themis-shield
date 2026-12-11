@@ -71,7 +71,7 @@ def create_app(
     )
     session_lock, maintenance = Lock(), Lock()
     control = DetectionControl(
-        maintenance, lock_timeout=detection_lock_timeout_seconds, detection_timeout=timeout,
+        maintenance, lock_timeout=detection_lock_timeout_seconds, detection_timeout=timeout, clock=clock,
     )
     raw_detector, raw_batch = router.detector, router.batch_detector
     router.detector, router.batch_detector = control.wrap(raw_detector), control.wrap(raw_batch)
@@ -281,7 +281,7 @@ def create_app(
         monitor = getattr(router, "canary", None)
         if monitor is None:
             return error("OPERATION_REFUSED", 403)
-        run = control.wrap(lambda: monitor.run("manual"))
+        run = control.wrap(lambda: monitor.run("manual"), stage="self-test")
         result = await operation(run)
         if isinstance(result, Response):
             return result
