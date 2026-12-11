@@ -135,7 +135,7 @@ themis-shield builds that idea into a complete, open, auditable round trip that 
   `themis serve --open-operator`); the gate token and the chat session opened with `--open` are refused there, so an
   API client or agent that holds only the gate token cannot approve its own job. Both files sit in the same user's
   profile, so a process running as that user can read both: this separates credentials, it does not prove that a
-  second human approved. For a held job, the Operator tab shows the de-identified text with each hold highlighted
+  second human approved. For a held job, the Operator's Review screen shows the de-identified text with each hold highlighted
   and a one-line reason beside it; the Operator settles each point (not personal, replace it, or stop the document)
   and may reveal one point's original on screen: the original is never recorded, the fact of the reveal is (who, job,
   point, when; [Operator guide](docs/OPERATOR-GUIDE.md)). Approval
@@ -588,10 +588,24 @@ explained next to it.
 (`operator-token` beside `gate-token`, same format). Give the gate token to API clients and hooks; never the Operator
 token.
 
-Send a chat message. If it would go to the cloud, it is held. To decide, open the Operator session: while the gate
-runs, `themis serve --open-operator` reads `operator-token`, asks the gate for a one-use Operator code (two minutes)
-and opens the browser with it. In the **Operator** tab, approve the job, then go back to the chat and re-send:
-approval never sends anything by itself. The chat session alone (from `--open`) is refused on the Operator tab.
+Send a chat message. If it would go to the cloud, it is held: waiting for a person, nothing removed and nothing sent.
+To decide, open the Operator session: while the gate runs, `themis serve --open-operator` reads `operator-token`, asks
+the gate for a one-use Operator code (two minutes) and opens the browser with it. In **Queue**, open the job's
+**Review**, settle each hold point, then approve in two steps (the summary, then the exact text that will be sent).
+Go back to the chat and press Send now: approval never sends anything by itself. The chat session alone (from
+`--open`) is refused on the Operator's screens.
+
+**The page.** A sidebar lists the screens and always shows the "Synthetic rehearsal" label, which role this browser
+holds and when its session ends (with the plain warning that the same Windows user can hold both roles), and a
+System, Light or Dark theme switch (the choice is the only thing the page stores in the browser). Requester screens:
+**Overview** (what is waiting, gate health, the detector self-test, and the machine: the fast and thorough finders
+with their models, memory, OCR, a check in progress), **Chat** (check before sending with visible progress, findings
+in plain words, where it can go, the held state, send and the answer), **Jobs** (every job, one job's detail, what
+the cloud saw), **Handover**, **Models** and **Settings** (the three defaults that last until a restart, and the
+configuration in force, read only, each key with its meaning and risk). The Operator's screens, shown only when
+`[gate] operator_console_enabled = true`: **Queue** and **Review**. The page uses no framework, no build step and
+nothing from outside `127.0.0.1`. Against a gate without `GET /api/status` (0.6.0) it says "not available" for the
+role, the finders, OCR, detection progress and the configuration, and never guesses.
 
 If startup is refused, the line `Themis startup refused [CODE]: … (detail) What to do: …` says why and what to do next. The common codes:
 `MODEL_MISSING` (the detail names the file), `ENGINE_MISSING`, `TRACER_EXTRA_MISSING`, `TRACER_WEIGHTS_MISSING`,

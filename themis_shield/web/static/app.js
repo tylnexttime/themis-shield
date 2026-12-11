@@ -1,6 +1,9 @@
-import { api, request, streamChat, GateError } from "./api.js";
-import { $, node, button, plain, date, numeric, badge, counts, fields, table, markdown } from "./render.js";
-import { installReasons, why } from "./reasons.js";
+import { api, request, streamChat, health, GateError } from "./api.js";
+import {
+  $, node, button, plain, date, numeric, duration, plural, badge, chip, counts, fields, table, row, markdown
+} from "./render.js";
+import { installReasons, why, reasonBlock } from "./reasons.js";
+import { SETTINGS_META } from "./settings-meta.js";
 
 const cleanURL = new URL(location.href);
 if (cleanURL.searchParams.has("t")) {
@@ -13,10 +16,14 @@ const findings = $("findings");
 $("messages").append(findings);
 
 const state = {
-  ready: false, busy: false, reading: false, screen: "chat", settings: {},
+  ready: false, busy: false, reading: false, screen: "overview", settings: {},
   models: { local: [], cloud: [] }, turns: [], attachments: [], preview: null, retry: null,
   conversation: crypto.randomUUID(), localOnly: false, held: new Map(),
-  calibrations: new Map(), stopped: false, controller: null
+  calibrations: new Map(), stopped: false, controller: null,
+  // GET /api/status: "pending" until asked, "ok" with the object, "missing" when this gate has no such route (404),
+  // "error" when it answered something else. Nothing on the page is guessed when it is not "ok".
+  status: null, statusSource: "pending", runtime: null, canary: null, health: null, jobs: null,
+  queue: [], queueLabel: "", reviewJob: null, navigated: false
 };
 const idPath = id => encodeURIComponent(id);
 const jobID = job => job?.job_id ?? job?.id;
@@ -29,6 +36,8 @@ const approved = job => job?.stage1 === "approved" && job?.package === "ready" &
 const terminalJob = job => /refused|withdrawn|expired|completed/i.test(job?.status || "") ||
   job?.stage1 === "refused" || job?.stage2 === "refused" || job?.package === "failed" || !unexpired(job?.expiry);
 const localFits = model => model.available === true && model.variants?.some(variant => variant.fits_now === true);
+const isOperator = () => state.statusSource === "ok" && state.status?.role === "operator";
+const NOT_FROM_GATE = "Not available from this version of the gate.";
 function listResponse(data, key) {
   if (Array.isArray(data)) return data;
   if (Array.isArray(data?.[key])) return data[key];
@@ -45,6 +54,250 @@ async function action(work) {
   $("error").textContent = "";
   try { return await work(); } catch (error) { fail(error); return null; }
 }
+/* Background refreshes never raise the error banner; the screen they feed says "not available" instead. */
+async function quietly(work) { try { return await work(); } catch { return null; } }
+
+/* ------------------------------------------------------------------------------------------ plain words --- */
+const STATUS_WORDS = {
+  "Logged": ["Recorded: checks running or waiting", ""],
+  "Auto-Allowed-Local": ["Allowed to answer on this computer", "ok"],
+  "Awaiting-Operator": ["Held: waiting for the Operator", "held"],
+  "Escalated-Review": ["Referred to the review board (outside this page)", "held"],
+  "Approved": ["Approved: ready to send", "ok"],
+  "Refused": ["Refused: nothing sent", "stop"],
+  "Expired": ["Approval expired: nothing sent", "stop"],
+  "Withdrawn": ["Withdrawn: nothing sent", ""],
+  "Completed": ["Completed", "ok"],
+  "Held-Offline": ["Held: the register was unavailable", "held"]
+};
+function statusChip(status) {
+  const [words, tone] = STATUS_WORDS[status] || [status || "Unknown status", ""];
+  const box = node("span", null, "actions");
+  box.append(chip(words, tone));
+  if (status && STATUS_WORDS[status]) box.append(node("span", status, "hint code"));
+  return box;
+}
+const STEP_WORDS = { requested: "waiting", pending: "waiting", approved: "approved", refused: "refused" };
+const PACKAGE_WORDS = { building: "being built", ready: "built", failed: "could not be built" };
+const JOB_WORDS = { fast: "Fast finder", thorough: "Thorough finder" };
+const SLOT_JOBS = { "gemma4-e4b": "Fast finder", "gemma4-26b-a4b": "Thorough finder" };
+const STAGE_WORDS = {
+  waiting: "Waiting for another check to finish", queued: "Waiting for another check to finish",
+  admission: "Waiting for another check to finish", markings: "Looking for protective markings",
+  rules: "Checking identifier rules", tracer: "Looking for names and details (PII-Tracer)",
+  "pii-tracer": "Looking for names and details (PII-Tracer)", loading: "Loading a model",
+  "model-loading": "Loading a model", "fast-finder": "Fast finder reading the text",
+  "finder-fast": "Fast finder reading the text", "gemma4-e4b": "Fast finder reading the text",
+  "thorough-finder": "Thorough finder taking a second look", "finder-thorough": "Thorough finder taking a second look",
+  "gemma4-26b-a4b": "Thorough finder taking a second look", typed: "Asking the local model short questions",
+  policy: "Deciding", known_miss: "Comparing with previously missed details", "known-miss": "Comparing with previously missed details"
+};
+const DECISIONS = {
+  RELEASE: ["No problems found", "ok", "An Operator still approves every cloud send before anything leaves this computer."],
+  ASK: ["A person must look first", "held", "Confirm the finished package, edit the text, or use the local route."],
+  BLOCK: ["Cannot go to the cloud", "stop", "Use the local route, or remove the cause and check again. There is no override."]
+};
+const ROUTE_WORDS = {
+  local: "Answered on this computer", "cloud-tokenised": "Sent to the cloud with placeholders",
+  held: "Held: waiting for a person", blocked: "Blocked: nothing sent"
+};
+const HELD_MEANS = "Held means waiting for a person. Nothing was removed and nothing was sent.";
+function finderName(slot) { return SLOT_JOBS[slot] || slot; }
+
+/* ------------------------------------------------------------------------------------------- status ---- */
+async function loadStatus() {
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const data = await api("/api/status", { signal: controller.signal });
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new GateError("Incomplete status.");
+    state.status = data; state.statusSource = "ok";
+  } catch (error) {
+    state.status = null;
+    state.statusSource = error?.status === 404 ? "missing" : "error";
+  } finally { clearTimeout(timer); }
+}
+const unavailable = key => state.statusSource !== "ok" || state.status?.[key] == null
+  || (Array.isArray(state.status?.unavailable) && state.status.unavailable.includes(key));
+function notAvailable(key) {
+  if (state.statusSource === "missing") return NOT_FROM_GATE;
+  if (state.statusSource !== "ok") return "Not available: the gate did not answer the status request.";
+  return `Not available: the gate could not say (${key}).`;
+}
+function renderRole() {
+  const title = $("role-title"), session = $("role-session");
+  if (state.statusSource !== "ok" || !["client", "operator"].includes(state.status?.role)) {
+    title.textContent = "Your role: not available";
+    session.textContent = state.statusSource === "missing"
+      ? "This version of the gate does not say which role this browser holds."
+      : "The gate did not say which role this browser holds.";
+    return;
+  }
+  title.textContent = state.status.role === "operator" ? "You are the Operator" : "You are the requester";
+  const ends = state.status.session_expires_at;
+  if (ends === null) session.textContent = "Signed in with a token: no session end.";
+  else if (typeof ends === "string" && Number.isFinite(Date.parse(ends))) {
+    const left = duration((Date.parse(ends) - Date.now()) / 1000);
+    session.textContent = left ? `Session ends ${date(ends)} (in ${left}).` : `Session ended ${date(ends)}. Open the page again through the launcher.`;
+  } else session.textContent = "Session end: not available.";
+}
+function applyRole() {
+  for (const element of document.querySelectorAll(".operator-only")) element.hidden = !isOperator();
+  $("canary-run").hidden = isOperator();
+}
+
+/* ---------------------------------------------------------------------------------------- overview ---- */
+async function loadJobCounts() {
+  state.jobs = listResponse(await api("/api/jobs"), "jobs");
+  updateCounts();
+}
+function updateCounts() {
+  const jobs = state.jobs || [];
+  const held = jobs.filter(job => ["Awaiting-Operator", "Escalated-Review", "Held-Offline"].includes(job.status)).length;
+  $("jobs-count").textContent = `${held} held`; $("jobs-count").hidden = !held;
+  const waiting = state.queue.length;
+  $("queue-count").textContent = `${waiting} waiting`; $("queue-count").hidden = !waiting || !operatorEnabled();
+}
+async function loadHealth() {
+  try { state.health = await health(); } catch { state.health = { status: 0, body: null }; }
+}
+function renderOverview() {
+  const jobs = state.jobs;
+  const by = status => (jobs || []).filter(job => job.status === status).length;
+  if (!jobs) {
+    $("ov-waiting").textContent = "?";
+    $("ov-waiting-hint").textContent = "The job list could not be read.";
+    $("ov-ready").textContent = "?";
+  } else {
+    const operator = by("Awaiting-Operator"), board = by("Escalated-Review"), offline = by("Held-Offline");
+    $("ov-waiting").textContent = String(operator + board);
+    const parts = [`${operator} for the Operator`, `${board} for the review board`];
+    if (offline) parts.push(`${offline} held because the register was unavailable`);
+    $("ov-waiting-hint").textContent = `${parts.join(", ")}. ${HELD_MEANS}`;
+    $("ov-ready").textContent = String(jobs.filter(approved).length);
+  }
+  renderHealth(); renderSelfTest(); renderMachine(); renderGate();
+}
+function renderHealth() {
+  const box = $("ov-health"), result = state.health;
+  if (!result) { box.replaceChildren(node("p", "Checking…", "hint")); return; }
+  if (!result.body) {
+    box.replaceChildren(chip("Not available"), node("p", result.status === 401
+      ? "Only the requester's session can read the gate's health; the Operator's cannot."
+      : "The gate did not answer the health check.", "hint"));
+    return;
+  }
+  const body = result.body, ok = body.gate === "ok";
+  const parts = node("p", `Register: ${body.register === "ok" ? "working" : "unavailable"}. Vault: ${body.vault === "ok" ? "working" : "unavailable"}.`, "hint");
+  box.replaceChildren(chip(ok ? "Working" : "Unavailable", ok ? "ok" : "stop"), parts);
+  if (!ok) box.append(node("p", "Nothing can be sent while the gate is unavailable. Restart the gate; tell the maintainer if it stays.", "hint"));
+}
+function renderSelfTest() {
+  const box = $("ov-selftest"), data = state.canary;
+  if (!data) { box.replaceChildren(chip("Not available"), node("p", "The self-test state could not be read.", "hint")); return; }
+  if (!data.enabled) {
+    box.replaceChildren(chip("Switched off"), node("p", "The detector self-test is switched off in the configuration: a silently broken detector would not be noticed.", "hint"));
+    return;
+  }
+  const detectors = Object.values(data.detectors || {});
+  const failing = detectors.filter(item => item.status === "fail").map(item => finderName(item.detector));
+  const checked = detectors.map(item => Date.parse(item.checked_utc)).filter(Number.isFinite);
+  const last = checked.length ? date(new Date(Math.max(...checked)).toISOString()) : null;
+  const [label, tone, text] = data.state === "healthy"
+    ? ["Healthy", "ok", `Every detector (${detectors.length}) passed its last self-test${last ? `, last at ${last}` : ""}.`]
+    : data.state === "degraded"
+      ? ["Failing", "stop", `Failing: ${failing.join(", ") || "a detector"}. Cloud sending is blocked; local work still runs.`]
+      : ["Not yet run", "held", "Not every detector has been tested yet. Cloud sending waits for it; local work still runs."];
+  box.replaceChildren(chip(label, tone), node("p", text, "hint"));
+  if (!isOperator() && data.state !== "healthy") box.append(button("Run the self-test now", () => action(runCanary)));
+}
+function finderRow(job, finders, loaded) {
+  const finder = finders?.find(item => item.job === job);
+  const name = JOB_WORDS[job];
+  if (!finder) {
+    return row(name, state.statusSource === "ok" && Array.isArray(state.status.finders)
+      ? "The gate did not name a model for this job." : `Model: ${notAvailable("finders").toLowerCase()}`);
+  }
+  const model = finder.display_name || finder.model_id || "not named";
+  const hint = `${model}${finder.prompt ? `, prompt ${finder.prompt}` : ""}.` +
+    (job === "thorough" ? " Runs when a document needs a second look." : "");
+  const isLoaded = loaded.includes(finder.model_id) || loaded.includes(finder.slot);
+  return row(name, hint, state.runtime ? chip(isLoaded ? "Loaded" : "Not loaded", isLoaded ? "ok" : "") : null);
+}
+function renderMachine() {
+  const box = $("ov-machine"), runtime = state.runtime, loaded = runtime?.loaded_models || [];
+  const finders = state.statusSource === "ok" && Array.isArray(state.status.finders) ? state.status.finders : null;
+  box.replaceChildren(finderRow("fast", finders, loaded), finderRow("thorough", finders, loaded));
+  if (!runtime) box.append(row("Memory", "Not available: the gate's runtime view could not be read."));
+  else {
+    const r = runtime.resources || {};
+    const memory = runtime.resource_error
+      ? `The memory reading failed (${plain(runtime.resource_error)}).`
+      : `${numeric(r.ram_available_gb, " GB")} of ${numeric(r.ram_total_gb, " GB")} memory free. ` +
+        `Graphics memory: ${numeric(r.vram_free_gb, " GB")} of ${numeric(r.vram_total_gb, " GB")} free.`;
+    box.append(row("Memory", memory));
+    const queue = Array.isArray(runtime.queue) ? runtime.queue.length : runtime.queue;
+    const busy = runtime.loading || runtime.inference_active;
+    box.append(row("Local models now",
+      `Loaded: ${loaded.join(", ") || "none"}. ${runtime.loading ? "Loading a model. " : ""}` +
+      `${Number.isFinite(queue) ? `${queue} request${queue === 1 ? "" : "s"} waiting.` : ""}` +
+      (runtime.status ? ` Last state: ${plain(runtime.status)}.` : ""),
+      chip(busy ? "Busy" : "Idle", busy ? "held" : "")));
+  }
+  const ocr = state.status?.ocr;
+  if (unavailable("ocr") || !ocr) box.append(row("Reading text in pictures (OCR)", notAvailable("ocr")));
+  else if (!ocr.available) {
+    const reason = node("div"); reason.append(node("p", "Not available on this computer.", "hint"));
+    if (ocr.reason) reason.append(reasonBlock(ocr.reason));
+    box.append(row("Reading text in pictures (OCR)", reason, chip("Off", "held")));
+  } else {
+    box.append(row("Reading text in pictures (OCR)",
+      `Setting: ${plain(ocr.setting)}. The gate itself would use the ${plain(ocr.gate_process).toUpperCase()}; ` +
+      `scanned PDFs are read in a separate, memory-limited process on the ${plain(ocr.pdf_child).toUpperCase()}.`,
+      chip(plain(ocr.gate_process).toUpperCase(), "info")));
+  }
+  const detection = state.status?.detection;
+  if (unavailable("detection") || !detection) box.append(row("Check in progress", notAvailable("detection")));
+  else box.append(row("Check in progress", detectionText(detection), chip(detection.active ? "Busy" : "Idle", detection.active ? "held" : "")));
+}
+function detectionText(detection) {
+  if (!detection.active) return detection.waiting ? `No check running; ${detection.waiting} waiting.` : "No check running.";
+  const stage = detection.stage ? STAGE_WORDS[detection.stage] || `Step: ${detection.stage}` : "Starting";
+  const spent = duration(detection.elapsed_seconds), limit = duration(detection.deadline_seconds);
+  return `${stage}. ${spent || "Time not supplied"}${limit ? ` of the ${limit} allowed` : ""}.` +
+    (detection.waiting ? ` ${detection.waiting} more waiting.` : "");
+}
+function renderGate() {
+  const box = $("ov-gate"), status = state.status;
+  if (state.statusSource !== "ok") {
+    box.replaceChildren(row("Version, configuration and stores", NOT_FROM_GATE + " The Models and Settings screens show what this gate does supply."));
+    return;
+  }
+  box.replaceChildren(row("Version", status.version ? `themis-shield ${plain(status.version)}` : "Not supplied",
+    chip(status.synthetic_only === true ? "Invented data only" : "Synthetic flag not supplied", status.synthetic_only === true ? "held" : "")));
+  const config = status.config;
+  box.append(row("Configuration file", config
+    ? `${plain(config.path)}, loaded ${date(config.loaded_at)}. Shown in full, read only, on the Settings screen.`
+    : notAvailable("config")));
+  const notices = Array.isArray(status.notices) ? status.notices : [];
+  if (notices.length) {
+    const list = node("div"); list.append(reasonBlock(notices));
+    box.append(row(`Start-up notices (${notices.length})`, list, chip("Notice", "held")));
+  } else box.append(row("Start-up notices", "None."));
+  const stores = status.stores;
+  if (!stores || unavailable("stores")) box.append(row("Stores", notAvailable("stores")));
+  else {
+    const vault = stores.vault, miss = stores.known_miss, fp = stores.false_positives;
+    const age = duration(miss?.snapshot_age_seconds);
+    box.append(row("Stores",
+      `Vault: ${numeric(vault?.conversations)} conversations, ${numeric(vault?.mappings)} placeholders. ` +
+      `Previously missed details: ${numeric(miss?.entries)} entries${age ? `, snapshot ${age} old` : ""}. ` +
+      `Accepted false positives: ${numeric(fp?.entries)}. Counts only; no value is ever shown.`));
+  }
+  const missing = Array.isArray(status.unavailable) ? status.unavailable : [];
+  if (missing.length) box.append(row("Not available from this gate", missing.map(plain).join(", ")));
+}
+
+/* ------------------------------------------------------------------------------------------- chat ---- */
 function setBusy(value, text = "") {
   state.busy = value;
   $("composer-status").textContent = text;
@@ -62,6 +315,54 @@ function invalidate() {
   findings.hidden = true;
   findings.replaceChildren();
   $("discard-preview").hidden = !state.retry;
+}
+/* Progress of a check: the gate's own stage and time when it reports them (GET /api/status), otherwise only the
+   time this page has waited, said plainly. */
+const progress = { timer: null, started: 0, kind: "", detection: undefined, polling: false, ticks: 0 };
+function startProgress(kind) {
+  stopProgress();
+  Object.assign(progress, { started: Date.now(), kind, detection: undefined, ticks: 0 });
+  $("check-progress").hidden = false;
+  renderProgress();
+  progress.timer = setInterval(() => {
+    progress.ticks++;
+    if (state.statusSource === "ok" && progress.ticks % 2 === 1) pollProgress();
+    renderProgress();
+  }, 1000);
+}
+function stopProgress() {
+  clearInterval(progress.timer); progress.timer = null;
+  $("check-progress").hidden = true; $("check-progress").replaceChildren();
+}
+async function pollProgress() {
+  if (progress.polling) return;
+  progress.polling = true;
+  try { const data = await api("/api/status"); progress.detection = data?.detection ?? null; }
+  catch { progress.detection = null; }
+  finally { progress.polling = false; }
+}
+function renderProgress() {
+  if (!progress.timer && progress.ticks) return;
+  const box = $("check-progress"), waited = duration((Date.now() - progress.started) / 1000) || "0 s";
+  const detection = progress.detection;
+  box.replaceChildren(node("p", progress.kind === "recheck"
+    ? "Checking the same text again before sending, on this computer."
+    : "Checking on this computer. Nothing leaves this computer during the check.", ""));
+  if (detection?.active) {
+    const bar = node("progress");
+    if (Number.isFinite(detection.deadline_seconds) && detection.deadline_seconds > 0 && Number.isFinite(detection.elapsed_seconds)) {
+      bar.max = detection.deadline_seconds; bar.value = Math.min(detection.elapsed_seconds, detection.deadline_seconds);
+    }
+    bar.setAttribute("aria-label", "Time used of the gate's limit for one check");
+    box.append(node("p", detectionText(detection)), bar);
+  } else if (state.statusSource === "ok" && detection && !detection.active) {
+    box.append(node("p", "The gate reports no check running yet: this one is starting or about to finish.", "hint"));
+  } else {
+    box.append(node("p", state.statusSource === "ok"
+      ? "The gate did not report the step it is on."
+      : "Step-by-step progress is not available from this version of the gate. A first check can take several minutes while a model loads; the gate stops a check at its time limit (600 seconds unless changed at start).", "hint"));
+  }
+  box.append(node("p", `Waited so far: ${waited}.`, "hint"));
 }
 function makeSnapshot() {
   const current = { role: "user", text: $("prompt").value, attachments: state.attachments.map(file => ({ ...file })) };
@@ -83,10 +384,10 @@ const previewBody = (snapshot, intent) => ({ text: snapshot.previewText, attachm
 function routeOptions(preview) {
   const input = preview.route_options;
   const rows = Array.isArray(input) ? input : Object.entries(input || {}).map(([route, reasons]) => ({ route, reasons }));
-  return rows.map(row => typeof row === "string"
-    ? { route: row, reasons: preview.route_reasons?.[row] || [] }
-    : { route: row?.route ?? row?.option, reasons: row?.reasons ?? row?.reason ?? row?.reason_code ?? [] }
-  ).filter(row => ["local", "cloud"].includes(row.route));
+  return rows.map(item => typeof item === "string"
+    ? { route: item, reasons: preview.route_reasons?.[item] || [] }
+    : { route: item?.route ?? item?.option, reasons: item?.reasons ?? item?.reason ?? item?.reason_code ?? [] }
+  ).filter(item => ["local", "cloud"].includes(item.route));
 }
 function validatePreview(preview) {
   if (!preview || typeof preview.preview_id !== "string" || !["RELEASE", "ASK", "BLOCK"].includes(preview.decision)
@@ -103,27 +404,39 @@ const fingerprint = preview => JSON.stringify({
 });
 function tierTimes(tiers) {
   return ["1", "2", "3"].map((tier, index) => {
-    const names = ["fast check", "finder E4B", "finder 26B"], item = tiers?.[tier];
+    const names = ["quick checks", "fast finder", "thorough finder"], item = tiers?.[tier];
     return !item ? `${names[index]}: not supplied` : item.ran === false ? `${names[index]}: not run`
       : `${names[index]} ${numeric(Number.isFinite(item.ms) ? item.ms / 1000 : null, " s")}`;
   }).join(" · ");
 }
+const pilotOn = () => state.settings.pilot_fixture_enabled === true;
 function renderPreview(record, message = "") {
   const { value: preview, snapshot } = record;
-  findings.replaceChildren(node("h2", "Pre-send findings"));
-  if (message) findings.append(node("p", message, "muted"));
-  findings.append(node("p", `${preview.marking.label || preview.marking.class} — ${why(preview.marking.reason_code)}`));
+  findings.replaceChildren(node("h2", "What the check found"));
+  if (message) findings.append(node("p", message, "callout held"));
+  const [words, tone, then] = DECISIONS[preview.decision];
+  const outcome = node("div", null, "outcome");
+  outcome.append(chip(words, tone), node("span", `Decision code ${preview.decision}`, "hint code"));
+  findings.append(outcome, node("p", preview.decision === "RELEASE" && pilotOn()
+    ? "Test mode is on: the gate may approve a routine cloud job by itself, with no person."
+    : then));
+  if (Array.isArray(preview.reasons) ? preview.reasons.length : preview.reasons) findings.append(reasonBlock(preview.reasons));
+  findings.append(node("h3", `Protective marking: ${preview.marking.label || preview.marking.class}`), reasonBlock(preview.marking.reason_code));
   if (mandatoryLocal(preview.marking) || preview.marking.banner) findings.append(node("p",
     preview.marking.banner || `${preview.marking.label || preview.marking.class}: stays on your computer; local model only; slower`, "protected"));
-  findings.append(counts(preview.findings.counts_by_label),
-    node("p", `${preview.findings.replacements.length} items will be replaced with placeholders.`),
-    node("p", `Size check: ${preview.size.routine ? "routine size" : "major — review board required"} · ` +
-      `${numeric(preview.size.documents)} documents · ${numeric(preview.size.words)} words. Routine size does not override other major flags.`),
-    node("p", tierTimes(preview.tiers)),
-    node("p", `Technical decision: ${preview.decision}. ${why(preview.reasons)}`));
-  const options = node("ul");
-  for (const option of routeOptions(preview)) options.append(node("li",
-    `${option.route === "local" ? "Local" : "Cloud (de-identified)"} — ${why(option.reasons)}`));
+  findings.append(node("h3", "Names and details found"), counts(preview.findings.counts_by_label),
+    node("p", `${preview.findings.replacements.length} items will be replaced with placeholders before any cloud send. The originals stay in the vault on this computer.`),
+    node("p", `Size: ${preview.size.routine ? "routine" : "major: the review board must decide"}, ` +
+      `${plural(preview.size.documents, "document")}, ${plural(preview.size.words, "word")}. Routine size does not override other major flags.`, "hint"),
+    node("p", `Time taken: ${tierTimes(preview.tiers)}`, "hint"));
+  findings.append(node("h3", "Where it can go"));
+  const options = node("ul", null, "route-list");
+  for (const option of routeOptions(preview)) {
+    const item = node("li");
+    item.append(node("strong", option.route === "local" ? "On this computer (local model)" : "To the cloud, with names and details replaced"),
+      reasonBlock(option.reasons));
+    options.append(item);
+  }
   findings.append(options);
   if (preview.documents?.length > 1) {
     const details = node("details"), summary = node("summary", "Per-document checks and stage status");
@@ -133,18 +446,21 @@ function renderPreview(record, message = "") {
       Object.entries(document.stage_status || {}).map(([stage, status]) => `${stage}: ${status.status}`).join("; ")));
     findings.append(details);
   }
-  findings.append(node("p", "Nothing leaves for cloud inference during preview. Changed findings require a fresh confirmation.", "muted"));
+  findings.append(node("p", "Nothing has left this computer. The check runs again just before sending; if anything changed, you are asked again.", "hint"));
   const controls = node("div", null, "actions");
   if (preview.decision !== "BLOCK") for (const option of routeOptions(preview)) {
     if (option.route === "cloud" && (snapshot.localOnly || mandatoryLocal(preview.marking))) continue;
     const model = snapshot.models[option.route];
     const eligible = option.route === "local" ? state.models.local.some(item => item.id === model && localFits(item))
       : state.models.cloud.some(item => item.id === model);
-    controls.append(button(option.route === "local" ? "Send using local model" : "Confirm and send de-identified to cloud",
+    controls.append(button(option.route === "local" ? "Send using the local model" : "Send to the cloud, de-identified",
       () => action(() => sendChecked(option.route)), { disabled: !eligible || state.busy, primary: true }));
   }
   else findings.append(node("p", "Blocked. Edit and check again; there is no override.", "protected"));
   findings.append(controls);
+  if (preview.decision !== "BLOCK" && routeOptions(preview).some(option => option.route === "cloud")) findings.append(node("p",
+    pilotOn() ? "A cloud send is approved automatically in test mode when it is routine; otherwise it waits for the Operator."
+      : `A cloud send is held for the Operator first. ${HELD_MEANS}`, "hint"));
   findings.hidden = false;
   $("discard-preview").hidden = false;
   findings.scrollIntoView({ block: "start" });
@@ -152,20 +468,21 @@ function renderPreview(record, message = "") {
 async function checkDraft() {
   if (!state.ready || state.busy || state.reading) return;
   setBusy(true, "Checking locally…");
+  startProgress("check");
   try {
     const snapshot = state.retry?.snapshot || makeSnapshot();
     const intent = snapshot.localOnly ? "local" : state.retry?.intent || "auto";
     state.preview = { value: validatePreview(await api("/api/preview", {
       method: "POST", body: previewBody(snapshot, intent)
     })), snapshot, intent };
-  } finally { setBusy(false); }
-  if (state.preview) { renderPreview(state.preview); notice("Findings ready. Review before choosing a route."); }
+  } finally { stopProgress(); setBusy(false); }
+  if (state.preview) { renderPreview(state.preview); notice("Findings ready. Review them before choosing where it goes."); }
   await loadCanary().catch(() => {});
 }
 function appendUser(turn, intent) {
   $("messages").querySelector(".empty")?.remove();
   const article = node("article", null, "message user"), header = node("header"), body = node("div");
-  header.append(node("strong", "You"), badge("", `Requested: ${intent === "local" ? "Local" : "Cloud (de-identified)"}`));
+  header.append(node("strong", "You"), badge("", `Asked for: ${intent === "local" ? "this computer" : "the cloud, de-identified"}`));
   markdown(body, turn.text);
   article.append(header, body);
   if (turn.attachments.length) article.append(node("p", `Attached in memory: ${turn.attachments.map(file => file.name).join(", ")}`, "muted"));
@@ -173,9 +490,10 @@ function appendUser(turn, intent) {
 }
 function appendAssistant() {
   const article = node("article", null, "message assistant"), header = node("header"), route = node("span");
-  route.append(badge("", "Checking route…"));
+  route.append(badge("", "Checking the route…"));
   header.append(node("strong", "Gate answer"), route);
-  const body = node("div"), reason = node("p", "Waiting for verified route metadata.", "why"), extras = node("div");
+  const body = node("div"), reason = node("div", null, "why"), extras = node("div");
+  reason.textContent = "Waiting for verified route metadata.";
   article.append(header, body, reason, extras);
   $("messages").insertBefore(article, findings);
   return { article, route, body, reason, extras, follow: true };
@@ -187,13 +505,16 @@ async function sendChecked(intent) {
       || intent === "cloud" && (snapshot.localOnly || mandatoryLocal(old.value.marking))) throw new GateError("This route is not eligible.");
   setBusy(true, "Rechecking before sending…");
   try {
-    const fresh = validatePreview(await api("/api/preview", { method: "POST", body: previewBody(snapshot, intent) }));
+    let fresh;
+    startProgress("recheck");
+    try { fresh = validatePreview(await api("/api/preview", { method: "POST", body: previewBody(snapshot, intent) })); }
+    finally { stopProgress(); }
     state.preview = { value: fresh, snapshot, intent };
     if (fresh.decision === "BLOCK" || fingerprint(fresh) !== fingerprint(old.value)
         || !routeOptions(fresh).some(option => option.route === intent)
         || intent === "cloud" && mandatoryLocal(fresh.marking)) {
       setBusy(false);
-      renderPreview(state.preview, "The recheck changed eligibility or findings. Review and choose again. Nothing further was sent.");
+      renderPreview(state.preview, "The second check changed the findings or where the text may go. Review and choose again. Nothing further was sent.");
       return;
     }
     if (state.retry && !approved(await api(`/api/jobs/${idPath(state.retry.job)}`))) throw new GateError("The held job is not currently approved.");
@@ -232,38 +553,39 @@ async function sendChecked(intent) {
       if (!isRetry) { $("prompt").value = ""; state.attachments = []; renderAttachments(); }
       state.retry = null;
       invalidate();
-      notice(metadata.route === "held" ? "Held for approval. This app never sends automatically." : "Response complete.");
+      notice(metadata.route === "held" ? `Held for approval. ${HELD_MEANS} This page never sends by itself.` : "Response complete.");
       await loadCanary().catch(() => {});
     } catch (error) {
       if (scheduled) clearTimeout(scheduled);
       render();
-      answer.route.replaceChildren(badge("", "Unverified outcome"));
-      answer.reason.textContent = "No verified final route was received. Check the register before retrying.";
+      answer.route.replaceChildren(badge("", "Outcome not verified"));
+      answer.reason.textContent = "No verified final route was received. Check the Jobs screen before retrying.";
       throw error;
     } finally { state.controller = null; }
   } finally { setBusy(false); if (state.preview) renderPreview(state.preview); }
 }
 function finishAnswer(answer, text, metadata, snapshot, intent) {
-  const labels = { local: "Local", "cloud-tokenised": "Cloud (de-identified)", held: "Held", blocked: "Blocked" };
-  answer.route.replaceChildren(badge(metadata.route, labels[metadata.route]));
-  answer.reason.textContent = `Why: ${why(metadata.reason)}`;
-  if (metadata.tiers_ms) answer.extras.append(node("p", "Tier times: " + Object.entries(metadata.tiers_ms)
-    .map(([tier, ms]) => `tier ${tier} ${numeric(Number.isFinite(ms) ? ms / 1000 : null, " s")}`).join(" · "), "muted"));
+  answer.route.replaceChildren(badge(metadata.route, ROUTE_WORDS[metadata.route]));
+  answer.reason.replaceChildren(node("strong", "Why: "), reasonBlock(metadata.reason));
+  if (metadata.tiers_ms) answer.extras.append(node("p", "Check times: " + Object.entries(metadata.tiers_ms)
+    .map(([tier, ms]) => `${["", "quick checks", "fast finder", "thorough finder"][tier] || `tier ${tier}`} ${numeric(Number.isFinite(ms) ? ms / 1000 : null, " s")}`).join(" · "), "hint"));
   if (metadata.unknown_tokens || metadata.dropped_tokens) answer.extras.append(node("p",
-    `Fidelity warning: ${numeric(metadata.unknown_tokens)} unknown tokens; ${numeric(metadata.dropped_tokens)} omitted tokens. Do not guess values.`, "protected"));
+    `Fidelity warning: ${numeric(metadata.unknown_tokens)} unknown placeholders; ${numeric(metadata.dropped_tokens)} omitted placeholders. Do not guess values.`, "protected"));
   if (metadata.withheld_in_url) answer.extras.append(node("p",
     `Withheld in a link: ${numeric(metadata.withheld_in_url)} placeholder${metadata.withheld_in_url === 1 ? "" : "s"} the cloud wrote inside a web address ` +
     "stayed as placeholders, so no real value goes into a link. Do not guess values.", "protected"));
-  if (metadata.route === "cloud-tokenised") addCloudView(answer, metadata.job_id, text);
+  if (metadata.route === "cloud-tokenised") cloudView(answer.extras, metadata.job_id, text);
   if (metadata.route === "held") startHeld(answer, metadata.job_id, snapshot, intent);
   if (state.localOnly && metadata.route === "cloud-tokenised") fail(new GateError("Safety mismatch: cloud processing reported for a local-only conversation. Stop and investigate."));
 }
-function addCloudView(answer, id, restored) {
-  const label = node("label"), toggle = node("input"), view = node("div", null, "cloud-view");
+/* "Show what the cloud saw": the exact de-identified payload and the cloud's tokenised answer, fetched on request.
+   The restored answer exists only in the chat where it arrived (page memory), so the Jobs screen shows two columns. */
+function cloudView(container, id, restored) {
+  const label = node("label", null, "cloud-toggle"), toggle = node("input"), view = node("div", null, "cloud-view");
   toggle.type = "checkbox";
-  label.append(toggle, document.createTextNode(" Show what the cloud saw"));
+  label.append(toggle, document.createTextNode("Show what the cloud saw"));
   view.hidden = true;
-  answer.extras.append(label, view);
+  container.append(label, view);
   let loaded = false, pending = false;
   toggle.addEventListener("change", () => action(async () => {
     view.hidden = !toggle.checked;
@@ -273,10 +595,9 @@ function addCloudView(answer, id, restored) {
       const data = await api(`/api/jobs/${idPath(id)}/cloud-view`);
       if (data.payload === undefined || data.answer === undefined) throw new GateError("Cloud-view fields are incomplete.");
       view.replaceChildren();
-      for (const [heading, value] of [
-        ["Tokenised outbound payload", data.payload], ["Tokenised cloud answer", data.answer],
-        ["Restored answer — local display", restored]
-      ]) {
+      const columns = [["Sent to the cloud (placeholders only)", data.payload], ["The cloud's answer (placeholders only)", data.answer]];
+      if (typeof restored === "string") columns.push(["Restored answer, on this computer only", restored]);
+      for (const [heading, value] of columns) {
         const column = node("section");
         column.append(node("h3", heading), node("pre", plain(value)));
         view.append(column);
@@ -288,22 +609,26 @@ function addCloudView(answer, id, restored) {
 }
 function stageIndicators(job) {
   if (["local", "LOCAL_ONLY"].includes(job.route)) return node("p", "Local only: no cloud approval stages", "muted");
-  const result = node("div", null, "actions");
-  result.append(badge(job.stage1, `Stage 1: ${job.stage1 ?? "unknown"}`),
-    badge(job.package, `Package: ${job.package ?? "unknown"}`), badge(job.stage2, `Stage 2: ${job.stage2 ?? "unknown"}`));
+  const result = node("div", null, "stage-line");
+  result.append(badge(job.stage1, `Step 1, the summary: ${STEP_WORDS[job.stage1] || job.stage1 || "not started"}`),
+    badge(job.package, `The exact text: ${PACKAGE_WORDS[job.package] || job.package || "not built yet"}`),
+    badge(job.stage2, `Step 2, the exact text: ${STEP_WORDS[job.stage2] || job.stage2 || "not started"}`));
   return result;
 }
 function startHeld(answer, id, snapshot, intent) {
-  const box = node("section"), detail = node("div"), pollStatus = node("p", "Checking approval status…", "muted");
+  const box = node("section", null, "held-box"), detail = node("div"), pollStatus = node("p", "Checking approval status…", "hint");
   const send = button("Send now", () => action(async () => {
     if (state.busy || state.reading) throw new GateError("Finish the current local action first.");
     state.retry = { job: id, snapshot, intent };
     invalidate(); setBusy(false); await showScreen("chat"); await checkDraft();
-    notice("Held job rechecked. Review and confirm; nothing was auto-sent.");
-  }), { disabled: true });
+    notice("Held job checked again. Review and confirm; nothing was sent by itself.");
+  }), { disabled: true, primary: true });
   const record = { id, detail, pollStatus, send, timer: null, errors: 0, polling: false };
-  box.append(node("h3", `Held job ${id}`), detail, pollStatus, send,
-    button("Check status again", () => action(() => pollHeld(record))));
+  const actions = node("div", null, "actions");
+  actions.append(send, button("Check status again", () => action(() => pollHeld(record))));
+  box.append(node("p", HELD_MEANS, "callout held"),
+    node("p", "The Operator approves in two steps: the summary, then the exact text that will be sent. When both are done, Send now checks the same text again and sends it. This page never sends by itself."),
+    node("h3", `Held job ${id}`), detail, pollStatus, actions);
   answer.extras.append(box);
   state.held.set(record, record);
   action(() => pollHeld(record));
@@ -315,11 +640,12 @@ async function pollHeld(record) {
   try {
     const job = await api(`/api/jobs/${idPath(record.id)}`);
     record.errors = 0;
+    const status = node("span"); status.append(statusChip(job.status));
     record.detail.replaceChildren(stageIndicators(job), fields([
-      ["Status", job.status], ["Due", date(job.due)], ["Approval expiry", date(job.expiry)]
+      ["Status", status], ["Due", date(job.due)], ["Approval expiry", date(job.expiry)]
     ]));
     record.send.disabled = !approved(job);
-    if (approved(job)) { record.pollStatus.textContent = "Approved and ready. Send now opens a fresh preview; never auto-sends."; return; }
+    if (approved(job)) { record.pollStatus.textContent = "Approved and ready. Send now checks the text again first; nothing is sent by itself."; return; }
     if (terminalJob(job)) { record.pollStatus.textContent = "This job cannot be sent. Polling stopped."; return; }
     record.pollStatus.textContent = "Waiting for approval. Next check in 30 seconds; no automatic send.";
     record.timer = setTimeout(() => action(() => pollHeld(record)), 30000);
@@ -363,6 +689,8 @@ async function readFiles(files) {
     state.attachments.push(...loaded); renderAttachments(); notice("Text read in this browser only. Check before sending.");
   } finally { state.reading = false; $("files").value = ""; setBusy(false); }
 }
+
+/* ------------------------------------------------------------------------------------------ models ---- */
 function populateModels() {
   for (const id of ["chat-local", "default-local"]) {
     const select = $(id), previous = select.value || state.settings.default_local_model;
@@ -384,26 +712,31 @@ function populateModels() {
     select.disabled = !state.ready || state.busy || id === "chat-cloud" && state.localOnly;
   }
 }
+const ROLE_WORDS = { "finder-fast": "fast finder", "finder-thorough": "thorough finder", answer: "answers" };
 function renderCatalogue() {
   $("local-models").replaceChildren();
   for (const model of state.models.local) {
     const card = node("article", null, "card");
-    card.append(node("h3", model.display_name || model.id), node("p", `${model.runtime} · ${(model.roles || []).join(", ")}`),
+    card.append(node("h3", model.display_name || model.id),
+      node("p", `${model.runtime} · used for: ${(model.roles || []).map(role => ROLE_WORDS[role] || role).join(", ") || "nothing"}`, "hint"),
       node("p", `Reading rate (prefill), tokens/hour: ${numeric(model.tokens_per_hour_estimate)}`));
     if (!model.available) card.append(node("p", `Unavailable: ${model.unavailable_reason || "not configured"}`, "muted"));
     for (const variant of model.variants || []) {
-      const row = node("section"), progress = node("progress"), status = node("p", "", "muted");
-      progress.max = 100; progress.hidden = true; progress.setAttribute("aria-label", `Calibration progress for ${model.id}, ${variant.mode}`);
+      const section = node("section"), progressBar = node("progress"), status = node("p", "", "hint");
+      progressBar.max = 100; progressBar.hidden = true; progressBar.setAttribute("aria-label", `Calibration progress for ${model.id}, ${variant.mode}`);
       status.setAttribute("role", "status");
       const calibrate = button("Calibrate on this device", () => action(() =>
-        calibrateModel(model, variant, { progress, status, calibrate })), { disabled: !model.available || !variant.fits_now });
-      row.append(node("h3", `${variant.mode} · ${variant.fits_now ? "fits now" : "does not fit now"}`),
+        calibrateModel(model, variant, { progress: progressBar, status, calibrate })), { disabled: !model.available || !variant.fits_now || isOperator() });
+      const head = node("div", null, "outcome");
+      head.append(node("strong", `${variant.mode} mode`), chip(variant.fits_now ? "Fits now" : "Does not fit now", variant.fits_now ? "ok" : ""));
+      section.append(head,
         node("p", `Prompt: ${numeric(variant.expected_prompt_tok_s, " tok/s")} · Generation: ${numeric(variant.expected_gen_tok_s, " tok/s")}`),
-        node("p", variant.measured_label || "estimated (reference device)", "muted"), calibrate, progress, status);
-      card.append(row);
+        node("p", variant.measured_label || "estimated (reference device)", "hint"), calibrate, progressBar, status);
+      card.append(section);
     }
     $("local-models").append(card);
   }
+  if (!state.models.local.length) $("local-models").append(node("p", "No local model in the catalogue.", "muted"));
   $("cloud-models").replaceChildren();
   for (const model of state.models.cloud) {
     const card = node("article", null, "card");
@@ -411,6 +744,7 @@ function renderCatalogue() {
       ["Model ID", model.id], ["Approved destination", model.destination_id], ["Deployment", model.deployment_type]
     ])); $("cloud-models").append(card);
   }
+  if (!state.models.cloud.length) $("cloud-models").append(node("p", "No cloud model is approved in this configuration.", "muted"));
 }
 async function loadModels() {
   const data = await api("/api/models");
@@ -458,65 +792,97 @@ async function loadCapacity() {
       `on the ${job.documents}-document reference job, measured ${date(data.measured_utc).split(",")[0]}.`;
   }
   $("capacity").replaceChildren(node("p", line), table("Capacity supplied by the gate",
-    ["Tier / model", "Prefill tok/s", "Decode tok/s", "Reading rate (prefill), tokens/hour", "Evidence"],
-    data.tiers.map(row => [
-      row.model_id ?? row.tier, numeric(row.prefill_tok_s), numeric(row.decode_tok_s),
-      numeric(Number.isFinite(row.prefill_tok_s) ? row.prefill_tok_s * 3600 : null),
-      row.measured_label ?? row.label ?? (row.measured === true ? "Measured" : "Estimated")
+    ["Tier or model", "Prefill tok/s", "Decode tok/s", "Reading rate (prefill), tokens/hour", "Evidence"],
+    data.tiers.map(item => [
+      item.model_id ?? item.tier, numeric(item.prefill_tok_s), numeric(item.decode_tok_s),
+      numeric(Number.isFinite(item.prefill_tok_s) ? item.prefill_tok_s * 3600 : null),
+      item.measured_label ?? item.label ?? (item.measured === true ? "Measured" : "Estimated")
     ])));
 }
-// v0.3 detector canary: while a detector's known-answer check is failing (or has not yet run), cloud-bound work is
-// blocked by the server and this band says why. Local-only work is unaffected.
+// Detector self-test (the v0.3 canary): while a detector's known-answer check is failing (or has not yet run),
+// cloud-bound work is blocked by the server and this band says why. Local-only work is unaffected.
 async function loadCanary() {
   const data = await api("/api/canary");
+  state.canary = data;
   const band = $("canary-band");
+  if (state.screen === "overview") renderSelfTest();
   if (!data.enabled || !data.cloud_blocked) { band.hidden = true; return; }
   const failing = Object.values(data.detectors || {}).filter(item => item.status === "fail")
-    .map(item => `${item.detector}${item.failed?.length ? " (" + item.failed.join(", ") + ")" : ""}`);
+    .map(item => `${finderName(item.detector)}${item.failed?.length ? " (" + item.failed.join(", ") + ")" : ""}`);
   $("canary-text").textContent = data.state === "degraded"
-    ? `Detector canary failing: ${failing.join("; ") || "a detector"}. Cloud sending is blocked; local-only work still runs.`
-    : "Detector canary not yet run on every detector. Cloud sending waits for it; local-only work still runs.";
+    ? `Detector self-test failing: ${failing.join("; ") || "a detector"}. Cloud sending is blocked; local-only work still runs.`
+    : "Detector self-test not yet run on every detector. Cloud sending waits for it; local-only work still runs.";
   band.hidden = false;
+}
+async function runCanary() {
+  $("canary-run").disabled = true;
+  try { notice("Running the detector self-test…"); await api("/api/canary/run", { method: "POST", body: {} }); await loadCanary(); renderSelfTest(); notice("Detector self-test finished."); }
+  finally { $("canary-run").disabled = false; }
 }
 async function loadRuntime() {
   const data = await api("/api/runtime"), resources = data.resources || {};
+  state.runtime = data;
   $("runtime").replaceChildren(fields([
     ["Loaded model IDs", (data.loaded_models || []).join(", ") || "None"],
-    ["RAM available / total", `${numeric(resources.ram_available_gb)} / ${numeric(resources.ram_total_gb)} GB`],
-    ["VRAM free / total", `${numeric(resources.vram_free_gb)} / ${numeric(resources.vram_total_gb)} GB`],
+    ["Memory free / total", `${numeric(resources.ram_available_gb)} / ${numeric(resources.ram_total_gb)} GB`],
+    ["Graphics memory free / total", `${numeric(resources.vram_free_gb)} / ${numeric(resources.vram_total_gb)} GB`],
     ["Queued work", numeric(Array.isArray(data.queue) ? data.queue.length : data.queue)]
   ]));
+}
+
+/* -------------------------------------------------------------------------------------------- jobs ---- */
+function fillStatusFilter() {
+  const select = $("job-status");
+  if (select.options.length > 1) return;
+  for (const [status, [words]] of Object.entries(STATUS_WORDS)) {
+    const option = node("option", `${words} (${status})`); option.value = status; select.append(option);
+  }
 }
 async function loadJobs() {
   const status = $("job-status").value.trim();
   const jobs = listResponse(await api("/api/jobs" + (status ? `?status=${encodeURIComponent(status)}` : "")), "jobs");
-  $("job-statuses").replaceChildren(...[...new Set(jobs.map(job => job.status))].map(value => {
-    const option = node("option"); option.value = value; return option;
-  }));
-  $("jobs-table").replaceChildren(table("Safe job register",
-    ["Job", "Route", "Marking", "Status", "Stage 1 / package / stage 2", "Due", "Actions"],
-    jobs.map(job => {
-      const id = jobID(job), controls = node("div", null, "actions");
-      controls.append(button("Details", () => action(() => openJob(id)), { disabled: !id }),
-        button("Handover", () => action(async () => { $("handover-id").value = id; await showScreen("handover"); }),
-          { disabled: !id || ["local", "LOCAL_ONLY"].includes(job.route) }));
-      return [id || "Missing job ID", job.route, markingClass(job.marking ?? job.marking_class),
-        job.status, stageIndicators(job), date(job.due), controls];
-    })));
+  if (!status) { state.jobs = jobs; updateCounts(); }
+  const list = $("jobs-list");
+  list.replaceChildren();
+  for (const job of jobs) {
+    const id = jobID(job), item = node("div", null, "row");
+    const who = node("div");
+    who.append(node("div", id || "Missing job ID", "job-id"),
+      node("p", `${job.route === "local" ? "On this computer" : "Cloud route"} · marking ${markingClass(job.marking ?? job.marking_class)}`, "hint"));
+    const what = node("div");
+    what.append(statusChip(job.status), stageIndicators(job));
+    const when = node("p", job.due ? `Due ${date(job.due)}` : "", "hint");
+    const controls = node("div", null, "actions");
+    controls.append(button("Details", () => action(() => openJob(id)), { disabled: !id }),
+      button("Handover", () => action(async () => { $("handover-id").value = id; await showScreen("handover"); }),
+        { disabled: !id || ["local", "LOCAL_ONLY"].includes(job.route) }));
+    item.append(who, what, when, controls);
+    list.append(item);
+  }
+  if (!jobs.length) list.append(node("p", status ? "No job has this status." : "No jobs yet.", "empty"));
 }
 async function openJob(id) {
   const job = await api(`/api/jobs/${idPath(id)}`);
   $("drawer-title").textContent = `Job ${id}`;
+  const status = node("span"); status.append(statusChip(job.status));
   $("drawer-content").replaceChildren(stageIndicators(job), fields([
-    ["Route", job.route], ["Marking", markingClass(job.marking ?? job.marking_class)], ["Status", job.status],
-    ["Clean summary", job.summary || "Not supplied"], ["Due", date(job.due)], ["Expiry", date(job.expiry)],
+    ["Status", status], ["Route", job.route === "local" ? "On this computer" : "Cloud route"],
+    ["Marking", markingClass(job.marking ?? job.marking_class)],
+    ["Clean summary", job.summary || "Not supplied"], ["Due", date(job.due)], ["Approval expiry", date(job.expiry)],
     ["Tier", plain(job.tier)], ["Timings", plain(job.timings)]
   ]), node("h3", "Finding counts"), counts(job.counts));
+  if (job.route !== "local") {
+    const box = node("div");
+    $("drawer-content").append(node("h3", "What the cloud saw"),
+      node("p", "Shown only for a job that was sent. The restored answer exists only in the chat where it arrived.", "hint"), box);
+    cloudView(box, id, null);
+  }
   if (!$("job-drawer").open) $("job-drawer").showModal();
 }
+
 /* Operator review, point by point. The review payload is value-free (placeholders stand where values were). An
    original is fetched only when the Operator asks for one point, shown in that point's element only, and never kept
-   anywhere else: re-rendering the queue, a reload or leaving the page drops it. */
+   anywhere else: re-rendering the review, a reload or leaving the page drops it. */
 const REVIEW_CATEGORIES = {
   person: "A person's name", contact: "A contact detail", address: "An address", identifier: "An identifier",
   date: "A date", statement: "A sensitive statement", "quasi-identifier": "A detail that could identify someone"
@@ -535,7 +901,7 @@ function tripwireMarks(review) {
   for (const item of review.gate_settled || []) {
     if (item.source !== "tripwire" || !Number.isInteger(item.start) || !Number.isInteger(item.end)) continue;
     marks.push({ start: item.start, end: item.end, className: "tripwire", label: `T${item.round ?? ""}`,
-      title: `Added by the cloud trip-wire${item.round ? ` in round ${item.round}` : ""}: ${item.why}` });
+      title: `Added by the cloud double-check${item.round ? ` in round ${item.round}` : ""}: ${item.why}` });
   }
   const flagged = (items, label, title) => {
     for (const item of items || []) {
@@ -545,9 +911,9 @@ function tripwireMarks(review) {
     }
   };
   for (const round of review.tripwire?.before_human?.rounds || []) {
-    flagged(round.items, `T${round.round}`, `Flagged by the cloud trip-wire in round ${round.round} and not replaced`);
+    flagged(round.items, `T${round.round}`, `Flagged by the cloud double-check in round ${round.round} and not replaced`);
   }
-  flagged(review.tripwire?.after_human?.items, "A", "Flagged by the cloud trip-wire's check after approval");
+  flagged(review.tripwire?.after_human?.items, "A", "Flagged by the cloud double-check after approval");
   return marks;
 }
 function reviewText(review) {
@@ -626,8 +992,12 @@ function undoneText(entry) {
     + `undone by ${entry.undone_by || "the Operator"}, ${date(entry.undone_at)}`;
 }
 function reviewPoint(id, review, point) {
-  const item = node("li", null, "review-point");
-  item.append(node("p", `${point.location}: ${sentence(point.why)}`));
+  const item = node("li", null, point.resolution ? "review-point settled" : "review-point");
+  const head = node("div", null, "point-head");
+  head.append(chip(`Point ${point.number}`, point.resolution ? "ok" : "held"),
+    node("span", point.resolution ? "Settled" : "Needs your decision", "hint"));
+  item.append(head, node("p", `${point.location}: ${sentence(point.why)}`));
+  if (point.reason && !point.resolution) item.append(reasonBlock(point.reason, { text: "" }));
   for (const entry of point.undone || []) item.append(node("p", undoneText(entry), "muted"));
   const base = `/api/operator/${idPath(id)}/points/${idPath(point.id)}`;
   if (point.resolution) {
@@ -647,14 +1017,14 @@ function reviewPoint(id, review, point) {
   }
   const original = node("p", "", "original");
   original.hidden = true;
-  const reveal = button("Show original", () => action(async () => {
-    if (!original.hidden) { original.textContent = ""; original.hidden = true; reveal.textContent = "Show original"; return; }
+  const reveal = button("Show original (recorded)", () => action(async () => {
+    if (!original.hidden) { original.textContent = ""; original.hidden = true; reveal.textContent = "Show original (recorded)"; return; }
     const data = await api(`${base}/reveal`, { method: "POST", body: {} });
     if (typeof data?.original !== "string") throw new GateError("The original could not be shown.");
     original.textContent = `Original, on this screen only and never recorded (the fact that you looked is): ${data.original}`;
     original.hidden = false; reveal.textContent = "Hide original";
     if (Number.isInteger(data.reveals)) {
-      for (const count of item.closest("article")?.querySelectorAll(".reveal-count") || []) count.textContent = revealCount(data.reveals);
+      for (const count of document.querySelectorAll("#review-content .reveal-count")) count.textContent = revealCount(data.reveals);
     }
   }), { disabled: point.kind === "document" || !review.text_available });
   const form = replaceForm(review, point, base);
@@ -667,11 +1037,11 @@ function reviewPoint(id, review, point) {
     }), { disabled: !review.text_available }),
     button("Replace it", () => { form.hidden = !form.hidden; }, { disabled: !review.text_available }),
     button("Stop the document", () => action(async () => {
-      if (!window.confirm("Stop this document? The job is refused and the task is not sent. (With the cloud trip-wire's before_human mode on, the cloud model has already read the de-identified package.)")) return;
+      if (!window.confirm("Stop this document? The job is refused and the task is not sent. (With the cloud double-check's before_human mode on, the cloud model has already read the de-identified package.)")) return;
       await api(`${base}/stop`, { method: "POST", body: {} });
       notice("Document stopped. The task was not sent.");
       await loadOperator();
-    })));
+    }), { kind: "danger" }));
   item.append(actions, original, form);
   return item;
 }
@@ -688,9 +1058,10 @@ function tripwireFinding(item) {
 }
 function tripwireSection(id, review) {
   const trip = review?.tripwire;
-  const section = node("section", null, "review tripwire");
-  if (!trip || (!trip.before_human && !trip.after_human)) return section;
-  section.append(node("h4", "Cloud trip-wire"));
+  const section = node("section", null, "card tripwire");
+  if (!trip || (!trip.before_human && !trip.after_human)) { section.hidden = true; return section; }
+  section.append(node("h2", "Cloud double-check (trip-wire)"),
+    node("p", "A cloud model reads the de-identified text and reports anything that still looks personal.", "hint"));
   const rounds = loop => {
     const list = node("ol", null, "tripwire-rounds");
     for (const round of loop.rounds) {
@@ -748,7 +1119,7 @@ function tripwireSection(id, review) {
           await api(`/api/operator/${idPath(id)}/tripwire/refuse`, { method: "POST", body: {} });
           notice("Refused. Nothing was sent.");
           await loadOperator();
-        })));
+        }), { kind: "danger" }));
       section.append(actions);
     }
   }
@@ -769,79 +1140,200 @@ function revealSection(review) {
   }
   return details;
 }
-function reviewSection(id, review) {
-  const section = node("section", null, "review");
-  if (!review) return section;
-  section.append(node("h4", review.total
-    ? `Highlighted points: ${review.total - review.unresolved} of ${review.total} settled`
-    : "No highlighted points: nothing held this job for a person"));
-  if (review.package === "building") section.append(node("p", "An Operator replacement changed the clean package. It is "
-    + "rebuilt and bound again when the requester sends again; the text below is the earlier version.", "muted"));
-  if (review.text_available) section.append(reviewText(review));
-  else if (review.total) section.append(node("p", why("REVIEW_UNAVAILABLE"), "muted"));
-  if (review.total) {
-    const list = node("ol", null, "review-points");
-    for (const point of review.points) list.append(reviewPoint(id, review, point));
-    section.append(list);
+const operatorEnabled = () => state.settings.operator_console_enabled === true || state.settings.pilot_flags?.operator_console_enabled === true;
+function sinceOf(job) {
+  const since = job.created_utc ?? job.created ?? job.received_utc;
+  return since && Number.isFinite(Date.parse(since)) ? since : null;
+}
+function waitingSince(job) {
+  const since = sinceOf(job);
+  if (!since) return "Waiting since: not available from this version of the gate.";
+  return `Waiting since ${date(since)}${duration((Date.now() - Date.parse(since)) / 1000) ? ` (${duration((Date.now() - Date.parse(since)) / 1000)})` : ""}.`;
+}
+/* Why a job waits, in plain words, from the fields the queue supplies. */
+function waitsFor(job) {
+  const review = job.review || {}, open = review.unresolved || 0;
+  if (review.tripwire?.after_human?.pending) return ["The cloud double-check flagged the approved text", "Re-approve the same package or refuse the job."];
+  if (job.status === "Escalated-Review") return ["Referred to the review board", "Only the review board decides it now, on the command line. This page cannot approve or refuse it."];
+  if (open) return [`${open} highlighted point${open === 1 ? "" : "s"} need${open === 1 ? "s" : ""} a decision`, "Settle each point, then approve in two steps."];
+  if (job.stage1 === "requested") return [review.total ? "Every point is settled: ready for step 1" : "Nothing was held, but every cloud message waits for the Operator", "Read the text that would be sent, then approve the summary."];
+  if (job.package === "building") return ["The exact text is being built", "It is built and bound when the requester sends again."];
+  if (job.stage2 === "pending" && job.package === "ready") return ["Ready for step 2", "Approve the exact text that will be sent."];
+  return ["Waiting for the Operator", HELD_MEANS];
+}
+function renderQueue() {
+  const list = $("operator-queue");
+  list.replaceChildren();
+  const label = state.queueLabel && state.queueLabel.toLowerCase() !== "synthetic rehearsal" ? ` (${state.queueLabel})` : "";
+  $("queue-label").textContent = `Synthetic rehearsal${label}`;
+  $("queue-since").hidden = !state.queue.length || state.queue.some(sinceOf);
+  for (const job of state.queue) {
+    const id = jobID(job), [title, hint] = waitsFor(job), item = node("div", null, "row");
+    const who = node("div");
+    who.append(node("div", id || "Missing job ID", "job-id"), node("p",
+      `Chat message, cloud route · ${plural(job.size?.documents, "document")} · ${plural(job.size?.words, "word")}`, "hint"));
+    const reasonCell = node("div");
+    reasonCell.append(node("div", title), node("p", hint, "hint"));
+    if (job.major_flags?.length) reasonCell.append(node("p", `Major job: ${job.major_flags.map(why_).join(" ")}`, "hint"));
+    const when = node("div");
+    when.append(chip(job.status === "Escalated-Review" ? "Review board" : "Waiting", "held"));
+    if (sinceOf(job)) when.append(node("p", waitingSince(job), "hint"));
+    when.append(node("p", `Due ${date(job.due)}`, "hint"));
+    item.append(who, reasonCell, when, button("Review", () => action(() => openReview(id)), { primary: true, disabled: !id }));
+    list.append(item);
   }
-  if (review.gate_settled?.length) {
-    const details = node("details"), list = node("ul"), count = review.gate_settled.length;
-    const settler = review.gate_settled.some(item => item.source === "tripwire") ? "the gate or the cloud trip-wire" : "the gate";
+  if (!state.queue.length) list.append(node("p", "No jobs are waiting for an Operator decision.", "empty"));
+}
+const why_ = code => why(code);
+async function loadOperator() {
+  if (!operatorEnabled()) throw new GateError("The Operator console is disabled.");
+  const data = await api("/api/operator/queue");
+  state.queue = listResponse(data, "jobs");
+  state.queueLabel = typeof data?.label === "string" ? data.label : "";
+  renderQueue(); updateCounts();
+  if (state.screen === "review") await renderReview();
+}
+async function openReview(id) {
+  state.reviewJob = id;
+  await showScreen("review");
+}
+function stepTwoWhy(job, open, escalated) {
+  if (escalated) return "Not possible here: the review board decides this job on the command line.";
+  if (open) return `Not yet: settle every highlighted point first (${open} still open).`;
+  if (job.stage2 === "approved") return "Done: the exact text is approved. Approval lasts 7 days; the requester sends it.";
+  if (job.package === "building") return "Not yet: the exact text is being built. It is built and bound when the requester sends again.";
+  if (job.package === "failed") return "Not possible: the exact text could not be built.";
+  if (job.package !== "ready") return "Not yet: there is no exact text to approve.";
+  if (job.stage2 !== "pending") return `Not possible now: step 2 is ${STEP_WORDS[job.stage2] || job.stage2 || "not started"}.`;
+  return job.stage1 === "approved" ? "Ready: read the text on the left, then approve it." : "Ready once the summary is approved (step 1 comes first).";
+}
+function decisionCard(id, job) {
+  const card = node("section", null, "card");
+  const review = job.review || {}, open = review.unresolved > 0, escalated = job.status === "Escalated-Review";
+  card.append(node("h2", "Approve in two steps"));
+  if (escalated) card.append(node("p", "Referred to the review board: only the board decides this job now, on the "
+    + "command line (themis register approve --as-role review-board). This page cannot approve or refuse it.", "callout held"));
+  const label = node("label", "Reason recorded with your decision"), reason = node("select");
+  for (const [code, text] of [
+    ["ROUTINE_APPROVED", "Routine scope approved"], ["REFUSED", "Requested processing refused"],
+    ["OPERATOR_DOUBT", "Refer an uncertain decision"], ["MAJOR", "Major work requires the review board"]
+  ]) { const option = node("option", text); option.value = code; reason.append(option); }
+  label.append(reason);
+  const all = [];
+  async function decide(kind, stage) {
+    for (const control of all) control.disabled = true;
+    try {
+      await api(`/api/operator/${idPath(id)}/${kind}`, {
+        method: "POST", body: stage ? { stage, reason: reason.value } : { reason: reason.value }
+      });
+      notice("Operator decision recorded. Sending stays the requester's own action."); await loadOperator();
+    } finally { for (const control of all) if (control.isConnected) control.disabled = false; }
+  }
+  const one = button("Approve the summary", () => action(() => decide("approve", 1)),
+    { primary: true, disabled: !id || open || job.stage1 !== "requested" || escalated });
+  const two = button("Approve the exact text that will be sent", () => action(() => decide("approve", 2)),
+    { primary: true, disabled: !id || open || job.package !== "ready" || job.stage2 !== "pending" || escalated });
+  const steps = node("ol", null, "steps");
+  const step = (number, done, title, hint, control, after) => {
+    const item = node("li", null, "step"), text = node("div");
+    item.append(node("span", done ? "Done" : String(number), done ? "step-number done" : "step-number"));
+    text.append(node("strong", title), node("p", hint, "hint"), control);
+    if (after) text.append(node("p", after, "hint"));
+    item.append(text); return item;
+  };
+  steps.append(
+    step(1, job.stage1 === "approved", "Approve the summary", "You agree this job may go, once every hold point is settled.", one,
+      open ? `Not yet: settle every highlighted point first (${review.unresolved} still open).`
+        : job.stage1 === "approved" ? "Done." : escalated ? "Not possible here: the review board decides." : null),
+    step(2, job.stage2 === "approved", "Approve the exact text that will be sent", "Binds to the finished package. If anything changes after this, the job comes back to you.", two,
+      stepTwoWhy(job, review.unresolved || 0, escalated)));
+  const refuse = button("Refuse: nothing is sent", () => action(async () => {
+    if (!window.confirm("Refuse this job? Nothing is sent.")) return;
+    await decide("refuse");
+  }), { kind: "danger", disabled: !id || escalated });
+  const escalate = button("Refer to the review board", () => action(() => decide("escalate")), { disabled: !id || escalated });
+  all.push(one, two, refuse, escalate);
+  const others = node("div", null, "actions");
+  others.append(refuse, escalate);
+  card.append(steps, label, others,
+    node("p", "Referring a job to the review board takes it out of this browser for good: only the board can decide it, on the command line.", "hint"));
+  if (job.major_flags?.length && !escalated) card.append(node("p", `Major job: ${job.major_flags.map(why_).join(" ")} Approving it refers it to the review board instead.`, "callout held"));
+  return card;
+}
+async function renderReview() {
+  const box = $("review-content"), id = state.reviewJob;
+  $("review-state").replaceChildren();
+  if (!id) {
+    $("review-heading").textContent = "Review";
+    box.replaceChildren(node("p", "Choose a job to review.", "hint"));
+    const list = node("div", null, "card rows");
+    for (const job of state.queue) {
+      const [title] = waitsFor(job);
+      list.append(row(node("div", jobID(job), "job-id"), title, button("Review", () => action(() => openReview(jobID(job))), { primary: true })));
+    }
+    if (!state.queue.length) list.append(node("p", "No jobs are waiting for an Operator decision.", "empty"));
+    box.append(list);
+    return;
+  }
+  $("review-heading").textContent = `Review: ${id}`;
+  const job = state.queue.find(item => jobID(item) === id);
+  if (!job) {
+    const current = await quietly(() => api(`/api/jobs/${idPath(id)}`));
+    box.replaceChildren(node("p", "This job is no longer waiting for the Operator.", "callout info"));
+    if (current) box.append(statusChip(current.status), stageIndicators(current));
+    return;
+  }
+  const review = job.review;
+  $("review-sub").textContent = `${sinceOf(job) ? waitingSince(job) + " " : ""}Due ${date(job.due)}. Held means waiting for a person: nothing was removed and nothing was sent.`;
+  $("review-state").append(statusChip(job.status));
+  const layout = node("div", null, "review-layout"), main = node("div", null, "review-side"), side = node("div", null, "review-side");
+  const textCard = node("section", null, "card");
+  textCard.append(node("h2", "The text that would be sent"));
+  if (review?.package === "building") textCard.append(node("p", "An Operator replacement changed the clean package. It is "
+    + "rebuilt and bound again when the requester sends again; the text below is the earlier version.", "callout info"));
+  if (review?.text_available) textCard.append(reviewText(review));
+  if (review?.text_available && review.total) textCard.append(
+    node("p", "Highlighted: the points that need your decision (numbered). Placeholders such as ⟦P:3fa2c1⟧ stand where names and details were; the originals stay in the vault on this computer.", "hint"));
+  else if (review?.total) textCard.append(reasonBlock("REVIEW_UNAVAILABLE"));
+  else textCard.append(node("p", "The de-identified text is not shown for this job.", "hint"));
+  const facts = fields([
+    ["Clean summary", job.summary || "No clean summary supplied."],
+    ["Marking", markingClass(job.marking ?? job.marking_class)],
+    ["Size", `${plural(job.size?.documents, "document")} · ${plural(job.size?.words, "word")}`],
+    ["Major flags", job.major_flags?.length ? job.major_flags.map(why_).join(" ") : "None assessed"],
+    ["Due", date(job.due)],
+    ["Originals shown", revealCount((review?.reveals || []).length)]
+  ]);
+  facts.lastElementChild.classList.add("reveal-count");
+  textCard.append(node("h3", "About this job"), facts, node("h3", "Names and details found"), counts(job.counts), stageIndicators(job));
+  main.append(textCard);
+  if (review?.gate_settled?.length) {
+    const details = node("details", null, "card"), list = node("ul"), count = review.gate_settled.length;
+    const settler = review.gate_settled.some(item => item.source === "tripwire") ? "the gate or the cloud double-check" : "the gate";
     details.append(node("summary", `Settled by ${settler}: ${count} placeholder${count === 1 ? "" : "s"}`));
     for (const item of review.gate_settled) list.append(node("li", `${item.location}: ${sentence(
       item.source === "tripwire" && item.round ? `${item.why} (round ${item.round})` : item.why)}`));
-    details.append(list); section.append(details);
+    details.append(list); main.append(details);
   }
-  section.append(revealSection(review));
-  section.append(tripwireSection(id, review));
-  return section;
+  main.append(tripwireSection(id, review));
+  const audit = node("section", null, "card"); audit.append(revealSection(review)); main.append(audit);
+  const pointsCard = node("section", null, "card");
+  if (review?.total) {
+    pointsCard.append(node("h2", `Hold points: ${review.total - review.unresolved} of ${review.total} settled`),
+      node("p", "Each point needs a decision before approval. Show original is recorded (who and when, never the value).", "hint"));
+    const list = node("ol", null, "review-points");
+    for (const point of review.points) list.append(reviewPoint(id, review, point));
+    pointsCard.append(list);
+  } else pointsCard.append(node("h2", "No hold points"),
+    node("p", "Nothing held this job for a person. Every cloud message still waits for the Operator, even when nothing was found.", "hint"));
+  side.append(pointsCard);
+  if (!review?.tripwire?.after_human?.pending) side.append(decisionCard(id, job));
+  else side.append(node("p", "The cloud double-check flagged the approved package: re-approve or refuse it in the double-check section.", "callout held"));
+  layout.append(main, side);
+  box.replaceChildren(layout);
 }
-const operatorEnabled = () => state.settings.operator_console_enabled === true || state.settings.pilot_flags?.operator_console_enabled === true;
-async function loadOperator() {
-  if (!operatorEnabled()) throw new GateError("The Operator console is disabled.");
-  const queue = listResponse(await api("/api/operator/queue"), "jobs");
-  $("operator-queue").replaceChildren();
-  for (const job of queue) {
-    const id = jobID(job), card = node("article", null, "card");
-    const facts = fields([
-      ["Marking", markingClass(job.marking ?? job.marking_class)],
-      ["Size", `${numeric(job.size?.documents)} documents · ${numeric(job.size?.words)} words`],
-      ["Major flags", job.major_flags?.length ? job.major_flags.map(why).join(" ") : "None assessed"],
-      ["Due", date(job.due)],
-      ["Originals shown", revealCount((job.review?.reveals || []).length)]
-    ]);
-    facts.lastElementChild.classList.add("reveal-count");
-    card.append(node("h3", id || "Missing job ID"), node("p", job.summary || "No clean summary supplied."),
-      counts(job.counts), facts, stageIndicators(job), reviewSection(id, job.review));
-    const open = job.review?.unresolved > 0;
-    if (job.review?.tripwire?.after_human?.pending) { $("operator-queue").append(card); continue; }
-    const label = node("label", "Decision reason — controlled safe code"), reason = node("select");
-    for (const [code, text] of [
-      ["ROUTINE_APPROVED", "Routine scope approved"], ["REFUSED", "Requested processing refused"],
-      ["OPERATOR_DOUBT", "Refer an uncertain decision"], ["MAJOR", "Major work requires the review board"]
-    ]) { const option = node("option", text); option.value = code; reason.append(option); }
-    label.append(reason);
-    const actions = node("div", null, "actions");
-    async function decide(kind, stage) {
-      for (const control of actions.querySelectorAll("button")) control.disabled = true;
-      try {
-        await api(`/api/operator/${idPath(id)}/${kind}`, {
-          method: "POST", body: stage ? { stage, reason: reason.value } : { reason: reason.value }
-        });
-        notice("Operator decision recorded. Confirmation and sending remain separate."); await loadOperator();
-      } finally { for (const control of actions.querySelectorAll("button")) control.disabled = false; }
-    }
-    actions.append(
-      button("Approve stage 1", () => action(() => decide("approve", 1)), { disabled: !id || open || job.stage1 !== "requested" }),
-      button("Approve stage 2", () => action(() => decide("approve", 2)), { disabled: !id || open || job.package !== "ready" || job.stage2 !== "pending" }),
-      button("Refuse", () => action(() => decide("refuse")), { disabled: !id }),
-      button("Escalate to review board", () => action(() => decide("escalate")), { disabled: !id })
-    );
-    if (open) actions.append(node("span", "Settle every highlighted point before approving.", "muted"));
-    card.append(label, actions); $("operator-queue").append(card);
-  }
-  if (!queue.length) $("operator-queue").append(node("p", "No jobs awaiting an Operator decision."));
-}
+
+/* ---------------------------------------------------------------------------------------- handover ---- */
 function safeManifest(manifest) {
   return fields([
     ["Manifest hash", manifest.manifest_hash], ["Clean hashes", (manifest.files || []).map(file => `${file.path}: ${file.sha256}`).join("\n")],
@@ -855,9 +1347,9 @@ async function buildHandover() {
   const job = await api(`/api/jobs/${idPath(id)}`);
   if (["local", "LOCAL_ONLY"].includes(job.route) || mandatoryLocal(job.marking ?? job.marking_class)) throw new GateError("Local-only work cannot enter cloud handover.");
   const manifest = await api("/api/handover", { method: "POST", body: { job_id: id } });
-  const result = $("handover-result"), peer = node("pre", "Open the placeholders-only peer view."), peerStatus = node("p", "", "muted");
+  const result = $("handover-result"), peer = node("pre", "Open the placeholders-only peer view."), peerStatus = node("p", "", "hint");
   result.replaceChildren(node("h2", `Clean package for ${id}`), safeManifest(manifest));
-  const noteLabel = node("label", "Peer-check note — controlled safe code"), note = node("select");
+  const noteLabel = node("label", "Peer-check note (a fixed code)"), note = node("select");
   for (const code of ["CHECKED", "REVIEW_REQUIRED"]) { const option = node("option", why(code)); option.value = code; note.append(option); }
   noteLabel.append(note);
   let peerLoaded = false;
@@ -867,11 +1359,11 @@ async function buildHandover() {
     peerStatus.textContent = "Peer check recorded; this is not confirmation or approval.";
   }), { disabled: true });
   const controls = node("div", null, "actions");
-  controls.append(button("Open peer view — placeholders only", () => action(async () => {
+  controls.append(button("Open the peer view (placeholders only)", () => action(async () => {
     const data = await api(`/api/handover/${idPath(id)}/peer-view`);
     if (typeof data.text !== "string") throw new GateError("Incomplete peer view.");
     peer.textContent = data.text; peerLoaded = true; check.disabled = false;
-  })), check, button("Download approved zip — no vault", () => action(() => downloadHandover(id))));
+  })), check, button("Download the approved zip (no vault)", () => action(() => downloadHandover(id)), { primary: true }));
   result.append(controls, peer, noteLabel, peerStatus);
 }
 async function downloadHandover(id) {
@@ -884,6 +1376,13 @@ async function downloadHandover(id) {
   document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
   notice("Clean zip downloaded. Never add originals or the vault.");
 }
+
+/* ---------------------------------------------------------------------------------------- settings ---- */
+const FLAG_WORDS = {
+  pilot_fixture_enabled: "Test mode: the gate approves routine cloud jobs by itself (pilot fixture)",
+  operator_console_enabled: "Operator console in this browser"
+};
+const RISK_TONES = { "changes what is released": "stop", "can make the gate refuse to start": "stop", "changes friction": "held", cosmetic: "" };
 function renderSettings() {
   $("local-target").value = state.settings.local_target || "laptop";
   const flags = {
@@ -892,8 +1391,57 @@ function renderSettings() {
     operator_console_enabled: state.settings.operator_console_enabled
   };
   $("pilot-flags").replaceChildren(...Object.entries(flags).filter(([, value]) => typeof value === "boolean")
-    .flatMap(([name, value]) => [node("dt", name), node("dd", value ? "Enabled" : "Disabled")]));
-  $("operator-nav").hidden = !operatorEnabled(); $("pilot-band").hidden = !operatorEnabled(); $("save-settings").disabled = !state.ready;
+    .flatMap(([name, value]) => {
+      const dt = node("dt", FLAG_WORDS[name] || name), dd = node("dd");
+      dd.append(chip(value ? "On" : "Off", value ? "held" : ""), document.createTextNode(` ${name}`));
+      return [dt, dd];
+    }));
+  $("operator-group").hidden = !operatorEnabled();
+  $("pilot-band").hidden = !pilotOn();
+  $("save-settings").disabled = !state.ready || isOperator();
+}
+function configValue(value) {
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (Array.isArray(value)) return value.length ? value.map(item => typeof item === "string" ? item : JSON.stringify(item)).join(", ") : "(empty list)";
+  if (value === null) return "(not set)";
+  if (typeof value === "object") return JSON.stringify(value, null, 1);
+  if (value === "") return "(empty)";
+  return String(value);
+}
+function renderConfig() {
+  const box = $("config-in-force"), config = state.status?.config;
+  if (state.statusSource !== "ok") {
+    box.replaceChildren(node("p", state.statusSource === "missing"
+      ? `${NOT_FROM_GATE} It has no read-only view of its configuration. The file it loaded is the one named by --config, by THEMIS_CONFIG, or config/local.toml in the folder it was started from.`
+      : "Not available: the gate did not answer the status request.", "callout"));
+    return;
+  }
+  if (!config || unavailable("config")) { box.replaceChildren(node("p", notAvailable("config"), "callout")); return; }
+  box.replaceChildren(fields([
+    ["File", plain(config.path)], ["Loaded", date(config.loaded_at)],
+    ["SHA-256 of the file as loaded", plain(config.sha256)]
+  ]));
+  const tables = config.tables && typeof config.tables === "object" ? config.tables : {};
+  if (!Object.keys(tables).length) box.append(node("p", "The gate supplied no values.", "hint"));
+  for (const [name, values] of Object.entries(tables)) {
+    const section = node("section", null, "config-table");
+    section.append(node("h3", name ? `[${name}]` : "(top level)"));
+    const list = node("div", null, "rows");
+    const entries = values && typeof values === "object" && !Array.isArray(values) ? Object.entries(values) : [["(value)", values]];
+    for (const [key, value] of entries) {
+      const meta = SETTINGS_META[name]?.[key];
+      const item = node("div", null, "row"), keyCell = node("div"), valueCell = node("div"), grade = node("div", null, "grade");
+      keyCell.append(node("div", key, "key"));
+      valueCell.append(node("div", configValue(value), "value"),
+        node("p", meta ? meta.meaning : "No description of this key in this version of the page.", "hint"));
+      if (meta) grade.append(chip(meta.risk.charAt(0).toUpperCase() + meta.risk.slice(1), RISK_TONES[meta.risk] ?? ""),
+        node("span", meta.when.charAt(0).toUpperCase() + meta.when.slice(1), "hint"));
+      item.append(keyCell, valueCell, grade);
+      list.append(item);
+    }
+    section.append(list);
+    box.append(section);
+  }
 }
 async function saveSettings() {
   if (!state.ready) throw new GateError("Settings are not ready.");
@@ -905,20 +1453,37 @@ async function saveSettings() {
     state.settings = await api("/api/settings", { method: "POST", body: {
       local_target: "laptop", default_local_model: local, default_cloud_model: cloud
     } });
-    renderSettings(); notice("Defaults saved. Rehearsal flags were not changed.");
-  } finally { $("save-settings").disabled = !state.ready; }
+    renderSettings(); notice("Defaults saved for this run of the gate. Rehearsal switches were not changed.");
+  } finally { $("save-settings").disabled = !state.ready || isOperator(); }
 }
+
+/* --------------------------------------------------------------------------------------- navigation ---- */
+const OPERATOR_SCREENS = new Set(["queue", "review"]);
 async function showScreen(name) {
-  if (name === "operator" && !operatorEnabled()) throw new GateError("The Operator console is disabled.");
+  if (OPERATOR_SCREENS.has(name) && !operatorEnabled()) throw new GateError("The Operator console is disabled.");
   state.screen = name;
   for (const screen of document.querySelectorAll(".screen")) screen.hidden = screen.id !== `screen-${name}`;
   for (const control of document.querySelectorAll("[data-screen]")) {
     if (control.dataset.screen === name) control.setAttribute("aria-current", "page"); else control.removeAttribute("aria-current");
   }
   $("main").focus({ preventScroll: true });
+  $("main").scrollTop = 0;
+  if (name === "overview") renderOverview();
+  if (name === "settings") renderConfig();
   if (state.ready && name === "jobs") await loadJobs();
-  if (state.ready && name === "operator") await loadOperator();
+  if (state.ready && name === "queue") await loadOperator();
+  if (state.ready && name === "review") {
+    if (!state.queue.length) await loadOperator(); else await renderReview();
+  }
 }
+async function refreshOverview() {
+  await Promise.all([loadStatus(), loadHealth(), quietly(loadRuntime), quietly(loadCanary), quietly(loadJobCounts)]);
+  if (operatorEnabled()) await quietly(async () => {
+    const data = await api("/api/operator/queue"); state.queue = listResponse(data, "jobs"); updateCounts();
+  });
+  renderRole(); applyRole(); renderOverview();
+}
+
 $("composer").addEventListener("submit", event => { event.preventDefault(); action(checkDraft); });
 $("prompt").addEventListener("input", invalidate);
 for (const id of ["chat-local", "chat-cloud"]) $(id).addEventListener("change", () => { state.retry = null; invalidate(); setBusy(false); });
@@ -945,39 +1510,62 @@ $("new-chat").addEventListener("click", () => {
   $("messages").replaceChildren(node("p", "Start with a synthetic question or attach supported text files.", "empty"), findings);
   invalidate(); renderAttachments(); setBusy(false); $("prompt").focus();
 });
-for (const control of document.querySelectorAll("[data-screen]")) control.addEventListener("click", () => action(() => showScreen(control.dataset.screen)));
+for (const control of document.querySelectorAll("[data-screen]")) control.addEventListener("click", () => {
+  state.navigated = true;
+  action(() => showScreen(control.dataset.screen));
+});
+$("refresh-overview").addEventListener("click", () => action(refreshOverview));
 $("refresh-models").addEventListener("click", () => action(async () => {
   if (state.busy) throw new GateError("Wait for the current send."); invalidate(); await loadModels(); await loadCapacity(); await loadRuntime();
 }));
 $("refresh-jobs").addEventListener("click", () => action(loadJobs));
-$("canary-run").addEventListener("click", () => action(async () => {
-  $("canary-run").disabled = true;
-  try { notice("Running the detector canary…"); await api("/api/canary/run", { method: "POST", body: {} }); await loadCanary(); }
-  finally { $("canary-run").disabled = false; }
-}));
+$("canary-run").addEventListener("click", () => action(runCanary));
 $("job-filter").addEventListener("submit", event => { event.preventDefault(); action(loadJobs); });
 $("clear-filter").addEventListener("click", () => { $("job-status").value = ""; action(loadJobs); });
 $("refresh-operator").addEventListener("click", () => action(loadOperator));
+$("back-to-queue").addEventListener("click", () => action(() => showScreen("queue")));
 $("close-drawer").addEventListener("click", () => $("job-drawer").close());
 $("handover-form").addEventListener("submit", event => { event.preventDefault(); action(buildHandover); });
 $("settings-form").addEventListener("submit", event => { event.preventDefault(); action(saveSettings); });
 window.addEventListener("pagehide", () => {
-  state.stopped = true; state.controller?.abort();
+  state.stopped = true; state.controller?.abort(); stopProgress(); clearInterval(state.background);
   for (const record of state.held.values()) clearTimeout(record.timer);
   for (const record of state.calibrations.values()) clearTimeout(record.timer);
   state.held.clear(); state.calibrations.clear(); state.turns = []; state.attachments = [];
   state.preview = null; state.retry = null; $("messages").replaceChildren(); $("handover-result").replaceChildren(); $("prompt").value = "";
-  $("operator-queue").replaceChildren();
+  $("operator-queue").replaceChildren(); $("review-content").replaceChildren();
 });
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 async function boot() {
+  fillStatusFilter();
   await action(async () => {
-    installReasons((await api("/api/reasons")).reasons);
+    const catalogue = await api("/api/reasons");
+    installReasons(catalogue.reasons, catalogue.next_steps);
     state.settings = await api("/api/settings"); await loadModels();
     state.ready = true; populateModels(); renderSettings(); setBusy(false);
     notice("Local session ready. Synthetic data only; check before sending.");
   });
-  if (state.ready) { await action(loadCapacity); await action(loadRuntime); await action(loadCanary); }
+  await Promise.all([loadStatus(), loadHealth()]);
+  renderRole(); applyRole(); renderSettings();
+  if (state.ready && isOperator()) notice("Operator session ready. Synthetic data only.");
+  if (state.ready) {
+    await action(loadCapacity); await action(loadRuntime); await action(loadCanary); await quietly(loadJobCounts);
+    if (operatorEnabled()) await quietly(async () => {
+      const data = await api("/api/operator/queue"); state.queue = listResponse(data, "jobs"); updateCounts();
+    });
+  }
   else notice("The app is not ready. Sending remains disabled. Reopen through the local launcher.");
+  renderOverview();
+  if (!state.navigated && isOperator() && operatorEnabled()) await action(() => showScreen("queue"));
+  document.body.dataset.booted = "true";  // the first full render is done (the layout tests wait for it)
+  // A quiet refresh of the role, the counts and the Overview; never the queue's or the chat's content.
+  state.background = setInterval(() => {
+    if (state.stopped || state.busy) return;
+    quietly(async () => {
+      await loadStatus(); renderRole(); applyRole();
+      await quietly(loadJobCounts);
+      if (state.screen === "overview") { await quietly(loadRuntime); await quietly(loadCanary); renderOverview(); }
+    });
+  }, 30000);
 }
 boot();

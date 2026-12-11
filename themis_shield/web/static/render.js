@@ -1,3 +1,4 @@
+/* DOM helpers. Every value from the server is written with textContent or a text node, never as HTML. */
 export const $ = id => document.getElementById(id);
 
 export function node(tag, text, className) {
@@ -7,8 +8,8 @@ export function node(tag, text, className) {
   return element;
 }
 
-export function button(text, action, { disabled = false, primary = false } = {}) {
-  const result = node("button", text, primary ? "primary" : "");
+export function button(text, action, { disabled = false, primary = false, kind = "" } = {}) {
+  const result = node("button", text, primary ? "primary" : kind);
   result.type = "button";
   result.disabled = disabled;
   result.addEventListener("click", action);
@@ -16,7 +17,7 @@ export function button(text, action, { disabled = false, primary = false } = {})
 }
 
 export function plain(value) {
-  if (value === undefined || value === null) return "—";
+  if (value === undefined || value === null) return "None";
   if (typeof value === "string") return value;
   return JSON.stringify(value, null, 2);
 }
@@ -34,21 +35,42 @@ export function date(value) {
 export function numeric(value, suffix = "") {
   return Number.isFinite(value)
     ? new Intl.NumberFormat("en-AU", { maximumFractionDigits: 1 }).format(value) + suffix
-    : "—";
+    : "not supplied";
 }
 
+/* "1 document", "3 documents". */
+export function plural(count, word) {
+  return `${numeric(count)} ${word}${count === 1 ? "" : "s"}`;
+}
+
+/* "41 s", "6 min 5 s", "10 min", "2 h 10 min"; null for anything that is not a finite, non-negative number. */
+export function duration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  const whole = Math.floor(seconds);
+  if (whole < 60) return `${whole} s`;
+  const minutes = Math.floor(whole / 60);
+  if (minutes < 60) return whole % 60 ? `${minutes} min ${whole % 60} s` : `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} days`;
+}
+
+const KNOWN_BADGES = new Set([
+  "local", "cloud-tokenised", "held", "blocked",
+  "requested", "approved", "refused", "building", "ready", "failed", "pending"
+]);
+/* A status pill. The words always carry the meaning; the colour only repeats it. */
 export function badge(value, label = value) {
-  const known = new Set([
-    "local", "cloud-tokenised", "held", "blocked",
-    "requested", "approved", "refused", "building", "ready", "failed", "pending"
-  ]);
-  return node("span", label ?? "Unknown", "badge " + (known.has(value) ? value : ""));
+  return node("span", label ?? "Unknown", "badge " + (KNOWN_BADGES.has(value) ? value : ""));
 }
 
-export function counts(data) {
+export function chip(text, tone = "") {
+  return node("span", text, tone ? `chip ${tone}` : "chip");
+}
+
+export function counts(data, names = {}) {
   const container = node("div", null, "counts");
   for (const [label, count] of Object.entries(data || {})) {
-    if (Number.isInteger(count) && count >= 0) container.append(badge("", `${label}: ${count}`));
+    if (Number.isInteger(count) && count >= 0) container.append(badge("", `${names[label] || label}: ${count}`));
   }
   if (!container.children.length) container.append(node("span", "No counts supplied", "muted"));
   return container;
@@ -56,7 +78,11 @@ export function counts(data) {
 
 export function fields(items) {
   const dl = node("dl");
-  for (const [label, value] of items) dl.append(node("dt", label), node("dd", value));
+  for (const [label, value] of items) {
+    const dd = node("dd");
+    if (value instanceof Node) dd.append(value); else dd.textContent = String(value ?? "Not supplied");
+    dl.append(node("dt", label), dd);
+  }
   return dl;
 }
 
@@ -76,13 +102,24 @@ export function table(caption, headings, rows) {
     const tr = node("tr");
     for (const cell of cells) {
       const td = node("td");
-      td.append(cell instanceof Node ? cell : document.createTextNode(String(cell ?? "—")));
+      td.append(cell instanceof Node ? cell : document.createTextNode(String(cell ?? "None")));
       tr.append(td);
     }
     body.append(tr);
   }
   result.append(head, body);
   return result;
+}
+
+/* One line of a list card: a title, an optional hint under it, and something on the right (a chip or buttons). */
+export function row(title, hint, side) {
+  const item = node("div", null, "row");
+  const text = node("div");
+  text.append(title instanceof Node ? title : node("div", title));
+  if (hint) text.append(hint instanceof Node ? hint : node("p", hint, "hint"));
+  item.append(text);
+  if (side) item.append(side);
+  return item;
 }
 
 /*
