@@ -202,6 +202,21 @@ CLOUD = {
     "INVALID_JOB_ID": "The job identifier was not in the expected form, so nothing was sent.",
 }
 
+# 0.6.1: the kind of a failed detection stage (detectors.contracts failure_code, the engine's stage-timeout), which
+# GET /api/canary reports as a detector's error_code. Fixed words, never an exception message.
+STAGE_FAILURES = {
+    "stage-failed": "A detector could not run.",
+    "stage-failed:not-enough-memory": "The computer did not have enough free memory (RAM or GPU) to load a model.",
+    "stage-failed:gpu-probe": "The check of free GPU memory did not answer in time.",
+    "stage-failed:target-unavailable": "The local model could not be reached or started.",
+    "stage-failed:typed-configuration": "The typed tier's model is not in the model catalogue.",
+    "stage-failed:runtime": "The local model engine failed.",
+    "stage-failed:transport": "The connection to the local model engine failed.",
+    "stage-failed:os": "The operating system refused an operation the detector needed.",
+    "stage-failed:out-of-memory": "A model ran out of memory while it worked.",
+    "stage-timeout": "A detector took longer than its time limit.",
+}
+
 # 0.6.1: plain text for the policy codes that had only generated text ("Technical policy reason: ..."). Used for the
 # catalogue only; the Operator's point lines (point_reason) keep reading POLICY.
 PLAIN_POLICY = {
@@ -596,6 +611,26 @@ NEXT_STEPS = {
     "UNSUPPORTED_TOOL": "Ask without that tool, in a new conversation.",
     "INVALID_JOB_ID": _NEW_CONVERSATION,
     "OUTBOUND_MESSAGES_MISMATCH": _NEW_CONVERSATION,
+    # Stage failure kinds (the self-test's detail).
+    "stage-failed": "Run the detector self-test again; if it fails again, tell the maintainer.",
+    "stage-failed:not-enough-memory": (
+        "Close programs that use the GPU or memory (another gate, games, video, a browser using the GPU), then run "
+        "the self-test again."
+    ),
+    "stage-failed:gpu-probe": "Run the self-test again; if it keeps failing, check the GPU driver.",
+    "stage-failed:target-unavailable": (
+        "Check that the engine and the model files are in place (`themis runtime --config` with your configuration "
+        "file and the word list), then run the self-test again."
+    ),
+    "stage-failed:typed-configuration": "Ask the maintainer to set [typed] model_role to a model in the catalogue.",
+    "stage-failed:runtime": (
+        "Tell the maintainer: the engine's own files (DLLs, the GPU runtime) or a part of a split model may be "
+        "missing."
+    ),
+    "stage-failed:transport": "Run the self-test again.",
+    "stage-failed:os": "Run the self-test again; if it keeps failing, tell the maintainer.",
+    "stage-failed:out-of-memory": "Close programs that use the GPU or memory, then run the self-test again.",
+    "stage-timeout": "Run the self-test again when the computer is idle.",
 }
 POLICY = {
     "STAGE_FAILED": "A required detection stage failed.",
@@ -679,7 +714,7 @@ def point_reason(reason, label):
 
 
 def catalogue():
-    result = {**FIXED, **CLOUD, **REASONS, **STAGE_REASONS, **GATE_RECORD_REASONS, **REVIEW_REASONS}
+    result = {**FIXED, **CLOUD, **STAGE_FAILURES, **REASONS, **STAGE_REASONS, **GATE_RECORD_REASONS, **REVIEW_REASONS}
     result.update({
         PII_FOUND: "Tier-1 personal findings require both finder tiers.",
         DOCUMENT_SENSITIVE: "The document sensitivity score requires both finder tiers.",

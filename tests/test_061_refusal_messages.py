@@ -392,3 +392,13 @@ def test_api_reasons_keeps_reasons_unchanged_and_adds_next_steps(tmp_path):
         assert body["next_steps"] == next_steps() and set(body["next_steps"]) <= set(body["reasons"])
     finally:
         h.cloud.close()
+
+
+def test_the_stage_failure_kinds_the_self_test_reports_have_text_and_a_next_step():
+    """GET /api/canary reports a failed detector's error_code (detectors.contracts failure_code, the engine's
+    stage-timeout); the person meets these words on the self-test panel."""
+    from themis_shield.detectors.contracts import _FAILURE_KINDS
+    from themis_shield.web.reasons import catalogue, next_steps
+    reasons, steps = catalogue(), next_steps()
+    for code in ("stage-failed", "stage-timeout", *(code for _, code in _FAILURE_KINDS)):
+        assert code in reasons and code in steps, code
