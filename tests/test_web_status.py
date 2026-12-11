@@ -369,6 +369,7 @@ def test_the_manual_self_test_shows_its_own_stage(tmp_path):
 
 def test_ocr_from_the_real_module_without_an_engine(monkeypatch):
     from themis_shield.formats import ocr
+    monkeypatch.setattr(ocr, "_device_warned", True)  # its warn-once state is restored after this test
     probe = status.OcrProbe()
     for written, setting, child in (
         ("", "auto", "cpu"), (" 'CPU' ", "cpu", "cpu"), ("gpu", "gpu", "gpu"), ("dml", "gpu", "gpu"),
@@ -423,10 +424,12 @@ def test_importing_for_status_leaves_the_environment_alone(tmp_path, monkeypatch
         sys.modules.pop("synthetic_env_setter", None)
 
 
-def test_finders_by_job_with_model_and_prompt(tmp_path):
+def test_finders_by_job_with_model_and_prompt(tmp_path, monkeypatch):
     from themis_shield.detectors import llm_finder
+    # The prompt versions are module state: put back exactly as they were after this test.
+    monkeypatch.setattr(llm_finder, "_prompt_version", llm_finder._prompt_version)
+    monkeypatch.setattr(llm_finder, "_prompt_by_slot", dict(llm_finder._prompt_by_slot))
     h = _gate(tmp_path)
-    before = llm_finder.finder_prompt_versions()
     try:
         llm_finder.set_finder_prompt("v2")
         llm_finder.set_finder_prompt_by_slot({"gemma4-26b-a4b": "v3"})
@@ -439,8 +442,6 @@ def test_finders_by_job_with_model_and_prompt(tmp_path):
              "display_name": catalogue.get("gemma4-26b-a4b").display_name, "prompt": "v3"},
         ]
     finally:
-        llm_finder.set_finder_prompt_by_slot({})
-        llm_finder.set_finder_prompt(before.get("gemma4-e4b"))
         h.cloud.close()
 
 
