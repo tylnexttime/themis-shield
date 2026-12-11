@@ -1,11 +1,16 @@
-"""Real layout falsifiers at both reference viewports.
+"""Real layout falsifiers at the reference viewports, against a fake gate served through Playwright's router.
 
 Requires Playwright and a browser (its own Chromium, or an installed Google Chrome). Missing browser tooling
 is reported as a skip, not a layout pass.
+
+The fake gate answers the page's routes with invented data. `/api/status` and the `next_steps` key of `/api/reasons`
+are optional (a 0.6.0 gate has neither): the page must say "not available" without them and use them when present.
+Any other path under /api/ that the fake does not know answers 404, as a real gate does.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -16,21 +21,29 @@ from themis_shield.web.reasons import catalogue
 # Existing marking cases use the au-pspf example profile.
 pytestmark = pytest.mark.usefixtures("au_pspf_markings")
 
+ROOT = Path(__file__).parents[1] / "themis_shield" / "web" / "static"
+ORIGIN = "http://127.0.0.1:8742"
+HOSTILE = '<img src=x onerror="window.__owned=1">'
 
-@pytest.mark.parametrize("width,height", [(1280, 800), (1440, 1000)])
-def test_findings_single_scroll_column_and_polish(width, height):
-    playwright = pytest.importorskip("playwright.sync_api")
-    root = Path(__file__).parents[1] / "themis_shield" / "web" / "static"
-    local = {
+
+def _iso(delta: timedelta) -> str:
+    return (datetime.now(timezone.utc) + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def local_model():
+    return {
         "id": "gemma4-e4b", "display_name": "Synthetic E4B", "runtime": "llamacpp",
-        "roles": ["answer"], "available": True, "tokens_per_hour_estimate": 7_200_000,
+        "roles": ["answer", "finder-fast"], "available": True, "tokens_per_hour_estimate": 7_200_000,
         "variants": [{
             "mode": "full", "fits_now": True, "expected_prompt_tok_s": 2000,
             "expected_gen_tok_s": 50, "measured": True,
             "measured_label": "measured on this device 22/10/2026",
         }],
     }
-    preview = {
+
+
+def preview_body(decision="RELEASE"):
+    return {
         "preview_id": "pre-synthetic", "marking": {
             "class": "OFFICIAL", "reason_code": "ROUTE_CLOUD_PII", "banner": "",
         },
@@ -40,187 +53,469 @@ def test_findings_single_scroll_column_and_polish(width, height):
             {"category": "P", "label": "PERSON", "length": 12} for _ in range(20)
         ]},
         "tiers": {str(tier): {"ms": 100, "ran": True} for tier in (1, 2, 3)},
-        "decision": "RELEASE", "reasons": [],
+        "decision": decision, "reasons": [],
         "size": {"documents": 1, "words": 20, "routine": True},
     }
-    local_job = {
-        "job_id": "JOB-2026-0001", "route": "local", "marking_class": "PROTECTED",
-        "status": "Completed", "stage1": None, "package": None, "stage2": None,
-        "due": None, "expiry": None, "counts": {}, "timings": {},
+
+
+LOCAL_JOB = {
+    "job_id": "JOB-2026-0001", "route": "local", "marking_class": "PROTECTED",
+    "status": "Completed", "stage1": None, "package": None, "stage2": None,
+    "due": None, "expiry": None, "counts": {}, "timings": {},
+}
+QUEUE_JOB = {
+    **LOCAL_JOB, "job_id": "JOB-2026-0002", "route": "cloud-tokenised", "status": "Awaiting-Operator",
+    "summary": "Explain a synthetic request for ⟦P:abcdef⟧.",
+    "stage1": "requested", "package": "ready", "stage2": "pending",
+    "size": {"documents": 2, "words": 123}, "major_flags": ["VOLUME", "NEW_SOURCE"],
+    "due": "2026-10-22T10:00:00Z",
+}
+REVIEW_TEXT = "A synthetic note.\n\n⟦P:abcdef⟧ will ship the widget."
+POINT = {
+    "id": "pt-0123456789ab", "number": 1, "reason": "ASK:disagreement-empty-llm", "label": "PERSON",
+    "kind": "placeholder", "start": 19, "end": 29, "location": "paragraph 2, line 3",
+    "why": "the detectors disagreed on whether this is a name", "placeholder": "⟦P:abcdef⟧",
+    "category": "person", "resolution": None,
+}
+REVIEW_JOB = {
+    "job_id": "JOB-2026-0003", "route": "cloud-tokenised", "marking_class": "NONE", "status": "Awaiting-Operator",
+    "stage1": "requested", "package": "ready", "stage2": "pending", "due": None, "expiry": None,
+    "counts": {"PERSON": 1}, "timings": {}, "summary": "A synthetic note.", "size": {"documents": 1, "words": 9},
+    "major_flags": [], "review": {
+        "job_id": "JOB-2026-0003", "package": "ready", "text": REVIEW_TEXT, "text_available": True,
+        "points": [POINT], "gate_settled": [], "unresolved": 1, "total": 1, "stopped": False,
+        "categories": ["person", "contact", "address", "identifier", "date", "statement", "quasi-identifier"],
+    },
+}
+
+
+def status_body(role="client", **changes):
+    body = {
+        "version": "0.6.1", "role": role, "session_expires_at": _iso(timedelta(hours=6, minutes=12)),
+        "synthetic_only": True,
+        "config": {
+            "path": "C:\\synthetic\\themis\\config\\local.toml", "sha256": "ab" * 32,
+            "loaded_at": _iso(timedelta(hours=-2)),
+            "tables": {
+                "gate": {"synthetic_only": True, "requester_identity": "synthetic-requester",
+                         "synthetic_cloud_authorised": True, "local_authorised": True,
+                         "pilot_fixture_enabled": False, "operator_console_enabled": True,
+                         "operator_identity": HOSTILE},
+                "detection": {"rule_packs": ["core"], "finder_prompt": "v2",
+                              "finder_prompt_by_slot": {"gemma4-26b-a4b": "v3"}},
+                "markings": {"profile": "generic"},
+            },
+        },
+        "notices": ["TRIPWIRE_ENABLED_ALIAS"],
+        "detection": {"active": False, "stage": None, "started_at": None, "elapsed_seconds": 0,
+                      "deadline_seconds": 600, "waiting": 0},
+        "ocr": {"available": True, "reason": None, "setting": "auto", "gate_process": "gpu", "pdf_child": "cpu"},
+        "finders": [
+            {"slot": "gemma4-e4b", "job": "fast", "model_id": "gemma4-e4b",
+             "display_name": "Synthetic small finder", "prompt": "v2"},
+            {"slot": "gemma4-26b-a4b", "job": "thorough", "model_id": "gemma4-26b-a4b",
+             "display_name": "Synthetic large finder", "prompt": "v3"},
+        ],
+        "stores": {"vault": {"conversations": 3, "mappings": 17},
+                   "known_miss": {"entries": 4, "snapshot_age_seconds": 5400},
+                   "false_positives": {"entries": 2}},
     }
-    queue_job = {
-        **local_job, "job_id": "JOB-2026-0002", "route": "cloud-tokenised",
-        "summary": "Explain a synthetic request for ⟦P:abcdef⟧.",
-        "stage1": "requested", "package": "ready", "stage2": "pending",
-        "size": {"documents": 2, "words": 123}, "major_flags": ["VOLUME", "NEW_SOURCE"],
-        "due": "2026-10-22T10:00:00Z",
-    }
-    with playwright.sync_playwright() as manager:
-        browser = None
-        for options in ({}, {"channel": "chrome"}):  # Playwright's own Chromium, then an installed Google Chrome
-            try:
-                browser = manager.chromium.launch(**options)
-                break
-            except playwright.Error:
-                continue
-        if browser is None:
-            pytest.skip("Neither Playwright Chromium nor an installed Google Chrome can be launched")
+    body.update(changes)
+    return body
+
+
+class FakeGate:
+    """Answers the page's routes with invented data. `status=None` makes /api/status answer 404 (a 0.6.0 gate);
+    `next_steps=None` leaves the key out of /api/reasons. `hold_preview=True` keeps POST /api/preview waiting
+    until `release_preview()` (so a test can look at the progress panel)."""
+
+    def __init__(self, *, status=None, next_steps=None, operator_enabled=True, jobs=None, queue=None,
+                 preview=None, health_status=200, hold_preview=False, chat=None):
+        self.responses = {
+            "/api/reasons": {"reasons": catalogue(), **({"next_steps": next_steps} if next_steps is not None else {})},
+            "/api/settings": {
+                "local_target": "laptop", "default_local_model": "gemma4-e4b",
+                "default_cloud_model": "themis/cloud:example-cloud-model",
+                "operator_console_enabled": operator_enabled, "pilot_fixture_enabled": False,
+            },
+            "/api/models": {"local": [local_model()], "cloud": [{
+                "id": "themis/cloud:example-cloud-model", "display_name": "Synthetic cloud",
+                "destination_id": "cloud", "deployment_type": "global-standard",
+            }]},
+            "/api/runtime": {"loaded_models": ["gemma4-e4b"], "queue": 0, "resources": {
+                "ram_available_gb": 11.2, "ram_total_gb": 32, "vram_free_gb": 6.1, "vram_total_gb": 8}},
+            "/api/capacity": {
+                "tiers": [], "end_to_end_input_tokens_per_hour": 40272,
+                "measured_utc": "2026-10-22T00:00:00Z",
+                "reference_job": {"documents": 20, "measured": True},
+            },
+            "/api/canary": {"enabled": True, "state": "healthy", "cloud_blocked": False, "detectors": {
+                name: {"detector": name, "status": "pass", "failed": [], "checked_utc": _iso(timedelta(minutes=-12))}
+                for name in ("markings", "rules", "pii-tracer", "gemma4-e4b", "gemma4-26b-a4b")}},
+            "/api/preview": preview or preview_body(),
+            "/api/jobs": {"jobs": jobs if jobs is not None else [LOCAL_JOB]},
+            "/api/operator/queue": {"label": "SYNTHETIC REHEARSAL", "jobs": queue if queue is not None else [QUEUE_JOB]},
+        }
+        if status is not None:
+            self.responses["/api/status"] = status
+        self.health_status = health_status
+        self.health = {"gate": "ok", "register": "ok", "vault": "ok", "detection": "ok",
+                       "scheduler": {"status": "ready"}, "canary": {"enabled": True}, "synthetic_only": True,
+                       "pilot_fixture": False}
+        self.hold_preview = hold_preview
+        self.held = []
+        self.chat = chat
+        self.calls = []
+        self.revealed = []
+
+    def job(self, identifier):
+        for job in self.responses["/api/jobs"]["jobs"] + self.responses["/api/operator/queue"]["jobs"]:
+            if job["job_id"] == identifier:
+                return {key: value for key, value in job.items() if key not in {"review", "size", "major_flags"}}
+        return None
+
+    def release_preview(self):
+        while self.held:
+            self.held.pop().fulfill(content_type="application/json", body=json.dumps(self.responses["/api/preview"]))
+
+    def __call__(self, route):
+        path = route.request.url.split("8742", 1)[-1].split("?", 1)[0]
+        self.calls.append((route.request.method, path))
+        if path.endswith("/reveal"):
+            self.revealed.append(route.request.method)
+            route.fulfill(content_type="application/json",
+                          body=json.dumps({"point_id": POINT["id"], "original": "Synthetic Blake", "reveals": 1}))
+        elif path == "/health":
+            if self.health_status in (200, 503):
+                route.fulfill(status=self.health_status, content_type="application/json", body=json.dumps(self.health))
+            else:
+                route.fulfill(status=self.health_status, content_type="application/json",
+                              body=json.dumps({"error": {"code": "LOCAL_BEARER_REQUIRED"}}))
+        elif path == "/api/preview" and self.hold_preview:
+            self.held.append(route)
+        elif path == "/api/chat" and self.chat is not None:
+            events = "".join(f"data: {json.dumps(event)}\n\n" for event in self.chat) + "data: [DONE]\n\n"
+            route.fulfill(content_type="text/event-stream", body=events)
+        elif path in self.responses:
+            route.fulfill(content_type="application/json", body=json.dumps(self.responses[path]))
+        elif path.startswith("/api/jobs/") and self.job(path.rsplit("/", 1)[-1]) is not None:
+            route.fulfill(content_type="application/json", body=json.dumps(self.job(path.rsplit("/", 1)[-1])))
+        elif path.startswith("/api/") or path.startswith("/v1"):
+            route.fulfill(status=404, content_type="application/json",
+                          body=json.dumps({"error": {"code": "NOT_FOUND_OR_EXPIRED"}}))
+        else:
+            file = ROOT / ("index.html" if path == "/" else path.lstrip("/"))
+            if not file.is_file():
+                route.fulfill(status=404, content_type="text/plain", body="not found")
+                return
+            kind = {".html": "text/html", ".css": "text/css", ".svg": "image/svg+xml"}.get(file.suffix, "text/javascript")
+            route.fulfill(content_type=kind, body=file.read_text(encoding="utf-8"))
+
+
+def launch(playwright):
+    manager = playwright.sync_playwright().start()
+    for options in ({}, {"channel": "chrome"}):  # Playwright's own Chromium, then an installed Google Chrome
         try:
-            page = browser.new_page(viewport={"width": width, "height": height}, timezone_id="Europe/Lisbon")
+            return manager, manager.chromium.launch(**options)
+        except playwright.Error:
+            continue
+    manager.stop()
+    pytest.skip("Neither Playwright Chromium nor an installed Google Chrome can be launched")
 
-            def serve(route):
-                path = route.request.url.split("8742", 1)[-1].split("?", 1)[0]
-                responses = {
-                    "/api/reasons": {"reasons": catalogue()},
-                    "/api/settings": {
-                        "local_target": "laptop", "default_local_model": "gemma4-e4b",
-                        "default_cloud_model": "themis/cloud:example-cloud-model",
-                        "operator_console_enabled": True,
-                    },
-                    "/api/models": {"local": [local], "cloud": [{
-                        "id": "themis/cloud:example-cloud-model", "display_name": "Synthetic cloud",
-                    }]},
-                    "/api/runtime": {"loaded_models": [], "queue": 0, "resources": {}},
-                    "/api/capacity": {
-                        "tiers": [], "end_to_end_input_tokens_per_hour": 40272,
-                        "measured_utc": "2026-10-22T00:00:00Z",
-                        "reference_job": {"documents": 20, "measured": True},
-                    },
-                    "/api/canary": {"enabled": False, "cloud_blocked": False, "detectors": {}},
-                    "/api/preview": preview,
-                    "/api/jobs": {"jobs": [local_job]},
-                    "/api/operator/queue": {"jobs": [queue_job]},
-                }
-                if path in responses:
-                    route.fulfill(content_type="application/json", body=json.dumps(responses[path]))
-                else:
-                    file = root / ("index.html" if path == "/" else path.lstrip("/"))
-                    kind = "text/html" if file.suffix == ".html" else "text/css" if file.suffix == ".css" else "text/javascript"
-                    route.fulfill(content_type=kind, body=file.read_text(encoding="utf-8"))
 
-            page.route("http://127.0.0.1:8742/**", serve)
-            page.goto("http://127.0.0.1:8742/")
+def open_page(browser, gate, *, width=1280, height=900, scheme="light", **options):
+    page = browser.new_page(viewport={"width": width, "height": height}, color_scheme=scheme, **options)
+    page.errors = []
+    page.on("pageerror", lambda error: page.errors.append(str(error)))
+    page.route(f"{ORIGIN}/**", gate)
+    page.goto(f"{ORIGIN}/")
+    page.locator("body[data-booted]").wait_for(state="attached")
+    return page
+
+
+@pytest.fixture(scope="module")
+def browser():
+    playwright = pytest.importorskip("playwright.sync_api")
+    manager, launched = launch(playwright)
+    try:
+        yield launched
+    finally:
+        launched.close()
+        manager.stop()
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (1440, 1000)])
+def test_findings_single_scroll_column_and_polish(browser, width, height):
+    gate = FakeGate()
+    page = open_page(browser, gate, width=width, height=height, timezone_id="Europe/Lisbon")
+    page.locator('[data-screen="chat"]').click()  # 0.6.1 opens on the Overview; Chat is one click away
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    page.locator("#findings").wait_for(state="visible")
+    assert page.evaluate("""
+        () => {
+            const panel = document.getElementById("findings");
+            const composer = document.getElementById("composer");
+            const messages = document.getElementById("messages");
+            const style = getComputedStyle(panel);
+            const box = composer.getBoundingClientRect();
+            return messages.contains(panel) && !composer.contains(panel)
+              && style.overflowY === "visible" && style.maxHeight === "none"
+              && panel.scrollHeight <= panel.clientHeight + 2
+              && box.bottom <= innerHeight && box.top >= 0;
+        }
+    """)
+    findings_text = page.locator("#findings").inner_text()
+    # Map 9.1 item 2: RELEASE never reads as "sent"; every cloud send waits for the Operator.
+    assert "Technical decision" not in findings_text and "No problems found" in findings_text
+    assert "An Operator still approves every cloud send" in findings_text
+    page.locator('[data-screen="models"]').click()
+    assert "Reading rate (prefill), tokens/hour" in page.locator("#local-models").inner_text()
+    assert "40,300" in page.locator("#capacity").inner_text()
+    assert "22/10/2026" in page.locator("#capacity").inner_text()
+    page.locator('[data-screen="jobs"]').click()
+    page.locator("#jobs-list .row").first.wait_for()  # the screen loads its rows after the click
+    assert "Local only: no cloud approval stages" in page.locator("#jobs-list").inner_text()
+    assert "Stage 1: unknown" not in page.locator("#jobs-list").inner_text()
+    page.locator('[data-screen="queue"]').click()
+    page.locator("#operator-queue .row").first.wait_for()
+    text = page.locator("#operator-queue").inner_text()
+    assert "2 documents · 123 words" in text
+    assert "new data source" in text.lower()
+    assert "22/10/2026, 11:00 local time" in text
+    assert '"documents"' not in text and '["VOLUME"' not in text
+    assert page.errors == []
+
+
+def test_operator_review_highlights_points_and_reveals_one_original_only_on_request(browser):
+    """The Operator's Review screen renders each held point highlighted in the de-identified text with its reason
+    and place; approval stays disabled while a point is open; "Show original" asks the server for that one point
+    and the original is shown in that point only, never in storage."""
+    gate = FakeGate(queue=[REVIEW_JOB])
+    page = open_page(browser, gate)
+    page.locator('[data-screen="queue"]').click()
+    page.locator("#operator-queue").get_by_role("button", name="Review").click()
+    page.locator(".review-point").wait_for()
+    mark = page.locator(".review-text mark")
+    assert mark.count() == 1 and mark.inner_text().startswith("⟦P:abcdef⟧")
+    item = page.locator(".review-point").inner_text()
+    assert "paragraph 2, line 3: The detectors disagreed on whether this is a name." in item
+    assert page.get_by_role("button", name="Approve the summary").is_disabled()
+    assert page.get_by_role("button", name="Approve the exact text that will be sent").is_disabled()
+    assert "settle every highlighted point first (1 still open)" in page.locator("#review-content").inner_text()
+    assert "Synthetic Blake" not in page.content() and gate.revealed == []
+    counts = page.locator(".reveal-count")
+    assert counts.count() == 2 and all(text.startswith("0 originals shown") for text in counts.all_inner_texts())
+    page.get_by_role("button", name="Show original").click()
+    page.locator(".original").wait_for(state="visible")
+    assert gate.revealed == ["POST"] and "Synthetic Blake" in page.locator(".original").inner_text()
+    # DD-30: the facts and the job's reveal audit show the count the server recorded (never the value).
+    assert all(text.startswith("1 original shown") for text in counts.all_inner_texts())
+    page.get_by_role("button", name="Hide original").click()
+    assert "Synthetic Blake" not in page.content()
+    assert page.evaluate("localStorage.length + sessionStorage.length") == 0
+    page.get_by_role("button", name="Replace it").click()
+    form = page.locator(".replace-form")
+    form.get_by_role("button", name="Extend to the next word").click()
+    assert "⟦P:abcdef⟧ will" in form.locator(".muted").inner_text()
+    # Escalation is honest about leaving the browser (map 9.2).
+    assert "takes it out of this browser for good" in page.locator("#review-content").inner_text()
+    assert page.errors == []
+
+
+def test_a_gate_without_status_or_next_steps_says_not_available_and_never_breaks(browser):
+    """0.6.0 has no GET /api/status and no next_steps: every place that would use them says so in plain words."""
+    gate = FakeGate(status=None, next_steps=None)
+    page = open_page(browser, gate)
+    assert ("GET", "/api/status") in gate.calls
+    assert page.locator("#role-title").inner_text() == "Your role: not available"
+    machine = page.locator("#ov-machine").inner_text()
+    assert "Fast finder" in machine and "Thorough finder" in machine
+    assert "not available from this version of the gate" in machine.lower()
+    assert "11.2 GB of 32 GB memory free" in machine  # what /api/runtime does supply is still shown
+    assert "Not available from this version of the gate" in page.locator("#ov-gate").inner_text()
+    page.locator('[data-screen="settings"]').click()
+    assert "Not available from this version of the gate" in page.locator("#config-in-force").inner_text()
+    page.locator('[data-screen="chat"]').click()
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    page.locator("#findings").wait_for(state="visible")
+    assert "What to do: not given by this version of the gate." in page.locator("#findings").inner_text()
+    assert page.locator("#error").is_hidden()
+    assert page.errors == []
+
+
+def test_status_and_next_steps_are_shown_and_every_value_is_text(browser):
+    steps = {"ROUTE_CLOUD_PII": "Send it, then wait for the Operator's two approvals."}
+    gate = FakeGate(status=status_body("client"), next_steps=steps,
+                    jobs=[{**LOCAL_JOB, "job_id": "JOB-2026-0009", "summary": HOSTILE}])
+    page = open_page(browser, gate)
+    assert page.locator("#role-title").inner_text() == "You are the requester"
+    assert "Session ends" in page.locator("#role-session").inner_text()
+    machine = page.locator("#ov-machine").inner_text()
+    assert "Synthetic small finder, prompt v2" in machine and "Synthetic large finder, prompt v3" in machine
+    assert "scanned PDFs are read in a separate, memory-limited process on the CPU" in machine
+    assert "No check running" in machine
+    gate_text = page.locator("#ov-gate").inner_text()
+    assert "themis-shield 0.6.1" in gate_text and "17 placeholders" in gate_text
+    page.locator('[data-screen="settings"]').click()
+    config = page.locator("#config-in-force").inner_text()
+    assert "[gate]" in config and "[detection]" in config and "ab" * 32 in config
+    assert "Allows the cloud route at all" in config  # the one-line meaning from the settings map
+    assert "Changes what is released" in config and "Needs a restart" in config
+    assert HOSTILE in config  # a value is text, even when it looks like markup
+    page.locator('[data-screen="jobs"]').click()
+    page.locator("#jobs-list .row").first.wait_for()
+    page.get_by_role("button", name="Details").click()
+    page.locator("#drawer-content dl").wait_for()
+    assert HOSTILE in page.locator("#drawer-content").inner_text()
+    page.locator("#close-drawer").click()
+    assert page.evaluate("document.querySelectorAll('img').length") == 0
+    assert page.evaluate("window.__owned === undefined")
+    page.locator('[data-screen="chat"]').click()
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    page.locator("#findings").wait_for(state="visible")
+    assert "What to do: Send it, then wait for the Operator's two approvals." in page.locator("#findings").inner_text()
+    assert page.errors == []
+
+
+def test_the_operator_lands_on_the_queue_and_requester_actions_say_why_they_are_refused(browser):
+    gate = FakeGate(status=status_body("operator"), health_status=401)
+    page = open_page(browser, gate)
+    page.locator("#screen-queue").wait_for(state="visible")
+    assert page.locator("#role-title").inner_text() == "You are the Operator"
+    assert "same Windows user can hold both roles" in page.locator("#role-note").inner_text()
+    page.locator('[data-screen="chat"]').click()
+    assert "holds the Operator's session" in page.locator("#screen-chat").inner_text()
+    page.locator('[data-screen="overview"]').click()
+    assert "Only the requester's session can read the gate's health" in page.locator("#ov-health").inner_text()
+    assert page.errors == []
+
+
+def test_progress_is_shown_while_a_check_runs(browser):
+    status = status_body("client", detection={"active": True, "stage": "pii-tracer", "started_at": _iso(timedelta()),
+                                               "elapsed_seconds": 41, "deadline_seconds": 600, "waiting": 1})
+    gate = FakeGate(status=status, hold_preview=True)
+    page = open_page(browser, gate)
+    page.locator('[data-screen="chat"]').click()
+    page.locator("#prompt").fill("Synthetic question.")
+    page.locator("#check").click()
+    progress = page.locator("#check-progress")
+    progress.get_by_text("Looking for names and details").wait_for(timeout=10000)
+    assert "41 s of the 10 min allowed" in progress.inner_text() and "1 more waiting" in progress.inner_text()
+    gate.release_preview()
+    page.locator("#findings").wait_for(state="visible")
+    assert progress.is_hidden()
+    assert page.errors == []
+
+
+def test_the_operator_console_stays_hidden_unless_enabled(browser):
+    gate = FakeGate(operator_enabled=False)
+    page = open_page(browser, gate)
+    assert page.locator("#operator-group").is_hidden()
+    assert page.locator('[data-screen="queue"]').is_hidden()
+    assert ("GET", "/api/operator/queue") not in gate.calls  # never asked for while the console is disabled
+    assert page.errors == []
+
+
+def test_theme_follows_the_system_first_and_remembers_only_a_choice(browser):
+    page = open_page(browser, FakeGate(), scheme="dark")
+    background = "getComputedStyle(document.body).backgroundColor"
+    assert page.evaluate(background) == "rgb(15, 18, 23)"  # dark, from the system setting
+    assert page.evaluate("localStorage.length") == 0  # nothing stored until a person chooses
+    page.locator('label:has(input[name="theme"][value="light"])').click()
+    assert page.evaluate(background) == "rgb(246, 247, 249)"
+    assert page.evaluate("JSON.stringify(Object.entries(localStorage))") == '[["themis-theme","light"]]'
+    page.reload()
+    page.locator("body[data-booted]").wait_for(state="attached")
+    assert page.evaluate(background) == "rgb(246, 247, 249)"  # remembered over the dark system setting
+    assert page.locator('input[name="theme"][value="light"]').is_checked()
+    page.locator('label:has(input[name="theme"][value="system"])').click()
+    assert page.evaluate("localStorage.length") == 0 and page.evaluate(background) == "rgb(15, 18, 23)"
+    assert page.errors == []
+
+
+CONTRAST = """
+() => {
+    const parse = value => {
+        const m = value.match(/rgba?\\(([^)]+)\\)/);
+        if (!m) return null;
+        const parts = m[1].split(/[ ,\\/]+/).filter(Boolean).map(Number);
+        return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+    };
+    const lum = c => {
+        const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+        return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+    };
+    const background = element => {
+        for (let el = element; el; el = el.parentElement) {
+            const c = parse(getComputedStyle(el).backgroundColor);
+            if (c && c.a > 0.5) return c;
+        }
+        return parse(getComputedStyle(document.documentElement).backgroundColor) || { r: 255, g: 255, b: 255 };
+    };
+    const failures = [];
+    for (const el of document.querySelectorAll("body *")) {
+        if (!el.getClientRects().length || el.closest("[hidden], [disabled], option, script, style, svg")) continue;
+        const style = getComputedStyle(el);
+        if (style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+        const text = [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent).join("").trim();
+        if (!text) continue;
+        const fg = parse(style.color), bg = background(el);
+        const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
+        const ratio = (a + 0.05) / (b + 0.05);
+        if (ratio < 4.5) failures.push(`${el.tagName}.${el.className}: ${text.slice(0, 30)} ${ratio.toFixed(2)}`);
+    }
+    return failures;
+}
+"""
+NO_SIDEWAYS_SCROLL = "() => document.scrollingElement.scrollWidth <= innerWidth + 1"
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize("width,height", [(1440, 1000), (390, 844)])
+def test_every_screen_has_readable_contrast_no_sideways_scroll_and_a_visible_label(browser, scheme, width, height):
+    steps = {"ROUTE_CLOUD_PII": "Send it, then wait for the Operator's two approvals."}
+    gate = FakeGate(status=status_body("client"), next_steps=steps,
+                    jobs=[LOCAL_JOB, {**QUEUE_JOB, "summary": "A synthetic summary."}], queue=[REVIEW_JOB, QUEUE_JOB])
+    page = open_page(browser, gate, width=width, height=height, scheme=scheme)
+    problems = {}
+    for screen in ("overview", "chat", "jobs", "handover", "queue", "review", "models", "settings"):
+        if screen == "review":  # one job's review opens from its row in the queue
+            page.locator("#operator-queue").get_by_role("button", name="Review").first.click()
+        else:
+            page.locator(f'[data-screen="{screen}"]').click()
+        page.locator(f"#screen-{screen}").wait_for(state="visible")
+        if screen in ("jobs", "queue"):
+            page.locator(f"#screen-{screen} .row").first.wait_for()
+        if screen == "chat":
             page.locator("#prompt").fill("Synthetic question.")
             page.locator("#check").click()
             page.locator("#findings").wait_for(state="visible")
-            assert page.evaluate("""
-                () => {
-                    const panel = document.getElementById("findings");
-                    const composer = document.getElementById("composer");
-                    const messages = document.getElementById("messages");
-                    const style = getComputedStyle(panel);
-                    const box = composer.getBoundingClientRect();
-                    return messages.contains(panel) && !composer.contains(panel)
-                      && style.overflowY === "visible" && style.maxHeight === "none"
-                      && panel.scrollHeight <= panel.clientHeight + 2
-                      && box.bottom <= innerHeight && box.top >= 0;
-                }
-            """)
-            page.locator('[data-screen="models"]').click()
-            assert "Reading rate (prefill), tokens/hour" in page.locator("#local-models").inner_text()
-            assert "40,300" in page.locator("#capacity").inner_text()
-            assert "22/10/2026" in page.locator("#capacity").inner_text()
-            page.locator('[data-screen="jobs"]').click()
-            page.locator("#jobs-table table").wait_for()  # the screen loads its rows after the click
-            assert "Local only: no cloud approval stages" in page.locator("#jobs-table").inner_text()
-            assert "Stage 1: unknown" not in page.locator("#jobs-table").inner_text()
-            page.locator('[data-screen="operator"]').click()
-            page.locator("#operator-queue .card").wait_for()
-            text = page.locator("#operator-queue").inner_text()
-            assert "2 documents · 123 words" in text
-            assert "new data source" in text.lower()
-            assert "22/10/2026, 11:00 local time" in text
-            assert '"documents"' not in text and '["VOLUME"' not in text
-        finally:
-            browser.close()
+        if screen == "review":
+            page.locator(".review-point").first.wait_for()
+        failures = page.evaluate(CONTRAST)
+        if failures:
+            problems[screen] = failures
+        if not page.evaluate(NO_SIDEWAYS_SCROLL):
+            problems.setdefault(screen, []).append("the page scrolls sideways")
+        label = page.locator("#rehearsal-label")
+        if not label.is_visible():
+            problems.setdefault(screen, []).append("the Synthetic rehearsal label is not visible")
+    assert problems == {}
+    assert page.errors == []
 
 
-def test_operator_review_highlights_points_and_reveals_one_original_only_on_request():
-    """The Operator queue renders each held point highlighted in the de-identified text with its reason and place;
-    approval stays disabled while a point is open; "Show original" asks the server for that one point and the
-    original is shown in that point only, never in storage."""
-    playwright = pytest.importorskip("playwright.sync_api")
-    root = Path(__file__).parents[1] / "themis_shield" / "web" / "static"
-    text = "A synthetic note.\n\n⟦P:abcdef⟧ will ship the widget."
-    point = {
-        "id": "pt-0123456789ab", "number": 1, "reason": "ASK:disagreement-empty-llm", "label": "PERSON",
-        "kind": "placeholder", "start": 19, "end": 29, "location": "paragraph 2, line 3",
-        "why": "the detectors disagreed on whether this is a name", "placeholder": "⟦P:abcdef⟧",
-        "category": "person", "resolution": None,
-    }
-    job = {
-        "job_id": "JOB-2026-0003", "route": "cloud-tokenised", "marking_class": "NONE", "status": "Awaiting-Operator",
-        "stage1": "requested", "package": "ready", "stage2": "pending", "due": None, "expiry": None,
-        "counts": {"PERSON": 1}, "timings": {}, "summary": "A synthetic note.", "size": {"documents": 1, "words": 9},
-        "major_flags": [], "review": {
-            "job_id": "JOB-2026-0003", "package": "ready", "text": text, "text_available": True,
-            "points": [point], "gate_settled": [], "unresolved": 1, "total": 1, "stopped": False,
-            "categories": ["person", "contact", "address", "identifier", "date", "statement", "quasi-identifier"],
-        },
-    }
-    revealed = []
-    with playwright.sync_playwright() as manager:
-        browser = None
-        for options in ({}, {"channel": "chrome"}):
-            try:
-                browser = manager.chromium.launch(**options)
-                break
-            except playwright.Error:
-                continue
-        if browser is None:
-            pytest.skip("Neither Playwright Chromium nor an installed Google Chrome can be launched")
-        try:
-            page = browser.new_page(viewport={"width": 1280, "height": 900})
-            errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-
-            def serve(route):
-                path = route.request.url.split("8742", 1)[-1].split("?", 1)[0]
-                responses = {
-                    "/api/reasons": {"reasons": catalogue()},
-                    "/api/settings": {"local_target": "laptop", "default_local_model": "gemma4-e4b",
-                                      "default_cloud_model": "themis/cloud:example", "operator_console_enabled": True},
-                    "/api/models": {"local": [], "cloud": []},
-                    "/api/runtime": {"loaded_models": [], "queue": 0, "resources": {}},
-                    "/api/capacity": {"tiers": [], "end_to_end_input_tokens_per_hour": None, "reference_job": {}},
-                    "/api/canary": {"enabled": False, "cloud_blocked": False, "detectors": {}},
-                    "/api/operator/queue": {"jobs": [job]},
-                }
-                if path == f"/api/operator/{job['job_id']}/points/{point['id']}/reveal":
-                    revealed.append(route.request.method)
-                    route.fulfill(content_type="application/json",
-                                  body=json.dumps({"point_id": point["id"], "original": "Synthetic Blake", "reveals": 1}))
-                elif path in responses:
-                    route.fulfill(content_type="application/json", body=json.dumps(responses[path]))
-                else:
-                    file = root / ("index.html" if path == "/" else path.lstrip("/"))
-                    kind = "text/html" if file.suffix == ".html" else "text/css" if file.suffix == ".css" else "text/javascript"
-                    route.fulfill(content_type=kind, body=file.read_text(encoding="utf-8"))
-
-            page.route("http://127.0.0.1:8742/**", serve)
-            page.goto("http://127.0.0.1:8742/")
-            page.locator('[data-screen="operator"]').click()
-            page.locator(".review-point").wait_for()
-            mark = page.locator(".review-text mark")
-            assert mark.count() == 1 and mark.inner_text().startswith("⟦P:abcdef⟧")
-            item = page.locator(".review-point").inner_text()
-            assert "paragraph 2, line 3: The detectors disagreed on whether this is a name." in item
-            assert page.get_by_role("button", name="Approve stage 1").is_disabled()
-            assert "Synthetic Blake" not in page.content() and revealed == []
-            counts = page.locator(".reveal-count")
-            assert counts.count() == 2 and all(text.startswith("0 originals shown") for text in counts.all_inner_texts())
-            page.get_by_role("button", name="Show original").click()
-            page.locator(".original").wait_for(state="visible")
-            assert revealed == ["POST"] and "Synthetic Blake" in page.locator(".original").inner_text()
-            # DD-30: the card and the job's reveal audit show the count the server recorded (never the value).
-            assert all(text.startswith("1 original shown") for text in counts.all_inner_texts())
-            page.get_by_role("button", name="Hide original").click()
-            assert "Synthetic Blake" not in page.content()
-            assert page.evaluate("localStorage.length + sessionStorage.length") == 0
-            page.get_by_role("button", name="Replace it").click()
-            form = page.locator(".replace-form")
-            form.get_by_role("button", name="Extend to the next word").click()
-            assert "⟦P:abcdef⟧ will" in form.locator(".muted").inner_text()
-            assert errors == []
-        finally:
-            browser.close()
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_keyboard_focus_is_visible(browser, scheme):
+    page = open_page(browser, FakeGate(), scheme=scheme)
+    page.keyboard.press("Tab")  # the skip link
+    assert page.evaluate("document.activeElement.className") == "skip"
+    page.keyboard.press("Tab")  # the first screen button
+    focused = page.evaluate("""() => {
+        const el = document.activeElement, style = getComputedStyle(el);
+        return { screen: el.dataset.screen, outline: style.outlineStyle, width: parseFloat(style.outlineWidth) };
+    }""")
+    assert focused["screen"] == "overview" and focused["outline"] != "none" and focused["width"] >= 2
+    assert page.errors == []

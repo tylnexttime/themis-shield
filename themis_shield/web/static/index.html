@@ -10,49 +10,124 @@
   <title>Themis Shield</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/app.css">
+  <script src="/theme.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to main content</a>
-  <div class="shell">
-    <header class="masthead">
-      <strong>Themis <span>Shield</span></strong>
-      <span>Local privacy gate · synthetic data only</span>
-    </header>
+  <div class="app">
+    <aside class="sidebar" aria-label="Screens, your role and the theme">
+      <div class="brand">
+        <svg aria-hidden="true" focusable="false" width="28" height="28" viewBox="0 0 28 28"><rect width="28" height="28" rx="7" fill="currentColor" opacity=".12"></rect><path d="M14 6v16M7 10h14M8 10l-3 6h6l-3-6M20 10l-3 6h6l-3-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+        <div>
+          <div class="brand-name">Themis Shield</div>
+          <div class="brand-sub">Local privacy gate, this computer only</div>
+        </div>
+      </div>
+      <span id="rehearsal-label" class="chip held rehearsal">Synthetic rehearsal: invented data only</span>
 
-    <div id="pilot-band" class="pilot" hidden>
-      SYNTHETIC REHEARSAL; not an operator decision system
-    </div>
+      <nav class="nav-groups" aria-label="Main screens">
+        <div class="nav-group" role="group" aria-labelledby="nav-work">
+          <span class="nav-label" id="nav-work">Work</span>
+          <button type="button" class="nav" data-screen="overview" aria-current="page"><span>Overview</span></button>
+          <button type="button" class="nav" data-screen="chat"><span>Chat</span></button>
+          <button type="button" class="nav" data-screen="jobs"><span>Jobs</span><span id="jobs-count" class="chip held count" hidden></span></button>
+          <button type="button" class="nav" data-screen="handover"><span>Handover</span></button>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="nav-operator" id="operator-group" hidden>
+          <span class="nav-label" id="nav-operator">Operator</span>
+          <button type="button" class="nav" data-screen="queue" id="operator-nav"><span>Queue</span><span id="queue-count" class="chip held count" hidden></span></button>
+          <button type="button" class="nav" data-screen="review"><span>Review</span></button>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="nav-machine">
+          <span class="nav-label" id="nav-machine">This computer</span>
+          <button type="button" class="nav" data-screen="models"><span>Models</span></button>
+          <button type="button" class="nav" data-screen="settings"><span>Settings</span></button>
+        </div>
+      </nav>
 
-    <div id="canary-band" class="canary" role="alert" hidden>
-      <span id="canary-text"></span>
-      <button type="button" id="canary-run">Run the detector canary now</button>
-    </div>
-
-    <nav aria-label="Main screens">
-      <button type="button" data-screen="chat" aria-current="page">Chat</button>
-      <button type="button" data-screen="models">Models</button>
-      <button type="button" data-screen="jobs">Jobs</button>
-      <button type="button" data-screen="operator" id="operator-nav" hidden>Operator</button>
-      <button type="button" data-screen="handover">Handover</button>
-      <button type="button" data-screen="settings">Settings</button>
-      <p class="nav-note">Local checks first.<br>Approval never sends automatically.</p>
-    </nav>
+      <div class="side-foot">
+        <section class="role-card" aria-labelledby="role-title">
+          <strong id="role-title">Your role: checking</strong>
+          <p id="role-session"></p>
+          <p id="role-note">The same Windows user can hold both roles, and the command line can approve without this
+            page. This separation is a check against mistakes, not a lock.</p>
+        </section>
+        <fieldset class="theme-switch">
+          <legend>Theme</legend>
+          <div class="segmented">
+            <label><input type="radio" name="theme" value="system" checked><span>System</span></label>
+            <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+            <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+          </div>
+        </fieldset>
+      </div>
+    </aside>
 
     <main id="main" tabindex="-1">
+      <div id="pilot-band" class="band held" role="status" hidden>
+        Test mode: the gate approves routine cloud jobs by itself, both steps, with no person (pilot fixture on).
+        It never does so for a major or flagged job.
+      </div>
+      <div id="canary-band" class="band stop" role="alert" hidden>
+        <span id="canary-text"></span>
+        <button type="button" id="canary-run">Run the detector self-test now</button>
+      </div>
       <div id="error" class="error" role="alert" hidden></div>
       <p id="notice" class="notice" role="status" aria-live="polite">Connecting to the local gate…</p>
 
-      <section id="screen-chat" class="screen chat-screen" aria-labelledby="chat-heading">
-        <div class="screen-heading">
+      <section id="screen-overview" class="screen" aria-labelledby="overview-heading">
+        <div class="screen-head">
+          <div>
+            <h1 id="overview-heading">Overview</h1>
+            <p>What is waiting for a person, whether the gate is healthy, and what this computer is doing.</p>
+          </div>
+          <button type="button" id="refresh-overview">Refresh</button>
+        </div>
+        <div class="grid">
+          <article class="card" aria-labelledby="ov-waiting-label">
+            <div class="label" id="ov-waiting-label">Waiting for a person</div>
+            <div id="ov-waiting" class="figure">0</div>
+            <p id="ov-waiting-hint" class="hint">Held means waiting for a person: nothing was removed and nothing was sent.</p>
+          </article>
+          <article class="card" aria-labelledby="ov-ready-label">
+            <div class="label" id="ov-ready-label">Approved, ready to send</div>
+            <div id="ov-ready" class="figure">0</div>
+            <p class="hint">Approval lasts 7 days. Sending is always your own action; nothing goes by itself.</p>
+          </article>
+          <article class="card" aria-labelledby="ov-health-label">
+            <div class="label" id="ov-health-label">Gate health</div>
+            <div id="ov-health"></div>
+          </article>
+          <article class="card" aria-labelledby="ov-selftest-label">
+            <div class="label" id="ov-selftest-label">Detector self-test</div>
+            <div id="ov-selftest"></div>
+          </article>
+        </div>
+        <div class="grid wide">
+          <article class="card" aria-labelledby="ov-machine-heading">
+            <h2 id="ov-machine-heading">The machine</h2>
+            <div id="ov-machine" class="rows"></div>
+          </article>
+          <article class="card" aria-labelledby="ov-gate-heading">
+            <h2 id="ov-gate-heading">This gate</h2>
+            <div id="ov-gate" class="rows"></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="screen-chat" class="screen chat-screen" aria-labelledby="chat-heading" hidden>
+        <div class="screen-head">
           <div>
             <h1 id="chat-heading">Chat</h1>
-            <p>Check the complete conversation before each send.</p>
+            <p>Every message is checked on this computer before it can go anywhere. A cloud send waits for the Operator.</p>
           </div>
           <button type="button" id="new-chat">New conversation</button>
         </div>
+        <p class="operator-only callout info" hidden>This browser holds the Operator's session. Chat needs the requester's
+          page; the gate refuses a chat from the Operator's session.</p>
         <p id="local-lock" class="protected" hidden>
-          This conversation stays on your computer; local model only; slower.
+          This conversation stays on your computer: local model only, slower.
           Start a new conversation for unrelated work.
         </p>
         <div id="messages" class="messages" role="log" aria-label="Conversation" aria-live="off">
@@ -64,118 +139,183 @@
             <label>Local model <select id="chat-local" disabled></select></label>
             <label>Approved cloud model <select id="chat-cloud" disabled></select></label>
           </div>
-          <label for="prompt">Your message — synthetic data only</label>
+          <label for="prompt">Your message (synthetic data only)</label>
           <textarea id="prompt" rows="3" placeholder="Ask a question…" disabled></textarea>
           <div id="drop-zone" class="drop-zone">
             <label class="file-label">
               Choose text files
               <input id="files" type="file" accept=".txt,.md,.csv" multiple disabled>
             </label>
-            <span>or drop .txt, .md or .csv here. UTF-8 text only.</span>
+            <span>or drop .txt, .md or .csv here. UTF-8 text only, 2 MiB a file.</span>
           </div>
           <ul id="attachments" class="attachments" aria-label="Attached files"></ul>
+          <div id="check-progress" class="progress" role="status" hidden></div>
           <div class="actions">
             <button id="check" type="submit" disabled>Check before sending</button>
             <button id="discard-preview" type="button" hidden>Close findings</button>
             <span id="composer-status" role="status"></span>
           </div>
-          <section id="findings" class="findings" aria-label="Pre-send findings" hidden></section>
+          <section id="findings" class="findings" aria-label="What the check found" hidden></section>
         </form>
       </section>
 
-      <section id="screen-models" class="screen scroll-screen" aria-labelledby="models-heading" hidden>
-        <div class="screen-heading">
-          <div><h1 id="models-heading">Models</h1><p>Device estimates are not task-quality measurements.</p></div>
+      <section id="screen-jobs" class="screen" aria-labelledby="jobs-heading" hidden>
+        <div class="screen-head">
+          <div>
+            <h1 id="jobs-heading">Jobs</h1>
+            <p>Every job the gate has recorded. Counts and reasons only: no original values and nothing from the vault.</p>
+          </div>
+          <button type="button" id="refresh-jobs">Refresh</button>
+        </div>
+        <form id="job-filter" class="filters">
+          <label>Show
+            <select id="job-status">
+              <option value="">Every status</option>
+            </select>
+          </label>
+          <button type="submit">Apply</button>
+          <button type="button" id="clear-filter">Show every status</button>
+        </form>
+        <div id="jobs-list" class="card rows job-list"></div>
+      </section>
+
+      <section id="screen-handover" class="screen" aria-labelledby="handover-heading" hidden>
+        <div class="screen-head">
+          <div>
+            <h1 id="handover-heading">Handover</h1>
+            <p>Build a clean package of an approved cloud job, check it, then hand it over on purpose.</p>
+          </div>
+        </div>
+        <p class="operator-only callout info" hidden>This browser holds the Operator's session. Building a package and
+          recording a peer check need the requester's page; the gate refuses them here.</p>
+        <div class="card">
+          <form id="handover-form" class="filters">
+            <label>Job ID <input id="handover-id" required autocomplete="off" placeholder="JOB-..."></label>
+            <button type="submit" class="primary">Build package</button>
+          </form>
+          <div id="handover-result"></div>
+        </div>
+        <div class="card">
+          <h2>How a handover works</h2>
+          <ol class="instructions">
+            <li>Start locally. Never ask a cloud AI to prepare the originals.</li>
+            <li>Build the clean package. Review the manifest, marking, counts and the placeholders-only peer view.</li>
+            <li>Record any peer check. Get any required requester confirmation and both approval steps.
+              Peer checking is mandatory in the manual interim; deployed, accepted gate package checks are needed
+              before it becomes optional.</li>
+            <li>Download only the approved, current package. The vault is never included.</li>
+            <li>Use the administrator-approved coding assistant profile and the approved cloud destination. Give it
+              only the clean package, not original files, folders or the replacement map.</li>
+            <li>Keep restoration on this computer. Prepare and reassess new inputs before any further cloud work.
+              Another cloud AI needs its own organisational and enforcement approval.</li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="screen-queue" class="screen" aria-labelledby="queue-heading" hidden>
+        <div class="screen-head">
+          <div>
+            <h1 id="queue-heading">Queue</h1>
+            <p>Everything waiting for the Operator. Held means waiting for a person: nothing was removed and nothing
+              was sent.</p>
+          </div>
+          <button type="button" id="refresh-operator">Refresh</button>
+        </div>
+        <p id="queue-label" class="chip held rehearsal">Synthetic rehearsal</p>
+        <p id="queue-since" class="hint" hidden>This version of the gate does not say when a job arrived, so the
+          queue shows each job's due time only (8 business hours after it arrived).</p>
+        <div id="operator-queue" class="card rows queue"></div>
+        <p class="hint">This page does not refresh the queue by itself. Decisions made on the command line show here
+          after a refresh. The Operator needs the Operator's session: <code>themis serve --open-operator</code>.</p>
+      </section>
+
+      <section id="screen-review" class="screen" aria-labelledby="review-heading" hidden>
+        <div class="screen-head">
+          <div>
+            <h1 id="review-heading">Review</h1>
+            <p id="review-sub">The de-identified text with its hold points, then the two approval steps.</p>
+          </div>
+          <div class="actions">
+            <span id="review-state"></span>
+            <button type="button" id="back-to-queue">Back to the queue</button>
+          </div>
+        </div>
+        <div id="review-content"></div>
+      </section>
+
+      <section id="screen-models" class="screen" aria-labelledby="models-heading" hidden>
+        <div class="screen-head">
+          <div>
+            <h1 id="models-heading">Models</h1>
+            <p>The local models and the approved cloud model. Device estimates are not task-quality measurements.</p>
+          </div>
           <button type="button" id="refresh-models">Refresh catalogue and capacity</button>
         </div>
         <h2>Local models</h2>
-        <div id="local-models" class="cards"></div>
-        <h2>Approved cloud models</h2>
-        <div id="cloud-models" class="cards"></div>
-        <h2>Device capacity</h2>
-        <div id="runtime"></div>
-        <div id="capacity" class="table-wrap"></div>
-      </section>
-
-      <section id="screen-jobs" class="screen scroll-screen" aria-labelledby="jobs-heading" hidden>
-        <div class="screen-heading">
-          <div><h1 id="jobs-heading">Job register</h1><p>Safe metadata only. No vault or original source values.</p></div>
-          <button type="button" id="refresh-jobs">Refresh jobs</button>
+        <div id="local-models" class="grid wide"></div>
+        <h2>Approved cloud model</h2>
+        <div id="cloud-models" class="grid wide"></div>
+        <div class="card">
+          <h2>Device capacity</h2>
+          <div id="runtime"></div>
+          <div id="capacity" class="table-wrap"></div>
         </div>
-        <form id="job-filter" class="actions">
-          <label>Status
-            <input id="job-status" list="job-statuses" placeholder="All statuses">
-            <datalist id="job-statuses"></datalist>
-          </label>
-          <button type="submit">Apply filter</button>
-          <button type="button" id="clear-filter">Clear filter</button>
-        </form>
-        <div id="jobs-table" class="table-wrap"></div>
       </section>
 
-      <section id="screen-operator" class="screen scroll-screen" aria-labelledby="operator-heading" hidden>
-        <div class="screen-heading">
-          <div><h1 id="operator-heading">Operator queue</h1><p>Configured Operator identity only. The server refuses self-approval.
-            Needs the Operator session: run <code>themis serve --open-operator</code>; the client session is refused.</p></div>
-          <button type="button" id="refresh-operator">Refresh queue</button>
+      <section id="screen-settings" class="screen" aria-labelledby="settings-heading" hidden>
+        <div class="screen-head">
+          <div>
+            <h1 id="settings-heading">Settings</h1>
+            <p>Three defaults can be changed here, for this run of the gate only. Everything else is shown read only:
+              it is changed in the configuration file and needs a restart.</p>
+          </div>
         </div>
-        <p>Read the clean summary and redaction counts. Stage 2 binds to the finished package.
-          Major work needs the authorised review board decision path.</p>
-        <div id="operator-queue" class="cards"></div>
-      </section>
-
-      <section id="screen-handover" class="screen scroll-screen" aria-labelledby="handover-heading" hidden>
-        <h1 id="handover-heading">Handover mode</h1>
-        <p>Build locally, review placeholders, obtain approval, then deliberately hand over the approved package.</p>
-        <form id="handover-form" class="actions">
-          <label>Job ID <input id="handover-id" required autocomplete="off"></label>
-          <button type="submit">Build package</button>
-        </form>
-        <div id="handover-result"></div>
-        <ol class="instructions">
-          <li>Start locally. Never ask a cloud AI to prepare the originals.</li>
-          <li>Build the clean package. Review the manifest, marking, counts and placeholders-only peer view.</li>
-          <li>Record any peer check. Obtain required requester confirmation and both approval stages.
-            Peer checking is mandatory in the manual interim; deployed, accepted gate package checks are needed before it becomes optional.</li>
-          <li>Download only the approved, current package. The vault is never included.</li>
-          <li>Use the administrator-approved VS Code + Claude Code or Kilo Code profile and approved cloud destination.
-            Give it only the clean package, not original files, folders or the replacement map.</li>
-          <li>Keep restoration on this laptop. Prepare and reassess new inputs before any further cloud work.
-            Another cloud AI needs its own organisational and enforcement approval.</li>
-        </ol>
-      </section>
-
-      <section id="screen-settings" class="screen scroll-screen" aria-labelledby="settings-heading" hidden>
-        <h1 id="settings-heading">Settings</h1>
-        <form id="settings-form" class="settings-form">
-          <label>Local target
-            <select id="local-target">
-              <option value="laptop">Laptop</option>
-              <option value="dgx-spark" disabled>DGX Spark — not configured yet</option>
-            </select>
-          </label>
-          <label>Default local model <select id="default-local" disabled></select></label>
-          <label>Default approved cloud model <select id="default-cloud" disabled></select></label>
-          <button type="submit" id="save-settings" disabled>Save defaults</button>
-        </form>
-        <h2>Rehearsal flags — read-only</h2>
-        <dl id="pilot-flags"></dl>
-        <h2>About</h2>
-        <ul>
-          <li>Synthetic data only. Not production approval or permission to use real records.</li>
-          <li>Fail-closed: an incomplete check does not create a cloud fallback.</li>
-          <li>Local-only marking tiers stay local. Locality does not authorise classified handling on this device.</li>
-          <li>The replacement map stays on this laptop and is never in a handover package.</li>
-          <li>Conversation text and attachments live in page memory only. Reloading loses them.</li>
-          <li>No external fonts, scripts, telemetry, browser storage of conversations or service worker.</li>
-          <li>Pseudonymisation and human review do not prove that identifying context has been removed.</li>
-        </ul>
+        <div class="card">
+          <h2>Defaults for this run</h2>
+          <p class="hint">Kept in the gate's memory only: a restart returns to the configured values.</p>
+          <p class="operator-only callout info" hidden>This browser holds the Operator's session; the gate refuses a
+            change of defaults from it.</p>
+          <form id="settings-form" class="settings-form">
+            <label>Local target
+              <select id="local-target">
+                <option value="laptop">This computer</option>
+                <option value="dgx-spark" disabled>A separate local machine (not configured yet)</option>
+              </select>
+            </label>
+            <label>Default local model <select id="default-local" disabled></select></label>
+            <label>Default approved cloud model <select id="default-cloud" disabled></select></label>
+            <button type="submit" id="save-settings" disabled>Save defaults</button>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Rehearsal switches (read only)</h2>
+          <dl id="pilot-flags"></dl>
+        </div>
+        <div class="card">
+          <h2>Configuration in force (read only)</h2>
+          <p>To change any of these, edit the configuration file and restart the gate. A running gate never reads
+            the file again.</p>
+          <div id="config-in-force"></div>
+        </div>
+        <div class="card">
+          <h2>About this page</h2>
+          <ul>
+            <li>Synthetic data only. Not production approval or permission to use real records.</li>
+            <li>Fail-closed: an incomplete check does not create a cloud fallback.</li>
+            <li>Local-only marking tiers stay local. Locality does not authorise classified handling on this device.</li>
+            <li>The replacement map stays on this computer and is never in a handover package.</li>
+            <li>Conversation text and attachments live in page memory only. Reloading loses them.</li>
+            <li>No external fonts, scripts, telemetry, browser storage of conversations or service worker. The only
+              thing this page stores in the browser is your theme choice, and only once you choose one.</li>
+            <li>Pseudonymisation and human review do not prove that identifying context has been removed.</li>
+          </ul>
+        </div>
       </section>
     </main>
   </div>
 
   <dialog id="job-drawer" aria-labelledby="drawer-title">
-    <div class="screen-heading">
+    <div class="dialog-head">
       <h2 id="drawer-title">Job detail</h2>
       <button type="button" id="close-drawer">Close</button>
     </div>
