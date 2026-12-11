@@ -639,3 +639,19 @@ def test_a_refused_request_shows_its_reason_what_to_do_and_the_code(browser, sch
     page.locator("#error .reason-code").get_by_text("Code CLOUD_HTTP").wait_for()
     assert "What to do: " + steps["CLOUD_HTTP"] in banner.inner_text()
     assert page.errors == []
+
+
+def test_a_browser_holding_both_sessions_is_named_as_such(browser):
+    """Review M3: after --open and then --open-operator in one browser, /api/status says role "client" and roles
+    [client, operator]; the role card names both, and both the requester's and the Operator's screens work."""
+    gate = FakeGate(status=status_body("client", roles=["client", "operator"]), queue=[REVIEW_JOB])
+    page = open_page(browser, gate)
+    title = page.locator("#role-title").inner_text()
+    assert title == "This browser holds both the requester's and the Operator's session"
+    assert "You are the requester" not in page.locator(".role-card").inner_text()
+    session = page.locator("#role-session").inner_text()
+    assert session.startswith("The requester's session ends") and "Operator's session end is not shown" in session
+    assert page.locator("#check").is_enabled()  # the requester's actions work in this browser
+    page.locator('[data-screen="queue"]').click()
+    page.locator("#operator-queue .row").first.wait_for()
+    assert page.errors == []

@@ -192,13 +192,19 @@ function renderRole() {
       : "The gate did not say which role this browser holds.";
     return;
   }
-  title.textContent = state.status.role === "operator" ? "You are the Operator" : "You are the requester";
-  const ends = state.status.session_expires_at;
-  if (ends === null) session.textContent = "Signed in with a token: no session end.";
+  // Review M3: the one-browser flow (--open, then --open-operator) leaves both cookies; the gate then names the client
+  // first (role) and lists both (roles). Say so: the requester's actions and the Operator's screens both work here.
+  const roles = Array.isArray(state.status.roles) ? state.status.roles : [state.status.role];
+  const both = roles.includes("client") && roles.includes("operator");
+  title.textContent = both ? "This browser holds both the requester's and the Operator's session"
+    : state.status.role === "operator" ? "You are the Operator" : "You are the requester";
+  const ends = state.status.session_expires_at, whose = both ? "The requester's session" : "Session";
+  const tail = both ? " The Operator's session end is not shown." : "";
+  if (ends === null) session.textContent = (both ? "The requester is signed in with a token: no session end." : "Signed in with a token: no session end.") + tail;
   else if (typeof ends === "string" && Number.isFinite(Date.parse(ends))) {
     const left = duration((Date.parse(ends) - Date.now()) / 1000);
-    session.textContent = left ? `Session ends ${date(ends)} (in ${left}).` : `Session ended ${date(ends)}. Open the page again through the launcher.`;
-  } else session.textContent = "Session end: not available.";
+    session.textContent = (left ? `${whose} ends ${date(ends)} (in ${left}).` : `${whose} ended ${date(ends)}. Open the page again through the launcher.`) + tail;
+  } else session.textContent = `${whose} end: not available.${tail}`;
 }
 function applyRole() {
   for (const element of document.querySelectorAll(".operator-only")) element.hidden = !isOperator();
