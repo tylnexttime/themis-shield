@@ -502,3 +502,16 @@ def test_the_settings_descriptions_carry_only_the_four_risk_grades():
     assert grades == {"cosmetic", "changes friction", "changes what is released", "can make the gate refuse to start"}
     assert {"gate", "detection", "vault", "cloud"} <= set(meta)
     assert all(entry["meaning"].strip() for table in meta.values() for entry in table.values())
+
+
+def test_a_requester_only_browser_gets_a_calm_note_in_place_of_the_refusal_banner():
+    # Seen against a real gate (12/12/2026): a requester who clicked Queue got the red refusal banner. The page now
+    # takes the gate's own refusal (OPERATOR_CREDENTIAL_REQUIRED) as the answer, says why calmly, and does not ask
+    # again. The page never decides this from its own reading of the role.
+    source = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "const holdsOperator = () => !state.requesterOnly;" in source
+    loader = source[source.index("async function loadOperator()"):]
+    loader = loader[:loader.index("async function openReview(")]
+    assert 'error?.code !== "OPERATOR_CREDENTIAL_REQUIRED") throw error' in loader
+    assert "state.requesterOnly = true" in loader
+    assert "This browser holds the requester's session only." in source

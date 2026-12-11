@@ -37,6 +37,12 @@ const terminalJob = job => /refused|withdrawn|expired|completed/i.test(job?.stat
   job?.stage1 === "refused" || job?.stage2 === "refused" || job?.package === "failed" || !unexpired(job?.expiry);
 const localFits = model => model.available === true && model.variants?.some(variant => variant.fits_now === true);
 const isOperator = () => state.statusSource === "ok" && state.status?.role === "operator";
+// False once the gate itself has refused this browser the Operator's queue for want of the Operator's credential:
+// from then on the page does not ask again and says so calmly, in place of the refusal banner. The gate decides
+// this, never the page's own reading of the role.
+const holdsOperator = () => !state.requesterOnly;
+const REQUESTER_ONLY = "This browser holds the requester's session only. The queue and the review belong to the " +
+  "Operator: open the Operator's page with `themis serve --open-operator` while the gate runs.";
 const NOT_FROM_GATE = "Not available from this version of the gate.";
 function listResponse(data, key) {
   if (Array.isArray(data)) return data;
@@ -1266,12 +1272,21 @@ function renderQueue() {
     item.append(who, reasonCell, when, button("Review", () => action(() => openReview(id)), { primary: true, disabled: !id }));
     list.append(item);
   }
-  if (!state.queue.length) list.append(node("p", "No jobs are waiting for an Operator decision.", "empty"));
+  if (!holdsOperator()) list.append(node("p", REQUESTER_ONLY, "empty"));
+  else if (!state.queue.length) list.append(node("p", "No jobs are waiting for an Operator decision.", "empty"));
 }
 const why_ = code => why(code);
 async function loadOperator() {
   if (!operatorEnabled()) throw new GateError("The Operator console is disabled.");
-  const data = await api("/api/operator/queue");
+  if (!holdsOperator()) { state.queue = []; state.queueLabel = ""; renderQueue(); updateCounts(); return; }
+  let data;
+  try { data = await api("/api/operator/queue"); }
+  catch (error) {
+    if (error?.code !== "OPERATOR_CREDENTIAL_REQUIRED") throw error;
+    state.requesterOnly = true; state.queue = []; state.queueLabel = ""; renderQueue(); updateCounts();
+    if (state.screen === "review") await renderReview();
+    return;
+  }
   state.queue = listResponse(data, "jobs");
   state.queueLabel = typeof data?.label === "string" ? data.label : "";
   renderQueue(); updateCounts();
@@ -1366,6 +1381,7 @@ async function renderReview() {
   $("review-state").replaceChildren();
   if (!id) {
     $("review-heading").textContent = "Review";
+    if (!holdsOperator()) { box.replaceChildren(node("p", REQUESTER_ONLY, "hint")); return; }
     box.replaceChildren(node("p", "Choose a job to review.", "hint"));
     const list = node("div", null, "card rows");
     for (const job of state.queue) {
@@ -1589,7 +1605,7 @@ async function showScreen(name) {
 }
 async function refreshOverview() {
   await Promise.all([loadStatus(), loadHealth(), quietly(loadRuntime), quietly(loadCanary), quietly(loadJobCounts)]);
-  if (operatorEnabled()) await quietly(async () => {
+  if (operatorEnabled() && holdsOperator()) await quietly(async () => {
     const data = await api("/api/operator/queue"); state.queue = listResponse(data, "jobs"); updateCounts();
   });
   renderRole(); applyRole(); renderOverview();
@@ -1661,7 +1677,7 @@ async function boot() {
   if (state.ready && isOperator()) notice("Operator session ready. Synthetic data only.");
   if (state.ready) {
     await action(loadCapacity); await action(loadRuntime); await action(loadCanary); await quietly(loadJobCounts);
-    if (operatorEnabled()) await quietly(async () => {
+    if (operatorEnabled() && holdsOperator()) await quietly(async () => {
       const data = await api("/api/operator/queue"); state.queue = listResponse(data, "jobs"); updateCounts();
     });
   }
