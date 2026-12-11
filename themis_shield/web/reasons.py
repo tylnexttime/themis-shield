@@ -67,6 +67,7 @@ FIXED = {
     "REQUIRED_SERVICE_UNAVAILABLE": "A required local service is unavailable.",
     "LAUNCHER_CODE_INVALID": "The launcher code is invalid, expired or already used.",
     "RUNTIME_UNAVAILABLE": "Local runtime status could not be read.",
+    "STATUS_UNAVAILABLE": "The gate's status could not be read.",
     "INVALID_PREVIEW": "The preview request is invalid.",
     "PREVIEW_EXPIRED": "The preview has expired; check again.",
     "INVALID_CHAT_OR_PREVIEW_BINDING": "The chat does not exactly match its preview.",
@@ -382,6 +383,7 @@ NEXT_STEPS = {
         "`themis serve --open-operator` again while the gate runs. A link works once, within 2 minutes."
     ),
     "RUNTIME_UNAVAILABLE": "Reload the page; if it happens again, tell the maintainer.",
+    "STATUS_UNAVAILABLE": "Reload the page; if it happens again, tell the maintainer. Nothing was sent or changed.",
     "INVALID_PREVIEW": _FAULT,
     "PREVIEW_EXPIRED": "Check the text again before sending: a check is valid for 10 minutes.",
     "INVALID_CHAT_OR_PREVIEW_BINDING": "Check the text again before sending: it changed after it was checked.",

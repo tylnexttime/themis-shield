@@ -19,7 +19,7 @@ then does one of three things:
 > advises. Justitia wears a blindfold; Themis doesn't, and that's the point. The gate is the one part that has to see
 > everything. The cloud is the part that ends up blindfolded.
 
-**Status: 0.6.0 (11/12/2026), preview.** `themis --version` prints **0.6.0**.
+**Status: 0.6.1 (12/12/2026), preview.** `themis --version` prints **0.6.1**.
 0.5.0 failed its fresh split (split H); 0.6 adds file reading
 (`themis vet`, `themis extract`) and an opt-in Qwen4 finder pair, neither evaluated on a fresh split. What comes next,
 and how it will be tested: [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -392,13 +392,13 @@ blocked (`not enough memory: free VRAM below model budget`).
 **1. Install.** Clone into a short path (for example `C:\themis-shield`). The `--branch` below is the release tag.
 
 ```powershell
-git clone --branch v0.6.0 https://github.com/tylnexttime/themis-shield C:\themis-shield
+git clone --branch v0.6.1 https://github.com/tylnexttime/themis-shield C:\themis-shield
 cd C:\themis-shield
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,tracer]"   # tracer = PII-Tracer (torch, transformers)
 .\.venv\Scripts\python.exe -m pip install -e ".[ocr]"          # optional: PDFs and text inside pictures
 .\.venv\Scripts\python.exe -m pytest                             # offline test suite, about six minutes
-.\.venv\Scripts\themis.exe --version                            # 0.6.0
+.\.venv\Scripts\themis.exe --version                            # 0.6.1
 ```
 
 Every command here calls the venv's programs by path. If you activate the venv first (`.\.venv\Scripts\Activate.ps1`),
@@ -593,7 +593,7 @@ runs, `themis serve --open-operator` reads `operator-token`, asks the gate for a
 and opens the browser with it. In the **Operator** tab, approve the job, then go back to the chat and re-send:
 approval never sends anything by itself. The chat session alone (from `--open`) is refused on the Operator tab.
 
-If startup is refused, the line `Themis startup refused [CODE]: … (detail)` says why. The common codes:
+If startup is refused, the line `Themis startup refused [CODE]: … (detail) What to do: …` says why and what to do next. The common codes:
 `MODEL_MISSING` (the detail names the file), `ENGINE_MISSING`, `TRACER_EXTRA_MISSING`, `TRACER_WEIGHTS_MISSING`,
 `TRACER_MANIFEST_PLACEHOLDER` (set the reviewed PII-Tracer revision, step 2), `VAULT_PROTECTOR_UNAVAILABLE`,
 `GATE_TOKEN_MISSING`, `PORT_IN_USE`, `CONFIG_REFERENCE_MISSING`, and `CANARY_FAILED`,

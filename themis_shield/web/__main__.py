@@ -16,6 +16,7 @@ import uvicorn
 from themis_shield import startup
 from themis_shield.integration import build_router, default_config_path
 from .app import create_app, default_operator_token_path, default_token_path, read_gate_token
+from .status import capture_config, confirm_config
 
 
 # Retain the earlier integration entry point.
@@ -110,14 +111,21 @@ def main(argv=None):
         )
         operator_token = provision_operator_token(token)
         startup.check_port(args.port)
+        # What GET /api/status shows as the configuration in force: the file's bytes captured just before the gate is
+        # built and confirmed unchanged just after, so the page never shows a file edited after the start.
+        config_facts = capture_config(args.config)
         router = startup.build(args.config, build_router)
+        config_facts = confirm_config(config_facts, args.config)
         startup.check_vault(router)
         if not args.skip_model_check:
             startup.check_models(router)
             # Known-answer check of every detector before serving (v0.3 detector canary).
             startup.check_canary(router)
         code = secrets.token_urlsafe(32) if args.open else None
-        app = create_app(router, token=token, operator_token=operator_token, port=args.port, launcher_code=code)
+        app = create_app(
+            router, token=token, operator_token=operator_token, port=args.port, launcher_code=code,
+            config_facts=config_facts,
+        )
         server = uvicorn.Server(uvicorn.Config(
             app, host="127.0.0.1", port=args.port,
             workers=1, access_log=False, log_level="warning",
