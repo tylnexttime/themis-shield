@@ -209,6 +209,7 @@ function renderRole() {
 function applyRole() {
   for (const element of document.querySelectorAll(".operator-only")) element.hidden = !isOperator();
   $("canary-run").hidden = isOperator();
+  setBusy(state.busy, $("composer-status").textContent);  // the requester's controls follow the role
 }
 
 /* ---------------------------------------------------------------------------------------- overview ---- */
@@ -367,10 +368,12 @@ function renderGate() {
 function setBusy(value, text = "") {
   state.busy = value;
   $("composer-status").textContent = text;
-  const disabled = !state.ready || value || state.reading || !!state.retry;
+  // Review L4: in the Operator's session the gate refuses the requester's actions (401), so they are not offered.
+  const disabled = !state.ready || value || state.reading || !!state.retry || isOperator();
   for (const id of ["prompt", "files", "check"]) $(id).disabled = disabled;
-  $("chat-local").disabled = !state.ready || value || state.reading;
-  $("chat-cloud").disabled = !state.ready || value || state.reading || state.localOnly;
+  $("chat-local").disabled = !state.ready || value || state.reading || isOperator();
+  $("chat-cloud").disabled = !state.ready || value || state.reading || state.localOnly || isOperator();
+  $("handover-build").disabled = isOperator();
   $("new-chat").disabled = value || state.reading;
   $("discard-preview").disabled = value;
   for (const control of $("attachments").querySelectorAll("button")) control.disabled = disabled;
@@ -934,7 +937,7 @@ async function loadJobs() {
     const controls = node("div", null, "actions");
     controls.append(button("Details", () => action(() => openJob(id)), { disabled: !id }),
       button("Handover", () => action(async () => { $("handover-id").value = id; await showScreen("handover"); }),
-        { disabled: !id || ["local", "LOCAL_ONLY"].includes(job.route) }));
+        { disabled: !id || ["local", "LOCAL_ONLY"].includes(job.route) || isOperator() }));
     item.append(who, what, when, controls);
     list.append(item);
   }
@@ -1446,6 +1449,7 @@ async function buildHandover() {
     await api(`/api/handover/${idPath(id)}/peer-check`, { method: "POST", body: { checked: true, note: note.value } });
     peerStatus.textContent = "Peer check recorded; this is not confirmation or approval.";
   }), { disabled: true });
+  if (isOperator()) check.hidden = true;  // the gate refuses a peer check from the Operator's session
   const controls = node("div", null, "actions");
   controls.append(button("Open the peer view (placeholders only)", () => action(async () => {
     const data = await api(`/api/handover/${idPath(id)}/peer-view`);

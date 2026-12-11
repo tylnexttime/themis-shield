@@ -726,3 +726,17 @@ def test_l11_no_fixed_approval_length_and_the_board_command_is_complete(browser)
     assert "themis register approve JOB-2026-0004 --as-role review-board --reason BOARD_APPROVED" in text
     assert "--board-decision-id" in text
     assert page.errors == []
+
+
+def test_l4_requester_only_controls_are_disabled_in_the_operators_session(browser):
+    gate = FakeGate(status=status_body("operator"), health_status=401, jobs=[{**QUEUE_JOB, "status": "Approved"}])
+    page = open_page(browser, gate)
+    page.locator('[data-screen="chat"]').click()
+    assert page.locator("#check").is_disabled() and page.locator("#files").is_disabled()
+    assert page.locator("#prompt").is_disabled()
+    page.locator('[data-screen="handover"]').click()
+    assert page.get_by_role("button", name="Build package").is_disabled()
+    page.locator('[data-screen="jobs"]').click()
+    page.locator("#jobs-list .row").first.wait_for()
+    assert page.locator("#jobs-list").get_by_role("button", name="Handover").is_disabled()
+    assert page.errors == []
