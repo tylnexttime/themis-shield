@@ -463,7 +463,9 @@ def test_nothing_is_loaded_from_outside_and_no_server_value_becomes_html(path):
 def test_public_repository_hygiene_in_the_page(path):
     source = path.read_text(encoding="utf-8")
     assert "\u2013" not in source and "\u2014" not in source, "an en or em dash"
-    assert not re.search("|".join(("plu" + "mb", "Wod" + "onga", "TA" + "FE", "D" + "&" + "A", "Cl" + "aude", "Kilo" + " Code", "VS" + " Code")), source, re.I)
+    # Written in pieces so this file does not itself contain the words it forbids.
+    banned = ("plu" + "mb", "Wod" + "onga", "TA" + "FE", "D" + "&" + "A", "Cl" + "aude", "Kilo" + " Code", "VS" + " Code")
+    assert not re.search("|".join(re.escape(word) for word in banned), source, re.I)
 
 
 def test_the_page_never_reads_release_as_sent_and_says_what_held_means():
