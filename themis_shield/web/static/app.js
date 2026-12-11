@@ -1375,7 +1375,7 @@ async function renderReview() {
   if (review?.text_available && review.total) textCard.append(
     node("p", "Highlighted: the points that need your decision (numbered). Placeholders such as ⟦P:3fa2c1⟧ stand where names and details were; the originals stay in the vault on this computer.", "hint"));
   else if (review?.total) textCard.append(reasonBlock("REVIEW_UNAVAILABLE"));
-  else textCard.append(node("p", "The de-identified text is not shown for this job.", "hint"));
+  else if (!review?.text_available) textCard.append(node("p", "The de-identified text is not shown for this job.", "hint"));
   const facts = fields([
     ["Clean summary", job.summary || "No clean summary supplied."],
     ["Marking", markingClass(job.marking ?? job.marking_class)],

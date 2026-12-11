@@ -190,6 +190,8 @@ class FakeGate:
             status, code = self.errors[(route.request.method, path)]
             route.fulfill(status=status, content_type="application/json",
                           body=json.dumps({"error": {"message": code, "type": "themis_error", "code": code}}))
+        elif route.request.method == "POST" and path.split("/")[-1] in ("approve", "refuse", "escalate"):
+            route.fulfill(content_type="application/json", body=json.dumps(self.job(path.split("/")[-2]) or {}))
         elif path.endswith("/reveal"):
             self.revealed.append(route.request.method)
             route.fulfill(content_type="application/json",
@@ -673,3 +675,19 @@ def test_settings_say_the_file_as_loaded_and_count_the_settings_the_gate_does_no
     assert "2 settings in [gate] are not read by the gate and are not shown." in config
     assert "1 setting outside every table is not read by the gate and is not shown." in config
     assert page.errors == []
+
+
+def test_l2_review_text_shown_is_never_said_to_be_not_shown(browser):
+    """Review L2: with the text available and no hold points, the text is shown and nothing says it is not."""
+    job = {**REVIEW_JOB, "review": {**REVIEW_JOB["review"], "points": [], "unresolved": 0, "total": 0}}
+    gate = FakeGate(status=status_body("operator"), queue=[job], health_status=401)
+    page = open_page(browser, gate)
+    page.locator("#operator-queue").get_by_role("button", name="Review").click()
+    page.locator(".review-text").wait_for()
+    assert "is not shown for this job" not in page.locator("#review-content").inner_text()
+    assert page.errors == []
+
+
+ESCALATED_JOB = {**REVIEW_JOB, "job_id": "JOB-2026-0004", "status": "Escalated-Review", "major_flags": ["VOLUME"]}
+MAJOR_JOB = {**REVIEW_JOB, "job_id": "JOB-2026-0005", "major_flags": ["VOLUME"],
+             "review": {**REVIEW_JOB["review"], "points": [], "unresolved": 0, "total": 0}}
