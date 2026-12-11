@@ -78,6 +78,8 @@ def create_app(
     # GET /api/status: the configuration record kept at start (status.capture_config, then confirm_config, around
     # build_router; None when the launcher gave none) and the OCR source (formats/ocr.py, no engine is made).
     ocr_source = status_sources.OcrProbe() if ocr_source is None else ocr_source
+    # The two catalogue counts are kept for 10 s, so polling pages never queue on the catalogues' write lock (L7).
+    count_cache = status_sources.CountCache(10.0)
     raw_detector, raw_batch = router.detector, router.batch_detector
     router.detector, router.batch_detector = control.wrap(raw_detector), control.wrap(raw_batch)
     previews, handovers = services.PreviewStore(clock), services.HandoverStore()
@@ -302,7 +304,7 @@ def create_app(
         try:
             return await run_in_threadpool(
                 status_sources.view, router, control,
-                credential=credential, config_facts=config_facts, ocr=ocr_source,
+                credential=credential, config_facts=config_facts, ocr=ocr_source, counts=count_cache,
             )
         except Exception:
             return error("STATUS_UNAVAILABLE")

@@ -276,39 +276,82 @@ def vault_counts(vault) -> dict:
     return {"conversations": int(conversations), "mappings": int(mappings)}
 
 
-def known_miss_counts(router) -> dict:
+class CountCache:
+    """The two catalogue counts, kept for ``seconds`` (review L7). Counting reads every row inside an IMMEDIATE
+    transaction (a reserved lock, DD-79), and the page polls every 2 s during a check and every 30 s per tab; a
+    known-miss sweep waiting on that lock with its 5 s busy timeout can turn into a spurious BLOCK. So at most one
+    count per catalogue every ``seconds``, whatever the number of polls.
+
+    Value-free: only the numbers and the export time of the oldest imported snapshot are kept, never a pattern or a
+    phrase. Thread-safe: one lock, held while a count runs, so concurrent polls count once. A count is kept only for
+    the same catalogue object (a gate whose catalogue is replaced counts afresh); a failed count is not kept."""
+
+    def __init__(self, seconds: float = 10.0, *, clock=None):
+        import time
+        self.seconds, self._clock = seconds, clock or time.monotonic
+        self._lock = Lock()
+        self._kept: dict[str, tuple[object, float, Any]] = {}
+
+    def get(self, name: str, source: object, count):
+        with self._lock:
+            kept = self._kept.get(name)
+            now = self._clock()
+            if kept is not None and kept[0] is source and now < kept[1]:
+                return kept[2]
+            value = count()
+            self._kept[name] = (source, now + self.seconds, value)
+            return value
+
+
+def _uncached(name, source, count):
+    return count()
+
+
+def known_miss_counts(router, cache: CountCache | None = None) -> dict:
     """Entries the final sweep uses (local entries in the sweep and imported ones) and the age of the oldest imported
-    snapshot. Only counts and export times leave this function; no pattern."""
+    snapshot. Only counts and export times leave this function; no pattern. The rows are counted at most once per
+    ``cache`` period; the age is worked out from the clock on every call."""
     from themis_shield.catalogues.store import parse_stamp
     sweep = getattr(router, "known_miss", None)
     if sweep is None:
         return {"enabled": False, "entries": None, "snapshot_age_seconds": None}
     register = sweep.register
-    imports = register.imports()
-    local = len(register.entries("in_sweep"))
-    oldest = min((parse_stamp(item["exported_utc"]) for item in imports), default=None)
+
+    def count():
+        imports = register.imports()
+        local = len(register.entries("in_sweep"))
+        oldest = min((parse_stamp(item["exported_utc"]) for item in imports), default=None)
+        return local + sum(int(item["entries"]) for item in imports), oldest, len(imports)
+
+    entries, oldest, sources = (cache.get if cache is not None else _uncached)("known_miss", register, count)
     now = router.clock()
     return {
-        "enabled": True, "entries": local + sum(int(item["entries"]) for item in imports),
+        "enabled": True, "entries": entries,
         "snapshot_age_seconds": None if oldest is None else round((now - oldest).total_seconds()),
-        "imported_sources": len(imports),
+        "imported_sources": sources,
         "max_snapshot_age_seconds": round(sweep.max_age.total_seconds()),
     }
 
 
-def false_positive_counts(router) -> dict:
-    """Entries the gate would apply now (accepted, unexpired, in its scope). Only the count leaves this function."""
+def false_positive_counts(router, cache: CountCache | None = None) -> dict:
+    """Entries the gate would apply now (accepted, unexpired, in its scope). Only the count leaves this function; it
+    is counted at most once per ``cache`` period."""
     gate = getattr(router, "fp_catalogue", None)
     if gate is None:
         return {"enabled": False, "entries": None}
-    return {"enabled": True, "entries": len(gate.catalogue.active(gate.scope, router.clock()))}
+    entries = (cache.get if cache is not None else _uncached)(
+        "false_positives", gate, lambda: len(gate.catalogue.active(gate.scope, router.clock())),
+    )
+    return {"enabled": True, "entries": entries}
 
 
 # -- the whole view ------------------------------------------------------------------------------------------------
 
 
-def view(router, control, *, credential: Mapping[str, Any], config_facts: ConfigFacts | None, ocr) -> dict:
-    """The GET /api/status body. Each item is computed on its own; a failure makes that item null and names it."""
+def view(router, control, *, credential: Mapping[str, Any], config_facts: ConfigFacts | None, ocr,
+         counts: CountCache | None = None) -> dict:
+    """The GET /api/status body. Each item is computed on its own; a failure makes that item null and names it.
+    ``counts`` keeps the two catalogue counts for a few seconds (the app passes one per gate)."""
     from themis_shield import __version__
 
     unavailable: list[str] = []
@@ -335,8 +378,8 @@ def view(router, control, *, credential: Mapping[str, Any], config_facts: Config
     }
     result["stores"] = {
         "vault": item("stores.vault", lambda: vault_counts(router.vault)),
-        "known_miss": item("stores.known_miss", lambda: known_miss_counts(router)),
-        "false_positives": item("stores.false_positives", lambda: false_positive_counts(router)),
+        "known_miss": item("stores.known_miss", lambda: known_miss_counts(router, counts)),
+        "false_positives": item("stores.false_positives", lambda: false_positive_counts(router, counts)),
     }
     result["unavailable"] = unavailable
     return result

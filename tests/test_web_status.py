@@ -491,3 +491,92 @@ def test_store_counts_read_no_value(tmp_path):
     finally:
         vault.close()
         h.cloud.close()
+
+
+def test_catalogue_counts_are_kept_for_ten_seconds_and_counted_once_under_concurrent_polls(tmp_path):
+    """Review L7: each poll counted every row of both catalogues inside an IMMEDIATE transaction. The counts are now
+    kept for 10 s per gate (thread-safe, numbers only); the snapshot age still follows the clock; a replaced catalogue
+    or an elapsed period counts afresh; a failed count is not kept."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    tick = [100.0]
+    cache = status.CountCache(10.0, clock=lambda: tick[0])
+    calls = {"imports": 0, "active": 0}
+    exported = datetime(2026, 12, 9, tzinfo=timezone.utc)
+
+    class Register:
+        def imports(self):
+            calls["imports"] += 1
+            time.sleep(0.01)
+            return [{"exported_utc": "2026-12-09T00:00:00+00:00", "entries": 3}]
+
+        def entries(self, state):
+            return ["one", "two"]
+
+    class Sweep:
+        register, max_age = Register(), timedelta(days=7)
+
+    class Catalogue:
+        def active(self, scope, now):
+            calls["active"] += 1
+            return ["only"]
+
+    class FalsePositives:
+        catalogue, scope = Catalogue(), "default"
+
+    class Router:
+        known_miss, fp_catalogue = Sweep(), FalsePositives()
+        now = exported + timedelta(hours=1)
+
+        def clock(self):
+            return self.now
+
+    router = Router()
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: (status.known_miss_counts(router, cache),
+                                           status.false_positive_counts(router, cache)), range(16)))
+    assert calls == {"imports": 1, "active": 1}  # sixteen concurrent polls, one count each
+    assert all(miss["entries"] == 5 and fp["entries"] == 1 for miss, fp in results)
+    router.now += timedelta(seconds=7)
+    tick[0] += 9.9
+    assert status.known_miss_counts(router, cache)["snapshot_age_seconds"] == 3600 + 7  # the age follows the clock
+    assert calls["imports"] == 1
+    tick[0] += 0.2  # ten seconds have passed: counted afresh
+    status.known_miss_counts(router, cache)
+    status.false_positive_counts(router, cache)
+    assert calls == {"imports": 2, "active": 2}
+    router.fp_catalogue = FalsePositives()  # another catalogue object: never the old count
+    status.false_positive_counts(router, cache)
+    assert calls["active"] == 3
+
+    def broken():
+        raise RuntimeError("count failed")
+
+    with pytest.raises(RuntimeError):
+        cache.get("other", router, broken)
+    assert cache.get("other", router, lambda: 7) == 7  # a failure is not kept
+    # Without a cache (the function's default) every call counts, as before.
+    status.false_positive_counts(router)
+    assert calls["active"] == 4
+
+
+def test_the_app_polls_count_the_catalogues_once_per_period(tmp_path):
+    h = _gate(tmp_path)
+    counted = []
+
+    class Catalogue:
+        def active(self, scope, now):
+            counted.append(1)
+            return []
+
+    class FalsePositives:
+        catalogue, scope = Catalogue(), "default"
+
+    try:
+        h.router.fp_catalogue = FalsePositives()
+        app = _app(h)
+        for _ in range(3):
+            assert _get(app).json()["stores"]["false_positives"] == {"enabled": True, "entries": 0}
+        assert len(counted) == 1
+    finally:
+        h.cloud.close()
