@@ -47,6 +47,23 @@ export async function api(path, options) {
   try { return await response.json(); }
   catch { throw new GateError("The gate returned invalid JSON."); }
 }
+/* GET /health answers 503 with the same value-free body when the gate is unavailable; both are read. It needs the
+   requester's credential: the Operator's session gets 401, reported as status 401 and no body. */
+export async function health() {
+  let response;
+  try {
+    response = await fetch("/health", {
+      method: "GET", credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store",
+      headers: { Accept: "application/json" }
+    });
+  } catch {
+    throw new GateError("Cannot reach the local gate.");
+  }
+  if (response.status !== 200 && response.status !== 503) return { status: response.status, body: null };
+  if (!(response.headers.get("content-type") || "").includes("application/json")) throw new GateError("Unexpected local response format.");
+  try { return { status: response.status, body: await response.json() }; }
+  catch { throw new GateError("The gate returned invalid JSON."); }
+}
 export async function streamChat(body, onChunk, signal) {
   const response = await request("/api/chat", { method: "POST", body, signal, accept: "text/event-stream" });
   if (!(response.headers.get("content-type") || "").includes("text/event-stream") || !response.body) {
