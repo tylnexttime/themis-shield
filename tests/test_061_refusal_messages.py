@@ -469,3 +469,27 @@ def test_every_code_the_page_can_show_has_text_and_a_next_step():
     assert missing == []
     from themis_shield.catalogues.gate import TRIPWIRE_ALIAS_TEXT
     assert reasons["TRIPWIRE_ENABLED_ALIAS"] == TRIPWIRE_ALIAS_TEXT
+
+
+def test_next_steps_name_only_controls_the_page_has():
+    """Review L1: a next step names the page's controls by their real labels, in double quotes, and never a control
+    the page calls something else or does not have ("stage 1", "the local route", a "Confirm" button, "send again"
+    for an approved job, "the laptop", "the trip-wire section")."""
+    import re
+    from pathlib import Path
+    from themis_shield.web.reasons import next_steps
+    static = Path(__file__).parents[1] / "themis_shield" / "web" / "static"
+    page = (static / "index.html").read_text(encoding="utf-8") + (static / "app.js").read_text(encoding="utf-8")
+    quoted = 0
+    for code, step in next_steps().items():
+        for label in re.findall(r'"([^"]+)"', re.sub(r"`[^`]*`", "", step)):  # a command in backticks is not a label
+            quoted += 1
+            assert label in page, (code, label)
+        lowered = step.lower()
+        for wrong in ("local route", "stage 1", "stage 2", "both stages", "trip-wire section", "the laptop",
+                      "(not personal, replace", "then confirm", "and confirm it", "confirm or edit"):
+            assert wrong not in lowered, (code, wrong)
+        assert not lowered.startswith("confirm"), code
+        if code in ("ROUTINE_APPROVED", "BOARD_APPROVED", "OPERATOR_APPROVAL_REQUIRED"):
+            assert '"Send now"' in step, code
+    assert quoted > 40

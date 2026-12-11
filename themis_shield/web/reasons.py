@@ -313,8 +313,11 @@ _BOARD = (
     "nothing is sent until then."
 )
 _ESCALATE = "Nothing is needed from you: the thorough finder also runs, so the check takes longer."
-_FINDINGS = "Read the findings, then confirm the de-identified package, edit the text, or use the local route."
-_RESTORE = "Ask again in a new conversation; if it keeps happening, use the local route."
+_FINDINGS = (
+    "Read the findings, then edit the text and choose \"Check before sending\" again, choose \"Send using the local "
+    "model\", or choose \"Send to the cloud, de-identified\", which holds the job until a person confirms it."
+)
+_RESTORE = "Ask again in a new conversation; if it keeps happening, choose \"Send using the local model\"."
 _CLOUD_RETRY = (
     "Start the work again in a new conversation later; if it fails again, tell the maintainer, who can check the cloud "
     "endpoint and the key."
@@ -323,19 +326,25 @@ _MARKING = "Nothing is needed from you unless the marking shown is wrong; then c
 
 NEXT_STEPS = {
     # Route reasons (the route choice after a check).
-    "ROUTE_LOCAL_MARKING": "Use the local route; only if the marking is wrong, correct it in the text and check again.",
-    "ROUTE_SENSITIVE_LOCAL_OR_CONFIRM": (
-        "Choose the local route, or choose the cloud route and confirm the finished de-identified package when it is "
-        "shown."
+    "ROUTE_LOCAL_MARKING": (
+        "Choose \"Send using the local model\"; only if the marking is wrong, correct it in the text and choose \"Check "
+        "before sending\" again."
     ),
-    "ROUTE_CLOUD_HANDLING_ASK": "Use the local route, or choose the cloud route and confirm when the gate asks you to.",
+    "ROUTE_SENSITIVE_LOCAL_OR_CONFIRM": (
+        "Choose \"Send using the local model\", or \"Send to the cloud, de-identified\", which confirms the finished "
+        "de-identified package."
+    ),
+    "ROUTE_CLOUD_HANDLING_ASK": (
+        "Choose \"Send using the local model\"; a cloud send waits until a person confirms the finished package."
+    ),
     "ROUTE_CLOUD_PII": (
         "Choose \"Send to the cloud, de-identified\" if you want the cloud: names and details are replaced first, and "
         "nothing reaches the cloud answer model until the job has its approval; a cloud double-check (trip-wire), "
         "where it is switched on before the person, reads the de-identified text before that."
     ),
     "ROUTE_LOCAL_POLICY": (
-        "Use the local route; only the maintainer can authorise the cloud, in the configuration file, with a restart."
+        "Choose \"Send using the local model\"; only the maintainer can authorise the cloud, in the configuration "
+        "file, with a restart."
     ),
     # Gate and web codes.
     "INVALID_CONVERSATION": _FAULT,
@@ -352,21 +361,21 @@ NEXT_STEPS = {
     ),
     "DETECTION_TIMEOUT": "Send a shorter text, or try again when the computer is idle.",
     "GATE_BUSY": "Wait for the other check to finish, then try again.",
-    "POLICY_BLOCK": "Read the findings to see why, then remove what was blocked or use the local route.",
+    "POLICY_BLOCK": "Read the findings to see why, then remove what was blocked or choose \"Send using the local model\".",
     "CANONICAL_HISTORY_NEEDS_REASSESSMENT": (
         "Start a new conversation and send the text there: an earlier message in this one now needs a check it "
         "cannot get."
     ),
     "PII_IN_PROTOCOL_FIELD": (
-        "Remove the personal detail from that field (a field such as a tool name the gate cannot rewrite), or use the "
-        "local route."
+        "Remove the personal detail from that field (a field such as a tool name the gate cannot rewrite), or choose "
+        "\"Send using the local model\"."
     ),
     "TOOL_PROTOCOL": _NEW_CONVERSATION,
     "CLOUD_INCOMPLETE": _CLOUD_RETRY,
     "TOOL_NOT_ALLOWED": (
         "Ask without that tool, or ask the maintainer whether it should be allowed ([gate] allowed_local_tools)."
     ),
-    "TOOL_TOKEN_NOT_STRICT": "Ask again in a new conversation, or use the local route.",
+    "TOOL_TOKEN_NOT_STRICT": "Ask again in a new conversation, or choose \"Send using the local model\".",
     "RESTORATION_OR_REQUIRED_STAGE_FAILED": _NEW_CONVERSATION,
     "REGISTER_UNAVAILABLE": (
         "Try again in a moment; if it happens again, restart the gate and tell the maintainer, because the job "
@@ -376,24 +385,28 @@ NEXT_STEPS = {
     "CONVERSATION_CAPACITY": (
         "Wait for idle conversations to close (after 4 hours), or ask the maintainer to restart the gate."
     ),
-    "CONVERSATION_BUSY": "Wait for the answer to the message already being processed, then send again.",
+    "CONVERSATION_BUSY": "Wait for the answer to the message already being processed, then check and send yours again.",
     "JOB_ALREADY_COMPLETED": "Read the answer already given; for new work, start a new conversation.",
     "APPROVAL_NOT_ACTIVE": "Start the work again in a new conversation; this job is closed and cannot be reopened.",
     "LOCAL_AUTHORITY_REQUIRED": (
         "Ask the maintainer to switch on local answering ([gate] local_authorised) and restart the gate; until then "
-        "nothing is answered on the local route."
+        "nothing is answered by the local model."
     ),
-    "SPARK_NOT_CONFIGURED": "Set the local target back to the laptop in Settings, then send again.",
-    "LOCAL_OUTPUT_INCOMPLETE": "Send again, or ask a shorter question; if it keeps happening, tell the maintainer.",
+    "SPARK_NOT_CONFIGURED": "Set the local target back to \"This computer\" in Settings, then check and send again.",
+    "LOCAL_OUTPUT_INCOMPLETE": "Check and send again, or ask a shorter question; if it keeps happening, tell the maintainer.",
     "DESTINATION_NOT_AUTHORISED": (
-        "Use the local route; only the maintainer can authorise the cloud, in the configuration file, with a restart."
+        "Choose \"Send using the local model\"; only the maintainer can authorise the cloud, in the configuration "
+        "file, with a restart."
     ),
-    "PACKAGE_CHANGED": "Send again: the job is checked afresh against what would now be sent.",
+    "PACKAGE_CHANGED": "Choose \"Check before sending\" and send again: the job is checked afresh against what would now be sent.",
     "REQUESTER_CONFIRM_REQUIRED": (
-        "Open the job, read the finished de-identified package, and confirm it if it is right, or use the local route."
+        "Choose \"Send using the local model\", or confirm from the coding assistant or an API client by sending the "
+        "same request again with the X-Themis-Confirm header set to the job ID (this page cannot send that "
+        "confirmation)."
     ),
     "OPERATOR_APPROVAL_REQUIRED": (
-        "Wait for an Operator to approve both stages (the job shows its due time), then send again to release it."
+        "Wait for the Operator to \"Approve the summary\" and \"Approve the exact text that will be sent\" (the job "
+        "shows its due time), then press \"Send now\" on the held job; approval never sends by itself."
     ),
     "APPROVED_TOKENISED": (
         "Read the answer; the job shows what the cloud saw, which held placeholders instead of names and details."
@@ -472,12 +485,12 @@ NEXT_STEPS = {
     "CONTRACT_SCOPE": _BOARD,
     "NO_ENDORSEMENT": _BOARD,
     "STATE_CHANGE": _BOARD,
-    "SENSITIVE_STATEMENT": "Use the local route, or wait for the review board's decision on the cloud route.",
+    "SENSITIVE_STATEMENT": "Choose \"Send using the local model\", or wait for the review board's decision.",
     # Marking reasons.
     "ASSESSED": _MARKING,
     "UNMARKED": _MARKING,
-    "UNRESOLVED": "Correct the marking so the gate can read it, or use the local route.",
-    "MANDATORY_LOCAL": "Use the local route for this text.",
+    "UNRESOLVED": "Correct the marking so the gate can read it, or choose \"Send using the local model\".",
+    "MANDATORY_LOCAL": "Choose \"Send using the local model\" for this text.",
     # Completion and peer-check codes.
     "FINISHED": "Nothing is needed from you: the job is finished.",
     "NO_OUTPUT": "Start the work again in a new conversation if you still need an answer.",
@@ -487,16 +500,20 @@ NEXT_STEPS = {
     # Known miss and trip-wire.
     "KNOWN_MISS_HIT": _FINDINGS,
     "KNOWN_MISS_STALE": (
-        "Read the de-identified text carefully before confirming, or ask the Operator to import a current list of "
-        "past misses."
+        "Read the de-identified text carefully before it is confirmed, or ask the Operator to import a current list "
+        "of past misses."
     ),
-    "KNOWN_MISS_DEADLINE": "Read the de-identified text carefully before confirming it, or use the local route.",
+    "KNOWN_MISS_DEADLINE": (
+        "Read the de-identified text carefully before it is confirmed, or choose \"Send using the local model\"."
+    ),
     "TRIPWIRE_UNAVAILABLE": _NEW_CONVERSATION,
     "TRIPWIRE_FLAGGED": (
-        "Operator: read the listed findings, then re-approve the same package or refuse it; requester: wait for that."
+        "Operator: read the listed findings, then \"Re-approve this package\" or \"Refuse the job\" on the Review "
+        "screen; requester: wait for that."
     ),
     "TRIPWIRE_REVIEW_REQUIRED": (
-        "Operator: re-approve or refuse the flagged package in the trip-wire section; requester: wait for that."
+        "Operator: \"Re-approve this package\" or \"Refuse the job\" under \"Cloud double-check (trip-wire)\" on the "
+        "Review screen; requester: wait for that."
     ),
     "TRIPWIRE_NOT_CONVERGED": (
         "Operator: read the listed rounds and the package, then approve or refuse it; requester: wait for that."
@@ -508,20 +525,25 @@ NEXT_STEPS = {
         "the points."
     ),
     "REVIEW_REBUILD_REQUIRED": (
-        "Requester: send again to rebuild the package; Operator: then settle the point on the new text."
+        "Requester: check and send the same text again to rebuild the package; Operator: then settle the point on the "
+        "new text."
     ),
     "INVALID_REVIEW_ACTION": _FAULT,
     "INVALID_REPLACEMENT_SPAN": (
         "Choose a span that covers the point, keeps whole placeholders and is not blank, then replace again."
     ),
     "OPERATOR_REPLACEMENT_NOT_APPLIED": _NEW_CONVERSATION,
-    "POINT_NOT_SETTLED": "Nothing to undo: settle the point first (Not personal, Replace, or Stop).",
+    "POINT_NOT_SETTLED": (
+        "Nothing to undo: settle the point first (\"Not personal: leave it\", \"Replace it\" or \"Stop the "
+        "document\")."
+    ),
     "UNDO_UNAVAILABLE": "Stop the document, or approve it as it stands.",
     "PLACEHOLDER_IN_USE": "Leave the replacement as it is, or stop the document.",
     "REVIEW_CLOSED": "Nothing is needed: the job is closed; start a new conversation for new work.",
     "PLACEHOLDER_SHARED": "Undo the other replacement that uses the same placeholder first, then this one.",
     "REPLACEMENT_TOO_SHORT": (
-        "Widen the span to take in a neighbouring word, or settle the point another way (Not personal or Stop)."
+        "Widen the span with \"Extend to the next word\", or settle the point another way (\"Not personal: leave it\" "
+        "or \"Stop the document\")."
     ),
     "REPLACEMENT_NOT_ACCEPTED": (
         "Choose the placeholder's own category, widen the span to take in a neighbouring word, or settle the point "
@@ -535,20 +557,20 @@ NEXT_STEPS = {
     "SUBMITTED": _RECORD,
     "MAJOR": _BOARD,
     "OPERATOR_DOUBT": _BOARD,
-    "ROUTINE_APPROVED": "Send again to release the job, if you have not already.",
-    "BOARD_APPROVED": "Send again to release the job, if you have not already.",
+    "ROUTINE_APPROVED": "Press \"Send now\" on the held job in Chat to send it, if you have not already.",
+    "BOARD_APPROVED": "Press \"Send now\" on the held job in Chat to send it, if you have not already.",
     "PILOT_APPROVED": (
         "Nothing is needed from you: the gate approved this itself (test mode, the pilot fixture), not a person."
     ),
     "REFUSED": (
-        "Start again differently in a new conversation (for example on the local route); this job will not be "
-        "sent."
+        "Start again differently in a new conversation (for example with \"Send using the local model\"); this job "
+        "will not be sent."
     ),
     "REFERRED": _BOARD,
     "WITHDRAWN": "Start the work again in a new conversation if you still need it.",
     "COMPLETED": "Nothing is needed from you: the job is finished.",
     "EXPIRED": "Start the work again in a new conversation: the approval lasted 7 days and has lapsed.",
-    "BINDING_CHANGED": "Send again: what was approved changed, so the job is checked afresh.",
+    "BINDING_CHANGED": "Check and send the text again: what was approved changed, so the job is checked afresh.",
     "REVISED": _RECORD,
     "OFFLINE": "Restart the gate and tell the maintainer: the job register or its audit could not be used.",
     "RECONCILED": _RECORD,
@@ -567,11 +589,11 @@ NEXT_STEPS = {
     "TRIPWIRE_CONFIRMED": "Start again differently in a new conversation; this job will not be sent.",
     "TRIPWIRE_REJECTED": _RECORD,
     "DETECTOR_CANARY_FAILED": (
-        "Run the detector self-test again; if it fails again, close programs that use the GPU or memory, or tell the "
-        "maintainer."
+        "Requester: \"Run the self-test now\" on the Overview; if it fails again, close programs that use the GPU or "
+        "memory, or tell the maintainer; the Operator's session cannot run it."
     ),
     "DETECTOR_CANARY_PENDING": (
-        "Run the detector self-test now, or wait for it; cloud-bound work waits until it "
+        "Requester: \"Run the self-test now\" on the Overview, or wait for it; cloud-bound work waits until it "
         "passes."
     ),
     # Operator review records.
@@ -581,16 +603,22 @@ NEXT_STEPS = {
         "Start again differently in a new conversation if you still need it; nothing of this job is "
         "sent."
     ),
-    "PACKAGE_REOPENED": "Requester: send again, so the clean package is rebuilt with the Operator's replacement.",
-    "REVIEW_POINTS_UNRESOLVED": "Settle every highlighted point (Not personal, Replace, or Stop), then approve.",
+    "PACKAGE_REOPENED": (
+        "Requester: check and send the same text again, so the clean package is rebuilt with the Operator's "
+        "replacement."
+    ),
+    "REVIEW_POINTS_UNRESOLVED": (
+        "Settle every highlighted point (\"Not personal: leave it\", \"Replace it\" or \"Stop the document\"), then "
+        "approve."
+    ),
     "POINT_UNDONE": "Operator: settle the point again before approving.",
     # The Operator's two stages.
-    "STAGE1_REQUESTED": "Operator: read the de-identified summary and approve it (stage 1) or refuse it.",
+    "STAGE1_REQUESTED": "Operator: read the de-identified summary, then \"Approve the summary\" (step 1) or refuse it.",
     "STAGE1_APPROVED": _STAGES,
-    "PACKAGE_READY": "Operator: approve the exact text that will be sent (stage 2) or refuse it.",
+    "PACKAGE_READY": "Operator: \"Approve the exact text that will be sent\" (step 2) or refuse it.",
     "PACKAGE_FAILED": _NEW_CONVERSATION,
     "STAGE2_APPROVED": _STAGES,
-    "STAGE1_REASSESS": "Operator: read the changed summary and approve stage 1 again, or refuse it.",
+    "STAGE1_REASSESS": "Operator: read the changed summary, then \"Approve the summary\" again (step 1) or refuse it.",
     "GATE_REFUSED": _NEW_CONVERSATION,
     "SEND_AUTHORISED": _STAGES,
     "ABANDONED_SYNTHETIC": "Start the work again in a new conversation; this one was withdrawn after 30 idle minutes.",
@@ -603,28 +631,29 @@ NEXT_STEPS = {
     "ESCALATE:thorough": _ESCALATE,
     # Policy reasons.
     "BLOCK:stage-failed": (
-        "Try again when the computer is less busy (close programs that use the GPU or memory), or use the local route."
+        "Try again when the computer is less busy (close programs that use the GPU or memory), or choose \"Send using "
+        "the local model\"."
     ),
     "BLOCK:stage-timeout": "Send a shorter text, or try again when the computer is idle.",
     "BLOCK:stage-missing": "Try again; if it happens again, tell the maintainer.",
     "BLOCK:malformed-output": "Try again; if it happens again, tell the maintainer.",
     "BLOCK:incomplete-output": "Try again; if it happens again, tell the maintainer.",
-    "ASK:unmatched-llm-values": "Read the whole de-identified text before you confirm it.",
+    "ASK:unmatched-llm-values": "Read the whole de-identified text before it is confirmed or approved.",
     "BLOCK:secret": "Remove the password, key or token from the text, then check again.",
-    "BLOCK:security-marking": "Use the local route for this text.",
+    "BLOCK:security-marking": "Choose \"Send using the local model\" for this text.",
     "BLOCK:non-convergence": "Shorten or simplify the text, then check again.",
     "BLOCK:unsupported-content": "Send plain text instead.",
-    "BLOCK:destination-denied": "Use the local route.",
+    "BLOCK:destination-denied": "Choose \"Send using the local model\".",
     "BLOCK:authentication-failed": "Reload the page and sign in again; if it happens again, tell the maintainer.",
     "BLOCK:vault-unavailable": "Restart the gate and tell the maintainer.",
     "BLOCK:token-exhausted": "Start a new conversation and send the text there.",
     "BLOCK:payload-changed": "Check the text again before sending.",
-    "ASK:sensitive": "Confirm the de-identified package if it is right, or use the local route.",
-    "ASK:disagreement-empty-llm": "Read the text for names and details yourself, then confirm or edit it.",
-    "ASK:disagreement-few-persons": "Check the names in the text yourself, then confirm or edit it.",
-    "ASK:quasi-identifier": "Confirm, or edit the text so the detail no longer singles someone out.",
-    "ASK:injection-signal": "Check that the instruction-like words are meant, then confirm or edit the text.",
-    "ASK:ambiguous-entity": "Check the text yourself, then confirm or edit it.",
+    "ASK:sensitive": "Read the de-identified text, then edit it or choose \"Send using the local model\"; a cloud send waits for a person.",
+    "ASK:disagreement-empty-llm": "Read the text for names and details yourself, and edit it where one was missed.",
+    "ASK:disagreement-few-persons": "Check the names in the text yourself, and edit it where one was missed.",
+    "ASK:quasi-identifier": "Edit the text so the detail no longer singles someone out, or let a person check it.",
+    "ASK:injection-signal": "Check that the instruction-like words are meant, and edit the text if they are not.",
+    "ASK:ambiguous-entity": "Check the text yourself, and edit it where a word could point to a person.",
     "ASK:typed-indirect": _FINDINGS,
     "ASK:known-miss-hit": _FINDINGS,
     "ASK:known-miss-stale": _FINDINGS,
@@ -654,8 +683,10 @@ NEXT_STEPS = {
         "Check this computer's network connection, then start the work again in a new conversation."
     ),
     "CLOUD_PROTOCOL": _CLOUD_RETRY,
-    "CLOUD_REFUSED": "Rephrase the request and start again in a new conversation, or use the local route.",
-    "CLOUD_RESPONSE_BOUND": "Ask for a shorter answer in a new conversation, or use the local route.",
+    "CLOUD_REFUSED": (
+        "Rephrase the request and start again in a new conversation, or choose \"Send using the local model\"."
+    ),
+    "CLOUD_RESPONSE_BOUND": "Ask for a shorter answer in a new conversation, or choose \"Send using the local model\".",
     "CLOUD_EVENT_BOUND": _CLOUD_RETRY,
     "CLOUD_RELEASE_LOCK": _NEW_CONVERSATION,
     "CAPTURE_UNAVAILABLE": (
@@ -699,14 +730,14 @@ NEXT_STEPS = {
     "REPLACED_BY_TRIPWIRE": _POINT_RECORD,
     "ocr-unavailable": (
         "Nothing is needed for plain text; to read scanned pages and pictures, the maintainer installs the OCR extra "
-        "(pip install -e \".[ocr]\") and restarts the gate."
+        "(`pip install -e \".[ocr]\"`) and restarts the gate."
     ),
     "ocr-models-missing": (
-        "Ask the maintainer to reinstall the OCR extra (pip install -e \".[ocr]\"), which brings the model files, and "
+        "Ask the maintainer to reinstall the OCR extra (`pip install -e \".[ocr]\"`), which brings the model files, and "
         "restart the gate."
     ),
     "ocr-models-changed": (
-        "Ask the maintainer to reinstall the pinned OCR package version (pip install -e \".[ocr]\") and restart the "
+        "Ask the maintainer to reinstall the pinned OCR package version (`pip install -e \".[ocr]\"`) and restart the "
         "gate; changed model files are never used."
     ),
 }

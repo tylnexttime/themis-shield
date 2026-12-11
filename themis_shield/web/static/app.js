@@ -102,8 +102,8 @@ const STAGE_WORDS = {
 };
 const DECISIONS = {
   RELEASE: ["No problems found", "ok", null],  // the sentence depends on the configuration: releaseWords()
-  ASK: ["A person must look first", "held", "Confirm the finished package, edit the text, or use the local route."],
-  BLOCK: ["Cannot go to the cloud", "stop", "Use the local route, or remove the cause and check again. There is no override."]
+  ASK: ["A person must look first", "held", "Edit the text and check it again, or choose \"Send using the local model\". A cloud send waits until a person confirms the finished package."],
+  BLOCK: ["Cannot go to the cloud", "stop", "Choose \"Send using the local model\" where it is offered, or remove the cause and check again. There is no override."]
 };
 const ROUTE_WORDS = {
   local: "Answered on this computer", "cloud-tokenised": "Sent to the cloud with placeholders",
@@ -697,7 +697,7 @@ function startHeld(answer, id, snapshot, intent, reason) {
     if (state.busy || state.reading) throw new GateError("Finish the current local action first.");
     state.retry = { job: id, snapshot, intent };
     invalidate(); setBusy(false); await showScreen("chat"); await checkDraft();
-    notice("Held job checked again. Review and confirm; nothing was sent by itself.");
+    notice("Held job checked again. Review the findings, then send; nothing was sent by itself.");
   }), { disabled: true, primary: true });
   const record = { id, detail, pollStatus, send, timer: null, errors: 0, polling: false };
   const actions = node("div", null, "actions");
@@ -1408,7 +1408,7 @@ async function renderReview() {
     node("p", "Nothing held this job for a person. Every cloud message still waits for the Operator, even when nothing was found.", "hint"));
   side.append(pointsCard);
   if (!review?.tripwire?.after_human?.pending) side.append(decisionCard(id, job));
-  else side.append(node("p", "The cloud double-check flagged the approved package: re-approve or refuse it in the double-check section.", "callout held"));
+  else side.append(node("p", "The cloud double-check flagged the approved package: use \"Re-approve this package\" or \"Refuse the job\" under \"Cloud double-check (trip-wire)\".", "callout held"));
   layout.append(main, side);
   box.replaceChildren(layout);
 }
