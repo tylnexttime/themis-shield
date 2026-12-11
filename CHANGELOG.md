@@ -2,6 +2,58 @@
 
 All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
+## 0.6.1 (12/12/2026)
+
+The local interface, the read-only sources it needs, and refusals that say what to do. Nothing changes in what is
+released, held or blocked, in who may approve, or in the boundary (this computer only, the two credentials as before).
+
+### A designed interface for `themis serve` (light and dark)
+
+- **The six-tab page is replaced** by a sidebar interface in plain HTML, CSS and JavaScript (no framework, no build
+  step, nothing loaded from outside this computer). Requester: Overview, Chat, Jobs, Handover, Models, Settings.
+  Operator: Queue and Review (the old Operator tab, split). Every action of the old page is kept.
+- **It says what things mean.** "Held" is explained at first use and on every held job: waiting for a person, nothing
+  removed, nothing sent. A decision of RELEASE is shown as "No problems found" with the code small beside it and the
+  sentence that an Operator still approves every cloud send. The two approval stages read "Approve the summary" and
+  "Approve the exact text that will be sent", each with why it is not yet possible. Finders are named by job (fast,
+  thorough) with their model. Every reason shows its plain text, a "What to do" line and its code.
+- **It says who you are.** A role card shows requester or Operator and when the session ends, and states that the same
+  Windows user can hold both roles and that the command line can approve without the page: the separation is a check
+  against mistakes, not a lock.
+- **Progress while a check runs** (step, time used against the limit, how many wait), an Overview of the gate and the
+  machine, and the configuration in force on the Settings screen, read only, each setting with a one-line meaning and
+  a risk grade. Settings that decide what is released or who may approve are not editable in a browser.
+- **Light and dark:** follows the system setting until a person chooses; the choice is the only thing the page keeps
+  in the browser. Contrast is checked at 4.5:1 on every screen in both themes, at 1440 and 390 pixels wide.
+- Not in this release: a screen for file vetting (`themis vet`), a picture viewer, review-board and catalogue
+  screens. Known gaps are in DEV-DEBT DD-85 to DD-88 (no arrival time in the queue; setting meanings are a snapshot).
+
+### `GET /api/status`: what the page could not know before (read only, value-free)
+
+- One new route, readable with the client or the Operator credential like `/api/runtime`: which role the request
+  carried and when its session ends; the configuration file's path, hash, load time and the values in force (known
+  keys only; an unknown key is counted, never shown); start-up notice codes; whether a check is running, since when
+  and how many wait; whether text in pictures can be read and on which device, in the gate and in the PDF process;
+  which model and prompt version sit behind the fast and the thorough finder; counts of the vault and the two
+  catalogues. No original text, token, hash of an original, environment variable value, pattern or phrase. Anything
+  the gate cannot say truthfully is `null` and named in `unavailable`.
+- `themis serve` captures the configuration file just before the gate is built and confirms it unchanged just after;
+  a file edited in between gives no record. Stages inside a scan are not reported yet (DD-77).
+
+### Refusals say where and what to do (text and classification only)
+
+- **Every start-up refusal** of `themis serve` and `themis vet` ends with one "What to do:" sentence.
+- **`CONFIG_INVALID` says where** without repeating text from the file: the table, when it is one the gate reads, and
+  the key only when it is a known `[detection]` key in the wrong table. `CONFIG_UNREADABLE` gives the line and column.
+- **Two refusals changed their code:** a misspelt key or a bad value in `[vault]` is `CONFIG_INVALID` (it read
+  `VAULT_PROTECTOR_UNAVAILABLE`); an unknown time zone is `CONFIG_INVALID` naming `[register] business_timezone` (it
+  read `CONFIG_INCOMPLETE` with a text about `[gate]`). Exit statuses are unchanged.
+- **The reason catalogue** has text for every code (185 to 211: the cloud failure codes, `OUTBOUND_MESSAGES_MISMATCH`
+  and others had none), and `/api/reasons` adds `next_steps`: one sentence per code on what the person can do.
+  Reasons that only hold a job end with "Waiting for a person: nothing was removed and nothing was sent."
+- Not done: the messages of the coding-assistant hooks (DD-83) and `themis vet` errors outside the start-up path
+  (DD-81).
+
 ## 0.6.0 (11/12/2026)
 
 ### Refusals and settings tightened after the pre-release review (11/12/2026)
