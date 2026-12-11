@@ -1,0 +1,247 @@
+"""0.6.1, package B: refusals that say what to do (text and classification only).
+
+Every message here is value-free: it names no value and no name taken from the configuration file. A table is named
+only when it is one of the code's fixed table names, and a key only when it is a name from the code's own fixed key
+lists. Every planted marker below starts with "zz" so that one substring check finds any echo.
+"""
+
+from __future__ import annotations
+
+import tomllib
+
+import pytest
+
+from themis_shield import startup
+from themis_shield.dpapi import ProtectionError
+from themis_shield.integration import (
+    CONFIG_TABLES, check_detection_settings, cloud_settings, configure_legend_settings, configure_markings,
+    configure_typed_tier, configure_versions, hooks_policy, runtime_settings,
+)
+from themis_shield.protectors import PassphraseMismatch, build_protector
+from themis_shield.startup import StartupRefused
+
+MARK = "zz"
+
+
+def _refusal(call) -> StartupRefused:
+    with pytest.raises(Exception) as caught:
+        call()
+    return startup.classify(caught.value)
+
+
+def _value_free(refusal: StartupRefused) -> str:
+    message = refusal.message
+    assert MARK not in message.lower() and "\n" not in message
+    return message
+
+
+# ---------------------------------------------------------------------------------------------- classification fixes
+@pytest.mark.parametrize("vault", [
+    {"protectr_zz": "dpapi"},                                    # a misspelt key
+    {"protector": "dpapi", "zz_passphrase_env": "ZZ_SECRET"},    # an extra key beside a good one
+])
+def test_a_misspelt_vault_key_is_config_invalid_not_a_protector_failure(vault):
+    refusal = _refusal(lambda: build_protector(vault))
+    assert refusal.code == "CONFIG_INVALID"
+    assert "an unknown setting in [vault]" in _value_free(refusal)
+
+
+@pytest.mark.parametrize("vault", [
+    {"protector": "zz-dpapi"},
+    {"protector": "auto", "insecure_test_only": "zz-yes"},
+    {"protector": "null"},                                       # the null protector needs insecure_test_only = true
+])
+def test_a_wrong_vault_value_is_config_invalid_and_names_only_the_table(vault):
+    refusal = _refusal(lambda: build_protector(vault, platform="nt"))
+    assert refusal.code == "CONFIG_INVALID"
+    assert "a setting in [vault] has the wrong type or value" in _value_free(refusal)
+
+
+def test_a_vault_setting_error_is_still_a_protection_error_so_nothing_else_changes():
+    with pytest.raises(ProtectionError):
+        build_protector({"protectr_zz": "dpapi"})
+    # The protector failures that are not a configuration mistake keep their codes.
+    assert startup.classify(ProtectionError("DPAPI is only available on Windows")).code == "VAULT_PROTECTOR_UNAVAILABLE"
+    assert startup.classify(PassphraseMismatch("vault passphrase does not match")).code == "VAULT_KEY_REJECTED"
+    refusal = _refusal(lambda: build_protector({"protector": "passphrase", "passphrase_env": "ZZ_UNSET_VARIABLE"},
+                                               platform="posix"))
+    assert refusal.code == "VAULT_PROTECTOR_UNAVAILABLE"
+
+
+def test_an_unknown_time_zone_is_config_invalid_and_does_not_talk_about_gate_keys():
+    from themis_shield.timezone import set_business_timezone
+    refusal = _refusal(lambda: set_business_timezone("Zz_Nowhere/Zz_Town"))
+    assert refusal.code == "CONFIG_INVALID"
+    message = _value_free(refusal)
+    assert "[register] business_timezone" in message and "THEMIS_BUSINESS_TIMEZONE" in message
+    assert "[gate]" not in message and "synthetic_only" not in message
+
+
+def test_any_other_missing_key_no_longer_claims_it_is_a_gate_key():
+    # A KeyError from somewhere other than check_config: the text must not send the person to [gate].
+    message = startup.classify(KeyError("zz-key")).message
+    assert "[gate]" not in message and MARK not in message
+    # check_config's own refusal still names the two [gate] keys it checks.
+    refusal = StartupRefused("CONFIG_INCOMPLETE", startup.GATE_KEYS_DETAIL)
+    assert "[gate]" in refusal.message and "requester_identity" in refusal.message
+
+
+def test_check_config_names_the_two_gate_keys_when_they_are_missing(tmp_path):
+    path = tmp_path / "gate.toml"
+    path.write_text('[cloud]\nmodel = "zz-model"\n', encoding="utf-8")
+    with pytest.raises(StartupRefused) as caught:
+        startup.check_config(path)
+    assert caught.value.code == "CONFIG_INCOMPLETE"
+    assert "synthetic_only" in caught.value.message and "requester_identity" in caught.value.message
+    assert MARK not in caught.value.message
+
+
+# ------------------------------------------------------------------------------------------- CONFIG_INVALID says where
+@pytest.mark.parametrize("call, where", [
+    (lambda: hooks_policy({"hooks": {"zz_key": 1}}), "an unknown setting in [hooks]"),
+    (lambda: configure_markings({"markings": {"zz_key": 1}}), "an unknown setting in [markings]"),
+    (lambda: configure_versions({"policy": {"zz_key": 1}}), "an unknown setting in [policy]"),
+    (lambda: configure_legend_settings({"legend": {"zz_key": 1}}), "an unknown setting in [legend]"),
+    (lambda: configure_typed_tier({"typed": {"zz_key": 1}}), "an unknown setting in [typed]"),
+    (lambda: runtime_settings({"runtime": {"zz_key": "1"}}), "an unknown setting in [runtime]"),
+    (lambda: cloud_settings({"cloud": {"zz_setting": "1"}}), "an unknown setting in [cloud]"),  # "key" would read as a credential
+    (lambda: check_detection_settings({"detection": {"zz_key": 1}}), "an unknown setting in [detection]"),
+    (lambda: __import__("themis_shield.canary", fromlist=["x"]).canary_settings({"canary": {"zz_key": 1}}),
+     "an unknown setting in [canary]"),
+])
+def test_an_unknown_key_is_refused_naming_its_table_and_never_the_key(call, where):
+    refusal = _refusal(call)
+    assert refusal.code == "CONFIG_INVALID"
+    assert where in _value_free(refusal)
+
+
+@pytest.mark.parametrize("call, where", [
+    (lambda: hooks_policy({"hooks": {"cloud_authorised": "zz-yes"}}), "a setting in [hooks]"),
+    (lambda: hooks_policy({"hooks": {"roots": "zz-root"}}), "a setting in [hooks]"),
+    (lambda: configure_typed_tier({"typed": {"temperatures": "zz"}}), "a setting in [typed]"),
+    (lambda: runtime_settings({"runtime": {"engines_dir": 7}}), "a setting in [runtime]"),
+    (lambda: __import__("themis_shield.canary", fromlist=["x"]).canary_settings({"canary": {"enabled": "zz"}}),
+     "a setting in [canary]"),
+])
+def test_a_wrong_value_is_refused_naming_its_table_and_never_the_value(call, where):
+    refusal = _refusal(call)
+    assert refusal.code == "CONFIG_INVALID"
+    assert where + " has the wrong type or value" in _value_free(refusal)
+
+
+def test_a_credential_written_into_cloud_is_refused_naming_api_key_env():
+    refusal = _refusal(lambda: cloud_settings({"cloud": {"zz_api_token": "zz-secret-value"}}))
+    assert refusal.code == "CONFIG_INVALID"
+    message = _value_free(refusal)
+    assert "[cloud]" in message and "api_key_env" in message
+
+
+def test_an_unknown_key_in_the_cloud_profile_is_told_apart_from_one_in_the_table(tmp_path):
+    (tmp_path / "cloud").mkdir()
+    (tmp_path / "cloud" / "synthetic.json").write_text('{"zz_setting": 1}', encoding="utf-8")
+    config = {"profiles": {"dir": str(tmp_path)}, "cloud": {"profile": "synthetic"}}
+    refusal = _refusal(lambda: cloud_settings(config))
+    assert refusal.code == "CONFIG_INVALID"
+    assert "an unknown setting in the cloud profile named by [cloud] profile" in _value_free(refusal)
+
+
+def test_an_unknown_table_is_refused_without_its_name():
+    refusal = _refusal(lambda: check_detection_settings(tomllib.loads('[zz_secret_table]\nzz_key = "zz"\n')))
+    assert refusal.code == "CONFIG_INVALID"
+    assert "a table the gate does not read" in _value_free(refusal)
+
+
+def test_a_known_detection_key_in_the_wrong_table_names_the_key_and_the_table():
+    refusal = _refusal(lambda: check_detection_settings(tomllib.loads('[gate]\nfinder_context = "zz-value"\n')))
+    assert refusal.code == "CONFIG_INVALID"
+    assert "the [detection] setting finder_context is written in [gate]" in _value_free(refusal)
+
+
+def test_a_known_detection_key_above_every_table_names_the_key_only():
+    refusal = _refusal(lambda: check_detection_settings(tomllib.loads('finder_prompt = "zz"\n[gate]\n')))
+    assert refusal.code == "CONFIG_INVALID"
+    assert "the [detection] setting finder_prompt is written above the first table" in _value_free(refusal)
+
+
+def test_a_where_that_is_not_one_of_the_fixed_names_is_never_printed():
+    """Defence in depth: classify checks the table, kind and key against the code's own lists before printing."""
+    error = ValueError("zz")
+    error.config_table, error.config_kind, error.config_key = "zz_table", "unknown-setting", None
+    assert "where" not in _value_free(startup.classify(error))
+    error.config_table, error.config_kind, error.config_key = "gate", "misplaced-setting", "zz_key"
+    assert "where" not in _value_free(startup.classify(error))
+    error.config_table, error.config_kind, error.config_key = "gate", "zz-kind", None
+    assert "where" not in _value_free(startup.classify(error))
+    error.config_table, error.config_kind, error.config_key = "zz_table", None, None
+    assert "where" not in _value_free(startup.classify(error))
+    for table in CONFIG_TABLES:  # every fixed table name can be printed
+        error.config_table, error.config_kind = table, "unknown-setting"
+        assert f"an unknown setting in [{table}]" in startup.classify(error).message
+
+
+def test_build_router_refuses_a_misspelt_vault_key_as_config_invalid(tmp_path, monkeypatch):
+    """Through the start path itself (`themis serve` calls startup.build(path, build_router))."""
+    from test_cli_and_config import _rehearsal_copy
+    from themis_shield.integration import build_router
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    path = _rehearsal_copy(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert text.count("insecure_test_only = true\n") == 1
+    path.write_text(text.replace("insecure_test_only = true\n", "insecure_test_only = true\nprotectr_zz = 1\n"),
+                    encoding="utf-8")
+    with pytest.raises(StartupRefused) as refused:
+        startup.build(path, build_router)
+    assert refused.value.code == "CONFIG_INVALID"
+    assert "an unknown setting in [vault]" in _value_free(refused.value)
+
+
+def test_build_router_refuses_an_unknown_time_zone_as_config_invalid(tmp_path, monkeypatch):
+    from test_cli_and_config import _rehearsal_copy
+    from themis_shield.integration import build_router
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    path = _rehearsal_copy(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert text.count('business_timezone = "UTC"') == 1
+    path.write_text(text.replace('business_timezone = "UTC"', 'business_timezone = "Zz_Nowhere/Zz_Town"'),
+                    encoding="utf-8")
+    with pytest.raises(StartupRefused) as refused:
+        startup.build(path, build_router)
+    assert refused.value.code == "CONFIG_INVALID"
+    assert "[register] business_timezone" in _value_free(refused.value)
+    assert not (tmp_path / "register.db").exists()  # refused before the register is opened, as before
+
+
+# ------------------------------------------------------------------------------------- CONFIG_UNREADABLE says where
+def test_unreadable_toml_gives_the_parser_line_and_column_and_nothing_else(tmp_path):
+    path = tmp_path / "bad.toml"
+    path.write_text('[gate]\nsynthetic_only = true\n[zz_secret\nzz_key = "zz-value"\n', encoding="utf-8")
+    with pytest.raises(StartupRefused) as caught:
+        startup.check_config(path)
+    assert caught.value.code == "CONFIG_UNREADABLE"
+    assert "line 3" in _value_free(caught.value)
+
+
+def test_a_toml_error_whose_parser_message_quotes_the_file_still_prints_only_numbers(tmp_path):
+    path = tmp_path / "bad.toml"
+    path.write_text('[zz_secret_table]\nkey = 1\n[zz_secret_table]\n', encoding="utf-8")
+    with pytest.raises(tomllib.TOMLDecodeError) as parsed:
+        tomllib.loads(path.read_text(encoding="utf-8"))
+    assert MARK in str(parsed.value)  # the parser itself quotes the key: it must not reach the person
+    with pytest.raises(StartupRefused) as caught:
+        startup.check_config(path)
+    assert caught.value.code == "CONFIG_UNREADABLE"
+    assert "line 3" in _value_free(caught.value)
+
+
+def test_load_config_refuses_bad_toml_without_quoting_the_file(tmp_path):
+    """`themis vet` prints str(error) of what integration.load_config raises: it must not quote the file either."""
+    from themis_shield.integration import load_config
+
+    path = tmp_path / "bad.toml"
+    path.write_text('[zz_secret_table]\nkey = 1\n[zz_secret_table]\n', encoding="utf-8")
+    with pytest.raises(ValueError) as caught:
+        load_config(path)
+    assert isinstance(caught.value, tomllib.TOMLDecodeError)  # the same class, so every caller catches it as before
+    assert MARK not in str(caught.value) and "line 3" in str(caught.value)

@@ -23,11 +23,12 @@ REASONS = {
         "config/themis.example.toml) and pass --config <path> or set THEMIS_CONFIG."
     ),
     "CONFIG_UNREADABLE": "The configuration file is not valid TOML.",
-    "CONFIG_INCOMPLETE": (
-        "The configuration lacks a required setting: [gate] with synthetic_only and requester_identity."
-    ),
+    # 0.6.1: the text no longer names the two [gate] keys, because a KeyError from anywhere else in the build also
+    # gives this code; check_config's own refusal names them in its detail (GATE_KEYS_DETAIL).
+    "CONFIG_INCOMPLETE": "The configuration lacks a setting the gate needs.",
     "CONFIG_INVALID": (
-        "A configuration setting is unknown or has the wrong type; compare it with config/themis.example.toml."
+        "A configuration setting is unknown, is in the wrong table, or has the wrong type or value; "
+        "compare it with config/themis.example.toml."
     ),
     "CONFIG_REFERENCE_MISSING": (
         "A profile, catalogue or runtime settings file named in the configuration was not found "
@@ -109,8 +110,10 @@ class StartupRefused(Exception):
         super().__init__(code)
         self.code = code
         # Only fixed, non-personal detail is allowed (an exception class name,
-        # a catalogue model file name, or a canary detector and expectation
-        # name), never a value from the configuration.
+        # a catalogue model file name, a canary detector and expectation
+        # name, and since 0.6.1 a TOML line and column number or a "where"
+        # built from fixed table and key names), never a value from the
+        # configuration.
         self.detail = detail
 
     def __str__(self) -> str:
@@ -123,6 +126,86 @@ class StartupRefused(Exception):
         return f"Themis startup refused [{self.code}]: {REASONS[self.code]}{suffix}"
 
 
+GATE_KEYS_DETAIL = "[gate] needs synthetic_only and requester_identity"
+TIME_ZONE_DETAIL = (
+    "where: [register] business_timezone, or the THEMIS_BUSINESS_TIMEZONE environment variable when that setting is "
+    "empty, names a time zone this computer does not know"
+)
+
+
+class ConfigInvalid(ValueError):
+    """A refused configuration setting that says WHERE it is, value-free (0.6.1).
+
+    The message is the code's own fixed text, as before; the class is a ValueError, so every caller that caught the
+    ValueError still catches it. ``table`` is one of the fixed table names (``integration.CONFIG_TABLES``) or None for
+    the top level of the file, ``kind`` one of :data:`CONFIG_PROBLEM_KINDS`, and ``key`` only ever a name from the
+    code's own key lists (never a name read from the file). :func:`classify` checks all three against those lists
+    before printing anything, and never reads the message.
+    """
+
+    def __init__(self, message: str, *, table: str | None = None, kind: str | None = None, key: str | None = None):
+        super().__init__(message)
+        self.config_table = table
+        self.config_kind = kind
+        self.config_key = key
+
+
+# What config_where prints for each kind. "{table}" is filled only with a fixed table name, "{key}" only with a name
+# from integration.DETECTION_ONLY_KEYS. A kind of None (an error from a setting's own checks elsewhere, named only by
+# its table) gets the last line.
+CONFIG_PROBLEM_KINDS = {
+    "unknown-setting": "where: an unknown setting in [{table}]",
+    "unknown-profile-setting": "where: an unknown setting in the {table} profile named by [{table}] profile",
+    "credential-setting": (
+        "where: a setting in [{table}] or the profile it names looks like a credential; credentials are never written "
+        "in the file, name an environment variable in api_key_env instead"
+    ),
+    "unknown-table": "where: a table the gate does not read (its name is not shown)",
+    "misplaced-setting": "where: the [detection] setting {key} is written in [{table}]",
+    "value": "where: a setting in [{table}] has the wrong type or value",
+    None: "where: a setting in [{table}], or in a file it names, is unknown or has the wrong type or value",
+}
+MISPLACED_AT_TOP = "where: the [detection] setting {key} is written above the first table"
+
+
+def config_where(error: BaseException) -> str | None:
+    """Where a configuration refusal is, from the attributes :class:`ConfigInvalid` (or ``integration``'s table
+    attribution) put on the exception, checked against the code's own fixed lists. Anything not on those lists gives
+    None (the refusal then says only what it said before 0.6.1). The exception's message is never read."""
+    from .integration import CONFIG_TABLES, DETECTION_ONLY_KEYS
+
+    table = getattr(error, "config_table", None)
+    kind = getattr(error, "config_kind", None)
+    key = getattr(error, "config_key", None)
+    if not isinstance(kind, (str, type(None))) or kind not in CONFIG_PROBLEM_KINDS:
+        return None
+    if kind == "unknown-table":
+        return CONFIG_PROBLEM_KINDS[kind]
+    if kind == "misplaced-setting":
+        if not isinstance(key, str) or key not in DETECTION_ONLY_KEYS:
+            return None
+        if table is None:
+            return MISPLACED_AT_TOP.format(key=key)
+    if not isinstance(table, str) or table not in CONFIG_TABLES:
+        return None
+    return CONFIG_PROBLEM_KINDS[kind].format(table=table, key=key)
+
+
+# The TOML parser appends "(at line N, column M)" to every message it raises (Python 3.12; 3.14 also gives lineno and
+# colno). Some of its messages quote the file (a repeated table name, an illegal character), so only these two numbers
+# are taken, from the very end of the message.
+_TOML_POSITION = re.compile(r"\(at line (\d{1,9}), column (\d{1,9})\)\Z")
+
+
+def toml_position(error: BaseException) -> str | None:
+    """ "at line N, column M" for a TOML syntax error, or None. Only the two numbers are ever printed."""
+    line, column = getattr(error, "lineno", None), getattr(error, "colno", None)
+    if type(line) is int and type(column) is int:
+        return f"at line {line}, column {column}"
+    match = _TOML_POSITION.search(str(error))
+    return f"at line {int(match.group(1))}, column {int(match.group(2))}" if match else None
+
+
 def check_config(path: Path) -> dict:
     """Read the configuration and check the settings every start needs."""
     path = Path(path).expanduser()
@@ -131,13 +214,15 @@ def check_config(path: Path) -> dict:
     try:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    except tomllib.TOMLDecodeError as error:
+        raise StartupRefused("CONFIG_UNREADABLE", toml_position(error)) from None
+    except UnicodeDecodeError:
         raise StartupRefused("CONFIG_UNREADABLE") from None
     except OSError:
         raise StartupRefused("CONFIG_MISSING") from None
     gate = config.get("gate")
     if not isinstance(gate, dict) or "synthetic_only" not in gate or not gate.get("requester_identity"):
-        raise StartupRefused("CONFIG_INCOMPLETE")
+        raise StartupRefused("CONFIG_INCOMPLETE", GATE_KEYS_DETAIL)
     if gate.get("synthetic_only") is not True:
         raise StartupRefused("SYNTHETIC_ONLY_REQUIRED")
     if gate.get("operator_identity") == gate["requester_identity"]:
@@ -211,14 +296,22 @@ def check_port(port: int) -> None:
 
 
 def classify(error: BaseException) -> StartupRefused:
-    """Map a build failure to a reason code without reading its message."""
+    """Map a build failure to a reason code without reading its message.
+
+    0.6.1: a misspelt key or a wrong value in ``[vault]`` (``protectors.VaultSettingInvalid``) is CONFIG_INVALID, no
+    longer VAULT_PROTECTOR_UNAVAILABLE, and an unknown time zone (``ZoneInfoNotFoundError``, a KeyError) is
+    CONFIG_INVALID, no longer CONFIG_INCOMPLETE. CONFIG_INVALID carries a value-free "where" (:func:`config_where`).
+    """
+    from zoneinfo import ZoneInfoNotFoundError
     from .vault import VaultError
 
     if isinstance(error, StartupRefused):
         return error
     if isinstance(error, ProtectionError):
         # PassphraseMismatch is a ProtectionError raised when a key exists but does not unwrap.
-        from .protectors import PassphraseMismatch
+        from .protectors import PassphraseMismatch, VaultSettingInvalid
+        if isinstance(error, VaultSettingInvalid):
+            return StartupRefused("CONFIG_INVALID", config_where(error))
         return StartupRefused(
             "VAULT_KEY_REJECTED" if isinstance(error, PassphraseMismatch) else "VAULT_PROTECTOR_UNAVAILABLE"
         )
@@ -226,10 +319,13 @@ def classify(error: BaseException) -> StartupRefused:
         return StartupRefused("VAULT_KEY_REJECTED")
     if isinstance(error, FileNotFoundError):
         return StartupRefused("CONFIG_REFERENCE_MISSING")
+    if isinstance(error, ZoneInfoNotFoundError):
+        # The only ZoneInfo lookup in the build is the business time zone (timezone.set_business_timezone).
+        return StartupRefused("CONFIG_INVALID", TIME_ZONE_DETAIL)
     if isinstance(error, KeyError):
         return StartupRefused("CONFIG_INCOMPLETE")
     if isinstance(error, (ValueError, TypeError)):
-        return StartupRefused("CONFIG_INVALID")
+        return StartupRefused("CONFIG_INVALID", config_where(error))
     return StartupRefused("STARTUP_FAILED", type(error).__name__)
 
 

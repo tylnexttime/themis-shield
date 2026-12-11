@@ -9,6 +9,7 @@ them in its own external directory without forking this code.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import fields
 import importlib
 import os
@@ -35,6 +36,7 @@ from .runtime.catalogue import Catalogue
 from .runtime.modes import SequentialFinderClient
 from .detectors.typed import LlamaServerTypedRuntime
 from .runtime.resources import read_identity
+from .startup import ConfigInvalid, toml_position
 from .timezone import set_business_timezone
 from .vault import Vault
 
@@ -57,8 +59,35 @@ def default_config_path() -> Path:
 
 
 def load_config(path) -> dict:
+    """Read the configuration file. A syntax error is raised as the same class (``tomllib.TOMLDecodeError``, a
+    ValueError) with a fixed message and the parser's line and column only (0.6.1): some of the parser's own messages
+    quote the file, and `themis vet` prints the message."""
     with Path(path).expanduser().open("rb") as stream:
-        return tomllib.load(stream)
+        try:
+            return tomllib.load(stream)
+        except tomllib.TOMLDecodeError as error:
+            where = toml_position(error)
+            raise tomllib.TOMLDecodeError(
+                "the configuration file is not valid TOML" + (f" ({where})" if where else "")
+            ) from None
+
+
+@contextmanager
+def _settings_of(table: str):
+    """Name the fixed table a ValueError or TypeError came from, for the start-up refusal's "where" (0.6.1).
+
+    The name is put on the same exception as an attribute (``config_table``), so its class and message stay as they
+    were and every caller catches it as before; an error that already says where (ConfigInvalid) is left alone.
+    ``startup.config_where`` checks the name against CONFIG_TABLES and never reads the message."""
+    try:
+        yield
+    except (ValueError, TypeError) as error:
+        if getattr(error, "config_table", None) is None and getattr(error, "config_kind", None) is None:
+            try:
+                error.config_table = table
+            except AttributeError:
+                pass
+        raise
 
 
 def profiles_dir(config: Mapping[str, Any]) -> str | None:
@@ -72,20 +101,22 @@ def configure_markings(config: Mapping[str, Any]) -> MarkingProfile:
     section = dict(config.get("markings") or {})
     unknown = set(section) - {"profile", "confirm_at", "local_only_at"}
     if unknown:
-        raise ValueError("unknown [markings] settings")
-    profile = load_marking_profile(section.get("profile") or "generic", profiles_dir(config))
-    if "confirm_at" in section or "local_only_at" in section:
-        profile = profile.with_policy(MarkingPolicy(
-            section.get("confirm_at", profile.policy.confirm_at),
-            section.get("local_only_at", profile.policy.local_only_at),
-        ))
-    return set_marking_profile(profile)
+        raise ConfigInvalid("unknown [markings] settings", table="markings", kind="unknown-setting")
+    with _settings_of("markings"):
+        profile = load_marking_profile(section.get("profile") or "generic", profiles_dir(config))
+        if "confirm_at" in section or "local_only_at" in section:
+            profile = profile.with_policy(MarkingPolicy(
+                section.get("confirm_at", profile.policy.confirm_at),
+                section.get("local_only_at", profile.policy.local_only_at),
+            ))
+        return set_marking_profile(profile)
 
 
 def configure_rule_packs(config: Mapping[str, Any]) -> tuple[str, ...]:
     """Activate ``[detection] rule_packs`` (default: core only)."""
     packs = (config.get("detection") or {}).get("rule_packs")
-    return set_rule_packs(packs if packs else None)
+    with _settings_of("detection"):
+        return set_rule_packs(packs if packs else None)
 
 
 def _reject_secrets(table: Mapping[str, Any], where: str) -> None:
@@ -93,7 +124,8 @@ def _reject_secrets(table: Mapping[str, Any], where: str) -> None:
     for key in table:
         lowered = key.lower()
         if key not in allowed and any(word in lowered for word in _SECRET_WORDS):
-            raise ValueError(f"{where} must not contain credentials; name an env var in api_key_env")
+            raise ConfigInvalid(f"{where} must not contain credentials; name an env var in api_key_env",
+                                table="cloud", kind="credential-setting")
 
 
 def cloud_settings(config: Mapping[str, Any]) -> CloudSettings:
@@ -102,9 +134,10 @@ def cloud_settings(config: Mapping[str, Any]) -> CloudSettings:
     name = section.pop("profile", None)
     values: dict[str, Any] = {}
     if name:
-        document = load_profile_json("cloud", name, profiles_dir(config))
+        with _settings_of("cloud"):
+            document = load_profile_json("cloud", name, profiles_dir(config))
         if not isinstance(document, dict):
-            raise ValueError("invalid cloud profile")
+            raise ConfigInvalid("invalid cloud profile", table="cloud")
         document = {key: value for key, value in document.items() if not key.startswith("_")}
         _reject_secrets(document, "cloud profile")
         values.update(document)
@@ -112,10 +145,12 @@ def cloud_settings(config: Mapping[str, Any]) -> CloudSettings:
     values.update(section)
     allowed = {item.name for item in fields(CloudSettings)}
     if set(values) - allowed:
-        raise ValueError("unknown cloud settings")
-    if values.get("capture_dir"):
-        values["capture_dir"] = Path(values["capture_dir"]).expanduser()
-    return CloudSettings(**values)
+        raise ConfigInvalid("unknown cloud settings", table="cloud", kind=(
+            "unknown-setting" if set(section) - allowed else "unknown-profile-setting"))
+    with _settings_of("cloud"):
+        if values.get("capture_dir"):
+            values["capture_dir"] = Path(values["capture_dir"]).expanduser()
+        return CloudSettings(**values)
 
 
 def institution_profile(config: Mapping[str, Any]) -> dict | None:
@@ -123,9 +158,10 @@ def institution_profile(config: Mapping[str, Any]) -> dict | None:
     name = (config.get("detection") or {}).get("institution_profile") or None
     if not name:
         return None
-    document = load_profile_json("institution", name, profiles_dir(config))
+    with _settings_of("detection"):
+        document = load_profile_json("institution", name, profiles_dir(config))
     if not isinstance(document, dict):
-        raise ValueError("invalid institution profile")
+        raise ConfigInvalid("invalid institution profile", table="detection")
     return document
 
 
@@ -171,16 +207,20 @@ def check_detection_settings(config: Mapping[str, Any]) -> None:
     top-level table. The messages name no value and no name taken from the file."""
     section = config.get("detection") or {}
     if not isinstance(section, Mapping):
-        raise ValueError("invalid [detection] section")
+        raise ConfigInvalid("invalid [detection] section", table="detection", kind="value")
     if set(section) - DETECTION_KEYS:
-        raise ValueError("unknown [detection] settings")
+        raise ConfigInvalid("unknown [detection] settings", table="detection", kind="unknown-setting")
     if set(config) & DETECTION_ONLY_KEYS:
-        raise ValueError("[detection] settings outside the [detection] table")
+        # 0.6.1: the refusal names the key, which is one of the code's own names (DETECTION_ONLY_KEYS).
+        raise ConfigInvalid("[detection] settings outside the [detection] table", kind="misplaced-setting",
+                            key=sorted(set(config) & DETECTION_ONLY_KEYS)[0])
     for name, table in config.items():
         if name not in CONFIG_TABLES and _is_table(table):
-            raise ValueError("unknown configuration table")
+            raise ConfigInvalid("unknown configuration table", kind="unknown-table")
         if name != "detection" and isinstance(table, Mapping) and set(table) & DETECTION_ONLY_KEYS:
-            raise ValueError("[detection] settings outside the [detection] table")
+            # Only a known table gets here (an unknown one was refused just above); config_where checks it again.
+            raise ConfigInvalid("[detection] settings outside the [detection] table", table=name,
+                                kind="misplaced-setting", key=sorted(set(table) & DETECTION_ONLY_KEYS)[0])
 
 
 def configure_finder_prompt(config: Mapping[str, Any], institution: Mapping | None) -> dict:
@@ -197,12 +237,13 @@ def configure_finder_prompt(config: Mapping[str, Any], institution: Mapping | No
     prompt = detection.get("finder_prompt")
     context = detection.get("finder_context")
     from .detectors.llm_finder import DEFAULT_FINDER_CONTEXT
-    return configure_finder(
-        context=DEFAULT_FINDER_CONTEXT if context is None or context == "" else context,
-        prompt_version=None if prompt is None or prompt == "" else prompt,
-        do_not_flag=(institution or {}).get("finder_do_not_flag"),
-        prompt_by_slot=detection.get("finder_prompt_by_slot"),
-    )
+    with _settings_of("detection"):
+        return configure_finder(
+            context=DEFAULT_FINDER_CONTEXT if context is None or context == "" else context,
+            prompt_version=None if prompt is None or prompt == "" else prompt,
+            do_not_flag=(institution or {}).get("finder_do_not_flag"),
+            prompt_by_slot=detection.get("finder_prompt_by_slot"),
+        )
 
 
 def configure_versions(config: Mapping[str, Any]) -> dict:
@@ -216,12 +257,13 @@ def configure_versions(config: Mapping[str, Any]) -> dict:
     detection = config.get("detection") or {}
     policy = dict(config.get("policy") or {})
     if set(policy) - {"version", "quasi_id_ask"}:
-        raise ValueError("unknown [policy] settings")
-    return {
-        "detection": configure_detection_version(detection.get("version") or None),
-        "detection_fixes": configure_detection_fixes(detection.get("fixes")),
-        "policy": configure_policy(policy.get("version") or None, quasi_id_ask=policy.get("quasi_id_ask")),
-    }
+        raise ConfigInvalid("unknown [policy] settings", table="policy", kind="unknown-setting")
+    with _settings_of("detection"):
+        version = configure_detection_version(detection.get("version") or None)
+        fixes = configure_detection_fixes(detection.get("fixes"))
+    with _settings_of("policy"):
+        chosen = configure_policy(policy.get("version") or None, quasi_id_ask=policy.get("quasi_id_ask"))
+    return {"detection": version, "detection_fixes": fixes, "policy": chosen}
 
 
 def configure_legend_settings(config: Mapping[str, Any]) -> dict:
@@ -232,8 +274,9 @@ def configure_legend_settings(config: Mapping[str, Any]) -> dict:
 
     table = dict(config.get("legend") or {})
     if set(table) - {"enabled", "sensitive_categories"}:
-        raise ValueError("unknown [legend] settings")
-    return configure_legend(table.get("enabled"), sensitive_categories=table.get("sensitive_categories"))
+        raise ConfigInvalid("unknown [legend] settings", table="legend", kind="unknown-setting")
+    with _settings_of("legend"):
+        return configure_legend(table.get("enabled"), sensitive_categories=table.get("sensitive_categories"))
 
 
 TYPED_KEYS = {
@@ -251,12 +294,13 @@ def configure_typed_tier(config: Mapping[str, Any]):
 
     table = dict(config.get("typed") or {})
     if set(table) - TYPED_KEYS:
-        raise ValueError("unknown [typed] settings")
+        raise ConfigInvalid("unknown [typed] settings", table="typed", kind="unknown-setting")
     if "temperatures" in table and not isinstance(table["temperatures"], Mapping):
-        raise ValueError("invalid [typed] temperatures")
+        raise ConfigInvalid("invalid [typed] temperatures", table="typed", kind="value")
     if "temperatures" in table:
         table["temperatures"] = dict(table["temperatures"])
-    return configure_typed(**table)
+    with _settings_of("typed"):
+        return configure_typed(**table)
 
 
 HOOKS_KEYS = {
@@ -277,45 +321,46 @@ def hooks_policy(config: Mapping[str, Any]):
 
     section = config.get("hooks") or {}
     if not isinstance(section, Mapping):
-        raise ValueError("invalid [hooks] section")
+        raise ConfigInvalid("invalid [hooks] section", table="hooks", kind="value")
     if set(section) - HOOKS_KEYS:
-        raise ValueError("unknown [hooks] settings")
+        raise ConfigInvalid("unknown [hooks] settings", table="hooks", kind="unknown-setting")
     values: dict[str, Any] = {}
     if "cloud_authorised" in section:
         if type(section["cloud_authorised"]) is not bool:
-            raise ValueError("[hooks] cloud_authorised must be a boolean")
+            raise ConfigInvalid("[hooks] cloud_authorised must be a boolean", table="hooks", kind="value")
         values["cloud_authorised"] = section["cloud_authorised"]
     roots = section.get("roots", [])
     if not isinstance(roots, list) or any(type(item) is not str or not item.strip() for item in roots):
-        raise ValueError("[hooks] roots must be a list of directory paths")
+        raise ConfigInvalid("[hooks] roots must be a list of directory paths", table="hooks", kind="value")
     resolved = []
     for item in roots:
         path = Path(item).expanduser()
         if not path.is_absolute() or not path.is_dir():
-            raise ValueError("[hooks] roots must be existing absolute directories")
+            raise ConfigInvalid("[hooks] roots must be existing absolute directories", table="hooks", kind="value")
         resolved.append(path)
     values["roots"] = tuple(resolved)
     if "allowed_tools" in section:
         tools = section["allowed_tools"]
         if not isinstance(tools, list) or any(type(item) is not str for item in tools):
-            raise ValueError("[hooks] allowed_tools must be a list of tool names")
+            raise ConfigInvalid("[hooks] allowed_tools must be a list of tool names", table="hooks", kind="value")
         if not set(tools) <= DEFAULT_TOOLS:
-            raise ValueError("[hooks] allowed_tools names an unsupported tool")
+            raise ConfigInvalid("[hooks] allowed_tools names an unsupported tool", table="hooks", kind="value")
         values["allowed_tools"] = frozenset(tools)
     drafts = section.get("drafts_dir") or None
     if drafts is not None:
         if type(drafts) is not str:
-            raise ValueError("[hooks] drafts_dir must be a path")
+            raise ConfigInvalid("[hooks] drafts_dir must be a path", table="hooks", kind="value")
         path = Path(drafts).expanduser()
         if not path.is_absolute():
-            raise ValueError("[hooks] drafts_dir must be an absolute path")
+            raise ConfigInvalid("[hooks] drafts_dir must be an absolute path", table="hooks", kind="value")
         values["drafts_dir"] = path
     for key in ("destination_id", "model", "deployment_type"):
         if key in section:
             if type(section[key]) is not str:
-                raise ValueError(f"[hooks] {key} must be text")
+                raise ConfigInvalid(f"[hooks] {key} must be text", table="hooks", kind="value")
             values[key] = section[key]
-    return HookPolicy(**values)
+    with _settings_of("hooks"):
+        return HookPolicy(**values)
 
 
 RUNTIME_PATH_KEYS = ("engines_dir", "marian_profiles_dir")
@@ -347,10 +392,11 @@ def runtime_settings(config: Mapping[str, Any]) -> RuntimeSettings:
     # without a word; refused now, like [policy], [legend], [typed] and [hooks] (CONFIG_INVALID at start-up).
     unknown = set(section) - {"settings_file", "catalogue"} - set(RUNTIME_PATH_KEYS) - set(RUNTIME_TEXT_KEYS)
     if unknown:
-        raise ValueError("unknown [runtime] settings")
-    settings = RuntimeSettings.load(
-        Path(section["settings_file"]).expanduser() if section.get("settings_file") else None
-    )
+        raise ConfigInvalid("unknown [runtime] settings", table="runtime", kind="unknown-setting")
+    with _settings_of("runtime"):
+        settings = RuntimeSettings.load(
+            Path(section["settings_file"]).expanduser() if section.get("settings_file") else None
+        )
     if section.get("catalogue"):
         settings = replace(
             settings,
@@ -362,7 +408,7 @@ def runtime_settings(config: Mapping[str, Any]) -> RuntimeSettings:
         if value in (None, ""):
             continue
         if not isinstance(value, str):
-            raise ValueError("invalid runtime back-end setting")
+            raise ConfigInvalid("invalid runtime back-end setting", table="runtime", kind="value")
         overrides[key] = Path(value).expanduser() if key in RUNTIME_PATH_KEYS else value
     return replace(settings, **overrides) if overrides else settings
 
@@ -376,19 +422,21 @@ def build_router(config_path):
     check_tracer_manifest(config)
     gate = config["gate"]
     if gate.get("synthetic_only") is not True:
-        raise ValueError("synthetic-only deployment required")
+        raise ConfigInvalid("synthetic-only deployment required", table="gate", kind="value")
     flag_names = (
         "synthetic_cloud_authorised", "local_authorised",
         "pilot_fixture_enabled", "operator_console_enabled",
     )
     if any(type(gate.get(name, False)) is not bool for name in flag_names):
-        raise ValueError("pilot flags must be booleans")
+        raise ConfigInvalid("pilot flags must be booleans", table="gate", kind="value")
     requester = gate["requester_identity"]
     operator = gate.get("operator_identity", "named-synthetic-operator")
     if operator == requester:
         raise PermissionError("configured operator cannot be the requester")
     register_config = config.get("register") or {}
-    set_business_timezone(register_config.get("business_timezone") or None)
+    with _settings_of("register"):
+        # An unknown zone name raises ZoneInfoNotFoundError (a KeyError): startup.classify gives it CONFIG_INVALID.
+        set_business_timezone(register_config.get("business_timezone") or None)
     configure_markings(config)
     configure_rule_packs(config)
     institution = institution_profile(config)
@@ -402,10 +450,11 @@ def build_router(config_path):
     if reference == DEFAULT_REGISTER_FACTORY:
         register = register_factory(requester_identity=requester, path=path)
     else:
-        module, name = reference.split(":", 1)
-        register = getattr(importlib.import_module(module), name)()
+        with _settings_of("register"):
+            module, name = reference.split(":", 1)
+            register = getattr(importlib.import_module(module), name)()
     if not isinstance(register, SqliteRegister) or register.requester_identity != requester:
-        raise ValueError("configured SQLite register/requester contract mismatch")
+        raise ConfigInvalid("configured SQLite register/requester contract mismatch", table="register")
     settings = runtime_settings(config)
     catalogue = Catalogue.load(settings.catalogue_file)
     try:

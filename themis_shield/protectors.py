@@ -41,6 +41,19 @@ class PassphraseMismatch(ProtectionError):
     """A passphrase-protected key exists but this passphrase does not unwrap it."""
 
 
+class VaultSettingInvalid(ProtectionError):
+    """A ``[vault]`` setting is unknown or has the wrong type or value: a configuration mistake, not a protector that
+    cannot be used (0.6.1: the start-up refusal is CONFIG_INVALID, no longer VAULT_PROTECTOR_UNAVAILABLE). Still a
+    ProtectionError, so every caller catches it as before; ``config_kind`` is a fixed word, never a name from the file.
+    """
+
+    config_table = "vault"
+
+    def __init__(self, message: str, kind: str):
+        super().__init__(message)
+        self.config_kind = kind
+
+
 class PassphraseProtector:
     """Wrap bytes under a passphrase-derived key (scrypt + AES-256-GCM).
 
@@ -119,15 +132,15 @@ def build_protector(config: Mapping[str, Any] | None = None, *, platform: str | 
     config = dict(config or {})
     unknown = set(config) - {"protector", "passphrase_env", "insecure_test_only", "path"}
     if unknown:
-        raise ProtectionError("unknown [vault] settings")
+        raise VaultSettingInvalid("unknown [vault] settings", "unknown-setting")
     kind = config.get("protector", "auto")
     insecure = config.get("insecure_test_only", False)
     if kind not in PROTECTOR_KINDS or type(insecure) is not bool:
-        raise ProtectionError("invalid [vault] protector setting")
+        raise VaultSettingInvalid("invalid [vault] protector setting", "value")
     platform = os.name if platform is None else platform
     if kind == "null":
         if insecure is not True:
-            raise ProtectionError("the null protector requires insecure_test_only = true")
+            raise VaultSettingInvalid("the null protector requires insecure_test_only = true", "value")
         return NullProtector()
     if kind == "passphrase":
         return PassphraseProtector.from_environment(
