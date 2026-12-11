@@ -740,3 +740,17 @@ def test_l4_requester_only_controls_are_disabled_in_the_operators_session(browse
     page.locator("#jobs-list .row").first.wait_for()
     assert page.locator("#jobs-list").get_by_role("button", name="Handover").is_disabled()
     assert page.errors == []
+
+
+def test_l5_store_counts_read_the_status_contract(browser):
+    """Review L5: a store switched off reads "off", an unavailable one "not available" (the server names it with a
+    dotted name, stores.vault), never "not supplied entries"."""
+    status = status_body("client", unavailable=["stores.vault"])
+    status["stores"] = {"vault": None,
+                        "known_miss": {"enabled": False, "entries": None, "snapshot_age_seconds": None},
+                        "false_positives": {"enabled": True, "entries": 2}}
+    page = open_page(browser, FakeGate(status=status))
+    stores = page.locator("#ov-gate").inner_text()
+    assert "Vault: not available" in stores and "Previously missed details: off" in stores
+    assert "Accepted false positives: 2" in stores and "not supplied" not in stores.lower()
+    assert page.errors == []

@@ -350,15 +350,21 @@ function renderGate() {
     const list = node("div"); list.append(reasonBlock(notices));
     box.append(row(`Start-up notices (${notices.length})`, list, chip("Notice", "held")));
   } else box.append(row("Start-up notices", "None."));
+  // Review L5: the server names an unavailable store with a dotted name (stores.vault) and says "enabled": false for a
+  // catalogue that is switched off; both are said plainly, never "not supplied entries".
   const stores = status.stores;
-  if (!stores || unavailable("stores")) box.append(row("Stores", notAvailable("stores")));
+  if (!stores || typeof stores !== "object") box.append(row("Stores", notAvailable("stores")));
   else {
+    const gone = name => stores[name] == null || (Array.isArray(status.unavailable) && status.unavailable.includes(`stores.${name}`));
     const vault = stores.vault, miss = stores.known_miss, fp = stores.false_positives;
     const age = duration(miss?.snapshot_age_seconds);
-    box.append(row("Stores",
-      `Vault: ${numeric(vault?.conversations)} conversations, ${numeric(vault?.mappings)} placeholders. ` +
-      `Previously missed details: ${numeric(miss?.entries)} entries${age ? `, snapshot ${age} old` : ""}. ` +
-      `Accepted false positives: ${numeric(fp?.entries)}. Counts only; no value is ever shown.`));
+    const vaultText = gone("vault") ? "Vault: not available" : `Vault: ${numeric(vault.conversations)} conversations, ${numeric(vault.mappings)} placeholders`;
+    const missText = gone("known_miss") ? "Previously missed details: not available"
+      : miss.enabled === false ? "Previously missed details: off"
+        : `Previously missed details: ${numeric(miss.entries)} entries${age ? `, snapshot ${age} old` : ""}`;
+    const fpText = gone("false_positives") ? "Accepted false positives: not available"
+      : fp.enabled === false ? "Accepted false positives: off" : `Accepted false positives: ${numeric(fp.entries)}`;
+    box.append(row("Stores", `${vaultText}. ${missText}. ${fpText}. Counts only; no value is ever shown.`));
   }
   const missing = Array.isArray(status.unavailable) ? status.unavailable : [];
   if (missing.length) box.append(row("Not available from this gate", missing.map(plain).join(", ")));
