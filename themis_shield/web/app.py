@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import hmac
 import json
 import os
@@ -27,6 +28,7 @@ from themis_shield.router import GateFailure
 from themis_shield.runtime.calibration import CalibrationStore, calibrate
 from themis_shield.runtime.resources import read_identity
 
+from . import status as status_sources
 from .detection import DetectionControl
 from .reasons import catalogue
 
@@ -59,7 +61,7 @@ def calibration_run(router, model_id, mode):
 
 def create_app(
     router, *, token, operator_token=None, port=8742, launcher_code=None, clock=time.monotonic,
-    detection_timeout_seconds=None, detection_lock_timeout_seconds=120,
+    detection_timeout_seconds=None, detection_lock_timeout_seconds=120, config_facts=None, ocr_source=None,
 ):
     # Client and Operator credentials are separate (SEC-04): the client token, or a session opened with the client
     # launcher code, never acts as the Operator; without an operator_token nobody can act as the Operator.
@@ -73,6 +75,9 @@ def create_app(
     control = DetectionControl(
         maintenance, lock_timeout=detection_lock_timeout_seconds, detection_timeout=timeout, clock=clock,
     )
+    # GET /api/status: the configuration record kept at start (status.capture_config, then confirm_config, around
+    # build_router; None when the launcher gave none) and the OCR source (formats/ocr.py, no engine is made).
+    ocr_source = status_sources.OcrProbe() if ocr_source is None else ocr_source
     raw_detector, raw_batch = router.detector, router.batch_detector
     router.detector, router.batch_detector = control.wrap(raw_detector), control.wrap(raw_batch)
     previews, handovers = services.PreviewStore(clock), services.HandoverStore()
@@ -256,6 +261,48 @@ def create_app(
             )}
         except Exception:
             return error("RUNTIME_UNAVAILABLE")
+
+    def credential_of(request):
+        # Which credential this request carried (the boundary has already admitted it), and when a browser session
+        # ends. The client credential is named first, as the boundary treats it: a request carrying both is a client.
+        supplied = request.headers.get("authorization", "")
+        client_bearer = hmac.compare_digest(supplied.encode(), ("Bearer " + token).encode())
+        operator_bearer = operator_token is not None and hmac.compare_digest(
+            supplied.encode(), ("Bearer " + operator_token).encode())
+        with session_lock:
+            now = clock()
+            client_cookie = sessions.get(request.cookies.get("themis_session", ""))
+            operator_cookie = operator_sessions.get(request.cookies.get("themis_operator", ""))
+        held = []
+        if client_bearer or (client_cookie is not None and now < client_cookie):
+            held.append(("client", None if client_bearer else client_cookie))
+        if operator_bearer or (operator_cookie is not None and now < operator_cookie):
+            held.append(("operator", None if operator_bearer else operator_cookie))
+        if not held:
+            raise PermissionError("no credential")
+        role, expiry = held[0]
+        return {
+            "role": role, "roles": [name for name, _ in held],
+            "session_expires_at": None if expiry is None else (
+                datetime.now(timezone.utc) + timedelta(seconds=expiry - now)
+            ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+
+    @app.get("/api/status")
+    async def api_status(request: Request):
+        # Read only and value-free (0.6.1 contract); client or Operator (GET), as /api/runtime. Not refused during a
+        # calibration: it reports it.
+        try:
+            credential = credential_of(request)
+        except Exception:
+            return error("LOCAL_BEARER_REQUIRED", 401)
+        try:
+            return await run_in_threadpool(
+                status_sources.view, router, control,
+                credential=credential, config_facts=config_facts, ocr=ocr_source,
+            )
+        except Exception:
+            return error("STATUS_UNAVAILABLE")
 
     @app.get("/api/capacity")
     async def capacity():
