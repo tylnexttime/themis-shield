@@ -1233,7 +1233,7 @@ function waitingSince(job) {
 function waitsFor(job) {
   const review = job.review || {}, open = review.unresolved || 0;
   if (review.tripwire?.after_human?.pending) return ["The cloud double-check flagged the approved text", "Re-approve the same package or refuse the job."];
-  if (job.status === "Escalated-Review") return ["Referred to the review board", "Only the review board decides it now, on the command line. This page cannot approve or refuse it."];
+  if (job.status === "Escalated-Review") return ["Referred to the review board", "Only the review board can approve it now, on the command line. From this page you can still stop the document at an open hold point, which refuses the job."];
   if (open) return [`${open} highlighted point${open === 1 ? "" : "s"} need${open === 1 ? "s" : ""} a decision`, "Settle each point, then approve in two steps."];
   if (job.stage1 === "requested") return [review.total ? "Every point is settled: ready for step 1" : "Nothing was held, but every cloud message waits for the Operator", "Read the text that would be sent, then approve the summary."];
   if (job.package === "building") return ["The exact text is being built", "It is built and bound when the requester sends again."];
@@ -1280,7 +1280,7 @@ async function openReview(id) {
 function stepTwoWhy(job, open, escalated) {
   if (escalated) return "Not possible here: the review board decides this job on the command line.";
   if (open) return `Not yet: settle every highlighted point first (${open} still open).`;
-  if (job.stage2 === "approved") return "Done: the exact text is approved. Approval lasts 7 days; the requester sends it.";
+  if (job.stage2 === "approved") return `Done: the exact text is approved${job.expiry ? ` until ${date(job.expiry)}` : ""}; the requester sends it.`;
   if (job.package === "building") return "Not yet: the exact text is being built. It is built and bound when the requester sends again.";
   if (job.package === "failed") return "Not possible: the exact text could not be built.";
   if (job.package !== "ready") return "Not yet: there is no exact text to approve.";
@@ -1291,8 +1291,12 @@ function decisionCard(id, job) {
   const card = node("section", null, "card");
   const review = job.review || {}, open = review.unresolved > 0, escalated = job.status === "Escalated-Review";
   card.append(node("h2", "Approve in two steps"));
-  if (escalated) card.append(node("p", "Referred to the review board: only the board decides this job now, on the "
-    + "command line (themis register approve --as-role review-board). This page cannot approve or refuse it.", "callout held"));
+  // Review L3 and L11: the board decides on the command line (the register refuses the Operator role there, DD-88),
+  // but "Stop the document" at an open hold point still refuses the job from here (review_records.stop_document).
+  if (escalated) card.append(node("p", "Referred to the review board: only the board can approve or refuse this job "
+    + `now, on the command line (themis register approve ${id} --as-role review-board --reason BOARD_APPROVED `
+    + "--board-decision-id followed by the board's reference; or themis register refuse with the same options). "
+    + "From this page you can still stop the document at an open hold point, which refuses the job.", "callout held"));
   const label = node("label", "Reason recorded with your decision"), reason = node("select");
   for (const [code, text] of [
     ["ROUTINE_APPROVED", "Routine scope approved"], ["REFUSED", "Requested processing refused"],
@@ -1327,8 +1331,12 @@ function decisionCard(id, job) {
         : job.stage1 === "approved" ? "Done." : escalated ? "Not possible here: the review board decides." : null),
     step(2, job.stage2 === "approved", "Approve the exact text that will be sent", "Binds to the finished package. If anything changes after this, the job comes back to you.", two,
       stepTwoWhy(job, review.unresolved || 0, escalated)));
-  const refuse = button("Refuse: nothing is sent", () => action(async () => {
-    if (!window.confirm("Refuse this job? Nothing is sent.")) return;
+  // Review L3: the register turns an Operator's refusal of a major job waiting for the Operator into a referral to the
+  // review board (sqlite_store.refuse), so the button says what it does.
+  const major = !escalated && job.status === "Awaiting-Operator" && job.major_flags?.length > 0;
+  const refuse = button(major ? "Refer (major job)" : "Refuse: nothing is sent", () => action(async () => {
+    if (!window.confirm(major ? "Refer this major job to the review board? An Operator cannot refuse a major job; the board decides it."
+      : "Refuse this job? Nothing more is sent.")) return;
     await decide("refuse");
   }), { kind: "danger", disabled: !id || escalated });
   const escalate = button("Refer to the review board", () => action(() => decide("escalate")), { disabled: !id || escalated });
@@ -1336,8 +1344,8 @@ function decisionCard(id, job) {
   const others = node("div", null, "actions");
   others.append(refuse, escalate);
   card.append(steps, label, others,
-    node("p", "Referring a job to the review board takes it out of this browser for good: only the board can decide it, on the command line.", "hint"));
-  if (job.major_flags?.length && !escalated) card.append(node("p", `Major job: ${job.major_flags.map(why_).join(" ")} Approving it refers it to the review board instead.`, "callout held"));
+    node("p", "Referring a job to the review board means only the board can approve it, on the command line. From this page you can still stop the document at an open hold point, which refuses the job.", "hint"));
+  if (job.major_flags?.length && !escalated) card.append(node("p", `Major job: ${job.major_flags.map(why_).join(" ")} Approving or refusing it refers it to the review board instead.`, "callout held"));
   return card;
 }
 async function renderReview() {

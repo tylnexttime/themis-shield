@@ -331,8 +331,10 @@ def test_operator_review_highlights_points_and_reveals_one_original_only_on_requ
     form = page.locator(".replace-form")
     form.get_by_role("button", name="Extend to the next word").click()
     assert "⟦P:abcdef⟧ will" in form.locator(".muted").inner_text()
-    # Escalation is honest about leaving the browser (map 9.2).
-    assert "takes it out of this browser for good" in page.locator("#review-content").inner_text()
+    # Escalation is honest about what it does (map 9.2). Review L3: it does not take the job out of this browser for
+    # good (the Operator can still stop the document at an open point), so the page no longer says so.
+    review = page.locator("#review-content").inner_text()
+    assert "only the board can approve it" in review and "out of this browser for good" not in review
     assert page.errors == []
 
 
@@ -691,3 +693,36 @@ def test_l2_review_text_shown_is_never_said_to_be_not_shown(browser):
 ESCALATED_JOB = {**REVIEW_JOB, "job_id": "JOB-2026-0004", "status": "Escalated-Review", "major_flags": ["VOLUME"]}
 MAJOR_JOB = {**REVIEW_JOB, "job_id": "JOB-2026-0005", "major_flags": ["VOLUME"],
              "review": {**REVIEW_JOB["review"], "points": [], "unresolved": 0, "total": 0}}
+
+
+def test_l3_an_escalated_job_says_what_the_operator_can_still_do_and_refuse_on_a_major_job_is_a_referral(browser):
+    """Review L3: on an escalated job the Operator can still stop the document at an open point (which refuses the
+    job), so the page does not say it cannot refuse it or that the job leaves the browser for good; on a major job
+    waiting for the Operator, "Refuse" refers it to the review board, and the button says so."""
+    gate = FakeGate(status=status_body("operator"), queue=[ESCALATED_JOB, MAJOR_JOB], health_status=401)
+    page = open_page(browser, gate)
+    page.locator("#operator-queue").get_by_role("button", name="Review").first.click()
+    page.locator(".review-point").wait_for()
+    text = page.locator("#review-content").inner_text()
+    assert "cannot approve or refuse it" not in text and "out of this browser for good" not in text
+    assert "Stop the document" in text and "refuses the job" in text
+    assert page.get_by_role("button", name="Stop the document").is_enabled()
+    page.locator("#back-to-queue").click()
+    page.locator("#operator-queue .row").nth(1).get_by_role("button", name="Review").click()
+    page.get_by_role("button", name="Refer (major job)").wait_for()
+    assert page.get_by_role("button", name="Refuse: nothing is sent").count() == 0
+    assert page.errors == []
+
+
+def test_l11_no_fixed_approval_length_and_the_board_command_is_complete(browser):
+    requester = open_page(browser, FakeGate(status=status_body("client")))
+    assert "approved, ready to send" in requester.locator("#screen-overview").inner_text().lower()
+    assert "7 days" not in requester.locator("#screen-overview").inner_text()
+    gate = FakeGate(status=status_body("operator"), queue=[ESCALATED_JOB], health_status=401)
+    page = open_page(browser, gate)
+    page.locator("#operator-queue").get_by_role("button", name="Review").click()
+    page.locator(".review-point").wait_for()
+    text = page.locator("#review-content").inner_text()
+    assert "themis register approve JOB-2026-0004 --as-role review-board --reason BOARD_APPROVED" in text
+    assert "--board-decision-id" in text
+    assert page.errors == []

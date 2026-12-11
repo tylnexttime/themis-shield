@@ -572,7 +572,7 @@ NEXT_STEPS = {
     "REFERRED": _BOARD,
     "WITHDRAWN": "Start the work again in a new conversation if you still need it.",
     "COMPLETED": "Nothing is needed from you: the job is finished.",
-    "EXPIRED": "Start the work again in a new conversation: the approval lasted 7 days and has lapsed.",
+    "EXPIRED": "Start the work again in a new conversation: the job's approval has lapsed.",
     "BINDING_CHANGED": "Check and send the text again: what was approved changed, so the job is checked afresh.",
     "REVISED": _RECORD,
     "OFFLINE": "Restart the gate and tell the maintainer: the job register or its audit could not be used.",
