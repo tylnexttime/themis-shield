@@ -1306,18 +1306,18 @@ function decisionCard(id, job) {
     + `now, on the command line (themis register approve ${id} --as-role review-board --reason BOARD_APPROVED `
     + "--board-decision-id followed by the board's reference; or themis register refuse with the same options). "
     + "From this page you can still stop the document at an open hold point, which refuses the job.", "callout held"));
-  const label = node("label", "Reason recorded with your decision"), reason = node("select");
-  for (const [code, text] of [
-    ["ROUTINE_APPROVED", "Routine scope approved"], ["REFUSED", "Requested processing refused"],
-    ["OPERATOR_DOUBT", "Refer an uncertain decision"], ["MAJOR", "Major work requires the review board"]
-  ]) { const option = node("option", text); option.value = code; reason.append(option); }
-  label.append(reason);
+  // Review L12: no shared reason list and no preset reason. Each decision records the one reason the register takes
+  // for it: an approval ROUTINE_APPROVED, a refusal REFUSED, a referral OPERATOR_DOUBT for a routine job (the register
+  // refuses any other there, sqlite_store.escalate) and MAJOR for a major one.
+  const majorFlags = (job.major_flags || []).filter(flag => flag !== "OPERATOR_DOUBT");
+  const REASON_FOR = { approve: "ROUTINE_APPROVED", refuse: "REFUSED", escalate: majorFlags.length ? "MAJOR" : "OPERATOR_DOUBT" };
   const all = [];
   async function decide(kind, stage) {
     for (const control of all) control.disabled = true;
     try {
+      const reason = REASON_FOR[kind];
       await api(`/api/operator/${idPath(id)}/${kind}`, {
-        method: "POST", body: stage ? { stage, reason: reason.value } : { reason: reason.value }
+        method: "POST", body: stage ? { stage, reason } : { reason }
       });
       notice("Operator decision recorded. Sending stays the requester's own action."); await loadOperator();
     } finally { for (const control of all) if (control.isConnected) control.disabled = false; }
@@ -1352,7 +1352,9 @@ function decisionCard(id, job) {
   all.push(one, two, refuse, escalate);
   const others = node("div", null, "actions");
   others.append(refuse, escalate);
-  card.append(steps, label, others,
+  const recorded = node("p", `Each decision records its own fixed reason: approving, "${why("ROUTINE_APPROVED")}"; `
+    + `refusing, "${why("REFUSED")}"; referring, "${why(REASON_FOR.escalate)}"`, "hint");
+  card.append(steps, others, recorded,
     node("p", "Referring a job to the review board means only the board can approve it, on the command line. From this page you can still stop the document at an open hold point, which refuses the job.", "hint"));
   if (job.major_flags?.length && !escalated) card.append(node("p", `Major job: ${job.major_flags.map(why_).join(" ")} Approving or refusing it refers it to the review board instead.`, "callout held"));
   return card;

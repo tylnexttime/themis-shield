@@ -754,3 +754,80 @@ def test_l5_store_counts_read_the_status_contract(browser):
     assert "Vault: not available" in stores and "Previously missed details: off" in stores
     assert "Accepted false positives: 2" in stores and "not supplied" not in stores.lower()
     assert page.errors == []
+
+
+def test_l12_each_decision_records_its_own_reason_and_none_is_preset(browser):
+    """Review L12: no shared reason list with a default; each button sends the one reason the register accepts for it
+    (ROUTINE_APPROVED, REFUSED, OPERATOR_DOUBT for a routine referral)."""
+    routine = {**MAJOR_JOB, "job_id": "JOB-2026-0006", "major_flags": []}
+    gate = FakeGate(status=status_body("operator"), queue=[routine], health_status=401)
+    page = open_page(browser, gate)
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.locator("#operator-queue").get_by_role("button", name="Review").click()
+    page.get_by_role("button", name="Approve the summary").wait_for()
+    assert page.locator("#review-content select").count() == 0  # no reason list, no preset reason
+    for count, name in enumerate(("Approve the summary", "Refuse: nothing is sent", "Refer to the review board"), 1):
+        page.get_by_role("button", name=name).click()
+        for _ in range(100):
+            if len([1 for path, _ in gate.bodies if "/api/operator/JOB" in path]) >= count:
+                break
+            page.wait_for_timeout(50)
+    sent = [(path.rsplit("/", 1)[-1], json.loads(body)) for path, body in gate.bodies if "/api/operator/JOB" in path]
+    assert sent == [("approve", {"stage": 1, "reason": "ROUTINE_APPROVED"}), ("refuse", {"reason": "REFUSED"}),
+                    ("escalate", {"reason": "OPERATOR_DOUBT"})]
+    assert page.errors == []
+
+
+REAL_CONFIG = """
+stray_setting = "synthetic"
+
+[gate]
+synthetic_only = true
+requester_identity = "synthetic-requester"
+operator_console_enabled = true
+operator_console_enable = "a misspelt synthetic key"
+
+[detection]
+tracer_artefact_manifest_id = "synthetic-rehearsal"
+finder_prompt = "v2"
+
+[tripwire]
+before_human = true
+"""
+
+
+def real_status(tmp_path, role="client"):
+    """GET /api/status from the real app (web/app.py and web/status.py) over test doubles, as tests/test_web_status.py
+    builds it: the real router harness, a real configuration record, a fixed OCR answer. Review L10."""
+    import asyncio
+    import httpx
+    from router_fakes import harness
+    from themis_shield.web import status as status_sources
+    from themis_shield.web.app import create_app
+
+    path = tmp_path / "local.toml"
+    path.write_text(REAL_CONFIG, encoding="utf-8")
+    facts = status_sources.confirm_config(status_sources.capture_config(path), path)
+    h = harness(tmp_path)
+    h.router.operator_console_enabled = True
+    h.router.operator_identity = "synthetic-operator"
+    ocr = {"available": False, "reason": "ocr-models-missing", "setting": "auto", "gate_process": "cpu",
+           "pdf_child": "cpu"}
+    app = create_app(h.router, token="synthetic-client-token", operator_token="synthetic-operator-token",
+                     config_facts=facts, ocr_source=lambda: dict(ocr))
+    token = "synthetic-client-token" if role == "client" else "synthetic-operator-token"
+
+    async def fetch():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)), base_url=ORIGIN,
+            headers={"Authorization": "Bearer " + token},
+        ) as client:
+            return (await client.get("/api/status")).json()
+
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        # Playwright's sync API keeps an event loop in this thread, so the app is asked from another thread.
+        with ThreadPoolExecutor(1) as pool:
+            return pool.submit(asyncio.run, fetch()).result()
+    finally:
+        h.cloud.close()
