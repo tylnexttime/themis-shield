@@ -25,8 +25,9 @@ released, held or blocked, in who may approve, or in the boundary (this computer
   Windows user can hold both roles and that the command line can approve without the page: the separation is a check
   against mistakes, not a lock.
 - **Progress while a check runs** (step, time used against the limit, how many wait), an Overview of the gate and the
-  machine, and the configuration in force on the Settings screen, read only, each setting with a one-line meaning and
-  a risk grade. Settings that decide what is released or who may approve are not editable in a browser.
+  machine, and the configuration file as loaded on the Settings screen, read only, each setting with a one-line
+  meaning and a risk grade, and how many settings in each table the gate does not read (counted, never named);
+  defaults, the cloud profile's settings and environment overrides are not shown. Settings that decide what is released or who may approve are not editable in a browser.
 - **Light and dark:** follows the system setting until a person chooses; the choice is the only thing the page keeps
   in the browser. Contrast is checked at 4.5:1 on every screen in both themes, at 1440 and 390 pixels wide.
 - Not in this release: a screen for file vetting (`themis vet`), a picture viewer, review-board and catalogue
@@ -35,7 +36,7 @@ released, held or blocked, in who may approve, or in the boundary (this computer
 ### `GET /api/status`: what the page could not know before (read only, value-free)
 
 - One new route, readable with the client or the Operator credential like `/api/runtime`: which role the request
-  carried and when its session ends; the configuration file's path, hash, load time and the values in force (known
+  carried and when its session ends; the configuration file's path, hash, load time and the values as written in it (known
   keys only; an unknown key is counted, never shown); start-up notice codes; whether a check is running, since when
   and how many wait; whether text in pictures can be read and on which device, in the gate and in the PDF process;
   which model and prompt version sit behind the fast and the thorough finder; counts of the vault and the two

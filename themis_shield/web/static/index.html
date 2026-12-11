@@ -291,9 +291,11 @@
           <dl id="pilot-flags"></dl>
         </div>
         <div class="card">
-          <h2>Configuration in force (read only)</h2>
-          <p>To change any of these, edit the configuration file and restart the gate. A running gate never reads
-            the file again.</p>
+          <h2>The configuration file as loaded (read only)</h2>
+          <p>The file as it was written when the gate started: settings it leaves out take their defaults, which are
+            not shown here, nor are the settings of the cloud profile it names or any environment variable that
+            overrides a setting. To change any of these, edit the configuration file and restart the gate. A running
+            gate never reads the file again.</p>
           <div id="config-in-force"></div>
         </div>
         <div class="card">

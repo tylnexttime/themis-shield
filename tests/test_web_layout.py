@@ -655,3 +655,21 @@ def test_a_browser_holding_both_sessions_is_named_as_such(browser):
     page.locator('[data-screen="queue"]').click()
     page.locator("#operator-queue .row").first.wait_for()
     assert page.errors == []
+
+
+def test_settings_say_the_file_as_loaded_and_count_the_settings_the_gate_does_not_read(browser):
+    """Review M4: the Settings screen shows the configuration file as loaded (not "in full": no defaults, no expanded
+    cloud profile, no environment override), and says how many settings the gate does not read, per table."""
+    status = status_body("client")
+    status["config"]["unlisted_keys"] = {"gate": 2, "(top level)": 1}
+    gate = FakeGate(status=status)
+    page = open_page(browser, gate)
+    assert "Shown in full" not in page.locator("#ov-gate").inner_text()
+    page.locator('[data-screen="settings"]').click()
+    screen = page.locator("#screen-settings").inner_text()
+    assert "The configuration file as loaded" in screen and "Configuration in force" not in screen
+    assert "defaults" in screen and "environment" in screen
+    config = page.locator("#config-in-force").inner_text()
+    assert "2 settings in [gate] are not read by the gate and are not shown." in config
+    assert "1 setting outside every table is not read by the gate and is not shown." in config
+    assert page.errors == []

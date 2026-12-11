@@ -606,7 +606,8 @@ System, Light or Dark theme switch (the choice is the only thing the page stores
 with their models, memory, OCR, a check in progress), **Chat** (check before sending with visible progress, findings
 in plain words, where it can go, the held state, send and the answer), **Jobs** (every job, one job's detail, what
 the cloud saw), **Handover**, **Models** and **Settings** (the three defaults that last until a restart, and the
-configuration in force, read only, each key with its meaning and risk). The Operator's screens, shown only when
+configuration file as loaded, read only, each key with its meaning and risk, and how many settings the gate does not
+read; defaults and environment overrides are not shown). The Operator's screens, shown only when
 `[gate] operator_console_enabled = true`: **Queue** and **Review**. The page uses no framework, no build step and
 nothing from outside `127.0.0.1`. Against a gate without `GET /api/status` (0.6.0) it says "not available" for the
 role, the finders, OCR, detection progress and the configuration, and never guesses.

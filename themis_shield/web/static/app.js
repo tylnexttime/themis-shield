@@ -342,7 +342,7 @@ function renderGate() {
     chip(status.synthetic_only === true ? "Invented data only" : "Synthetic flag not supplied", status.synthetic_only === true ? "held" : "")));
   const config = status.config;
   box.append(row("Configuration file", config
-    ? `${plain(config.path)}, loaded ${date(config.loaded_at)}. Shown in full, read only, on the Settings screen.`
+    ? `${plain(config.path)}, loaded ${date(config.loaded_at)}. The file as loaded is on the Settings screen, read only.`
     : notAvailable("config")));
   const notices = Array.isArray(status.notices) ? status.notices : [];
   if (notices.length) {
@@ -1521,6 +1521,15 @@ function renderConfig() {
     }
     section.append(list);
     box.append(section);
+  }
+  // Review M4: keys the gate's code does not read are counted by the server, never named (a name or value could hold
+  // anything). Say how many, per table, so a misspelt key does not silently vanish (DD-75).
+  const unlisted = config.unlisted_keys && typeof config.unlisted_keys === "object" ? config.unlisted_keys : null;
+  if (!unlisted) box.append(node("p", "Whether the file holds settings the gate does not read: not supplied by this gate.", "hint"));
+  else for (const [name, count] of Object.entries(unlisted)) {
+    if (!Number.isInteger(count) || count < 1) continue;
+    const where = name === "(top level)" ? "outside every table" : `in [${name}]`;
+    box.append(node("p", `${plural(count, "setting")} ${where} ${count === 1 ? "is" : "are"} not read by the gate and ${count === 1 ? "is" : "are"} not shown.`, "callout held"));
   }
 }
 async function saveSettings() {
