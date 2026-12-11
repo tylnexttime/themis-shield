@@ -23,12 +23,11 @@ REASONS = {
         "config/themis.example.toml) and pass --config <path> or set THEMIS_CONFIG."
     ),
     "CONFIG_UNREADABLE": "The configuration file is not valid TOML.",
-    "CONFIG_INCOMPLETE": (
-        "The configuration lacks a required setting: [gate] with synthetic_only and requester_identity."
-    ),
-    "CONFIG_INVALID": (
-        "A configuration setting is unknown or has the wrong type; compare it with config/themis.example.toml."
-    ),
+    # 0.6.1: the text no longer names the two [gate] keys, because a KeyError from anywhere else in the build also
+    # gives this code; check_config's own refusal names them in its detail (GATE_KEYS_DETAIL).
+    "CONFIG_INCOMPLETE": "The configuration lacks a setting the gate needs.",
+    # The comparison with config/themis.example.toml moved to the "What to do:" sentence (NEXT_STEPS).
+    "CONFIG_INVALID": "A configuration setting is unknown, is in the wrong table, or has the wrong type or value.",
     "CONFIG_REFERENCE_MISSING": (
         "A profile, catalogue or runtime settings file named in the configuration was not found "
         "(see `themis profiles`)."
@@ -97,6 +96,92 @@ REASONS = {
     "STARTUP_FAILED": "Startup failed for another reason; check the configuration and dependencies.",
 }
 
+# 0.6.1: one "What to do:" sentence per refusal, printed after the reason by `themis serve` and `themis vet` (which
+# prints str() of the refusal). Fixed text only: no value, no path from the configuration, no placeholder to fill.
+NEXT_STEPS = {
+    "CONFIG_MISSING": (
+        "Copy config/rehearsal.example.toml to config/local.toml under the folder you start the gate from, or give "
+        "the file's path with --config or in the THEMIS_CONFIG environment variable."
+    ),
+    "CONFIG_UNREADABLE": (
+        "Correct the TOML syntax at the line and column shown (a missing quote or bracket is the usual cause; if no "
+        "line is shown, save the file as UTF-8 text), then start the gate again."
+    ),
+    "CONFIG_INCOMPLETE": (
+        "Add the missing setting, comparing the file with config/rehearsal.example.toml, then start the gate again."
+    ),
+    "CONFIG_INVALID": (
+        "Correct or remove the setting at the place shown, using config/themis.example.toml for the names and the "
+        "allowed values, then start the gate again."
+    ),
+    "CONFIG_REFERENCE_MISSING": (
+        "Run `themis profiles` (with --dir if [profiles] dir names a folder) to list the profile and catalogue names "
+        "the gate can find, correct the name or the file path in the configuration, and start the gate again."
+    ),
+    "SYNTHETIC_ONLY_REQUIRED": (
+        "Set [gate] synthetic_only = true; this preview may only be used with invented test data."
+    ),
+    "OPERATOR_IS_REQUESTER": (
+        "Give [gate] operator_identity a name different from requester_identity, then start the gate again."
+    ),
+    "GATE_TOKEN_MISSING": (
+        "Start with `themis serve --open`, which makes the token and opens the page, or run "
+        "`themis serve --provision-token` once."
+    ),
+    "OPERATOR_TOKEN_UNAVAILABLE": (
+        "Delete the operator-token file beside gate-token in the gate's app data folder; the next start makes a new "
+        "one."
+    ),
+    "OPERATOR_LAUNCH_FAILED": (
+        "Start the gate first (`themis serve`, with [gate] operator_console_enabled = true), then run "
+        "`themis serve --open-operator` from another window while it runs."
+    ),
+    "PORT_IN_USE": (
+        "Stop the program using the port, often a gate you started earlier (press Ctrl+C in its window), or choose "
+        "another --port; --open and the hooks always use 8742."
+    ),
+    "VAULT_PROTECTOR_UNAVAILABLE": (
+        "On Windows, start the gate as the Windows user who created the vault; elsewhere, set [vault] protector = "
+        "\"passphrase\" and put a passphrase of at least 12 characters in the environment variable that "
+        "[vault] passphrase_env names."
+    ),
+    "VAULT_KEY_REJECTED": (
+        "Start the gate with the passphrase, or as the Windows user, that created this vault; keep the vault file, "
+        "because what it holds cannot be read without that key."
+    ),
+    "TRACER_MANIFEST_PLACEHOLDER": (
+        "Set [detection] tracer_artefact_manifest_id to the PII-Tracer revision you reviewed (its name, an @ and the "
+        "full 40-character commit) or to a plain label without angle brackets, then start the gate again."
+    ),
+    "TRACER_EXTRA_MISSING": (
+        "From the project folder, run the virtual environment's python with -m pip install -e \".[tracer]\", then "
+        "start the gate again."
+    ),
+    "TRACER_WEIGHTS_MISSING": (
+        "Download the PII-Tracer model folder as the README's Quick start step 2 describes, into the models folder "
+        "under the gate's app data folder, or set [detection] tracer_model_directory to where it is."
+    ),
+    "ENGINE_MISSING": (
+        "Install llama-server with the files beside it as the README's Quick start step 2 describes: the default "
+        "engine in the engine folder under the gate's app data folder, an alternative engine that the catalogue "
+        "names in a folder inside [runtime] engines_dir."
+    ),
+    "MODEL_MISSING": (
+        "Run `themis runtime --config` with your configuration file's path and then the word list, to see every "
+        "model file the gate looks for; put the file the detail names into the models folder (every part of a split "
+        "model) and start the gate again."
+    ),
+    "CANARY_FAILED": (
+        "Read the detail: for not-enough-memory close the programs using the GPU or memory and start again; for "
+        "runtime or target-unavailable check the engine and the model files; if a detector answered wrongly, check "
+        "its model files and tell the maintainer."
+    ),
+    "STARTUP_FAILED": (
+        "Check the configuration and the installation against the README, and give the maintainer the error class "
+        "name shown; the gate prints nothing more, so that no value from the file is shown."
+    ),
+}
+
 FINDER_ROLES = ("finder-fast", "finder-thorough")
 
 
@@ -109,8 +194,10 @@ class StartupRefused(Exception):
         super().__init__(code)
         self.code = code
         # Only fixed, non-personal detail is allowed (an exception class name,
-        # a catalogue model file name, or a canary detector and expectation
-        # name), never a value from the configuration.
+        # a catalogue model file name, a canary detector and expectation
+        # name, and since 0.6.1 a TOML line and column number or a "where"
+        # built from fixed table and key names), never a value from the
+        # configuration.
         self.detail = detail
 
     def __str__(self) -> str:
@@ -120,7 +207,87 @@ class StartupRefused(Exception):
     @property
     def message(self) -> str:
         suffix = f" ({self.detail})" if self.detail else ""
-        return f"Themis startup refused [{self.code}]: {REASONS[self.code]}{suffix}"
+        return f"Themis startup refused [{self.code}]: {REASONS[self.code]}{suffix} What to do: {NEXT_STEPS[self.code]}"
+
+
+GATE_KEYS_DETAIL = "[gate] needs synthetic_only and requester_identity"
+TIME_ZONE_DETAIL = (
+    "where: [register] business_timezone, or the THEMIS_BUSINESS_TIMEZONE environment variable when that setting is "
+    "empty, names a time zone this computer does not know"
+)
+
+
+class ConfigInvalid(ValueError):
+    """A refused configuration setting that says WHERE it is, value-free (0.6.1).
+
+    The message is the code's own fixed text, as before; the class is a ValueError, so every caller that caught the
+    ValueError still catches it. ``table`` is one of the fixed table names (``integration.CONFIG_TABLES``) or None for
+    the top level of the file, ``kind`` one of :data:`CONFIG_PROBLEM_KINDS`, and ``key`` only ever a name from the
+    code's own key lists (never a name read from the file). :func:`classify` checks all three against those lists
+    before printing anything, and never reads the message.
+    """
+
+    def __init__(self, message: str, *, table: str | None = None, kind: str | None = None, key: str | None = None):
+        super().__init__(message)
+        self.config_table = table
+        self.config_kind = kind
+        self.config_key = key
+
+
+# What config_where prints for each kind. "{table}" is filled only with a fixed table name, "{key}" only with a name
+# from integration.DETECTION_ONLY_KEYS. A kind of None (an error from a setting's own checks elsewhere, named only by
+# its table) gets the last line.
+CONFIG_PROBLEM_KINDS = {
+    "unknown-setting": "where: an unknown setting in [{table}]",
+    "unknown-profile-setting": "where: an unknown setting in the {table} profile named by [{table}] profile",
+    "credential-setting": (
+        "where: a setting in [{table}] or the profile it names looks like a credential; credentials are never written "
+        "in the file, name an environment variable in api_key_env instead"
+    ),
+    "unknown-table": "where: a table the gate does not read (its name is not shown)",
+    "misplaced-setting": "where: the [detection] setting {key} is written in [{table}]",
+    "value": "where: a setting in [{table}] has the wrong type or value",
+    None: "where: a setting in [{table}], or in a file it names, is unknown or has the wrong type or value",
+}
+MISPLACED_AT_TOP = "where: the [detection] setting {key} is written above the first table"
+
+
+def config_where(error: BaseException) -> str | None:
+    """Where a configuration refusal is, from the attributes :class:`ConfigInvalid` (or ``integration``'s table
+    attribution) put on the exception, checked against the code's own fixed lists. Anything not on those lists gives
+    None (the refusal then says only what it said before 0.6.1). The exception's message is never read."""
+    from .integration import CONFIG_TABLES, DETECTION_ONLY_KEYS
+
+    table = getattr(error, "config_table", None)
+    kind = getattr(error, "config_kind", None)
+    key = getattr(error, "config_key", None)
+    if not isinstance(kind, (str, type(None))) or kind not in CONFIG_PROBLEM_KINDS:
+        return None
+    if kind == "unknown-table":
+        return CONFIG_PROBLEM_KINDS[kind]
+    if kind == "misplaced-setting":
+        if not isinstance(key, str) or key not in DETECTION_ONLY_KEYS:
+            return None
+        if table is None:
+            return MISPLACED_AT_TOP.format(key=key)
+    if not isinstance(table, str) or table not in CONFIG_TABLES:
+        return None
+    return CONFIG_PROBLEM_KINDS[kind].format(table=table, key=key)
+
+
+# The TOML parser appends "(at line N, column M)" to every message it raises (Python 3.12; 3.14 also gives lineno and
+# colno). Some of its messages quote the file (a repeated table name, an illegal character), so only these two numbers
+# are taken, from the very end of the message.
+_TOML_POSITION = re.compile(r"\(at line (\d{1,9}), column (\d{1,9})\)\Z")
+
+
+def toml_position(error: BaseException) -> str | None:
+    """ "at line N, column M" for a TOML syntax error, or None. Only the two numbers are ever printed."""
+    line, column = getattr(error, "lineno", None), getattr(error, "colno", None)
+    if type(line) is int and type(column) is int:
+        return f"at line {line}, column {column}"
+    match = _TOML_POSITION.search(str(error))
+    return f"at line {int(match.group(1))}, column {int(match.group(2))}" if match else None
 
 
 def check_config(path: Path) -> dict:
@@ -131,13 +298,15 @@ def check_config(path: Path) -> dict:
     try:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+    except tomllib.TOMLDecodeError as error:
+        raise StartupRefused("CONFIG_UNREADABLE", toml_position(error)) from None
+    except UnicodeDecodeError:
         raise StartupRefused("CONFIG_UNREADABLE") from None
     except OSError:
         raise StartupRefused("CONFIG_MISSING") from None
     gate = config.get("gate")
     if not isinstance(gate, dict) or "synthetic_only" not in gate or not gate.get("requester_identity"):
-        raise StartupRefused("CONFIG_INCOMPLETE")
+        raise StartupRefused("CONFIG_INCOMPLETE", GATE_KEYS_DETAIL)
     if gate.get("synthetic_only") is not True:
         raise StartupRefused("SYNTHETIC_ONLY_REQUIRED")
     if gate.get("operator_identity") == gate["requester_identity"]:
@@ -211,14 +380,22 @@ def check_port(port: int) -> None:
 
 
 def classify(error: BaseException) -> StartupRefused:
-    """Map a build failure to a reason code without reading its message."""
+    """Map a build failure to a reason code without reading its message.
+
+    0.6.1: a misspelt key or a wrong value in ``[vault]`` (``protectors.VaultSettingInvalid``) is CONFIG_INVALID, no
+    longer VAULT_PROTECTOR_UNAVAILABLE, and an unknown time zone (``ZoneInfoNotFoundError``, a KeyError) is
+    CONFIG_INVALID, no longer CONFIG_INCOMPLETE. CONFIG_INVALID carries a value-free "where" (:func:`config_where`).
+    """
+    from zoneinfo import ZoneInfoNotFoundError
     from .vault import VaultError
 
     if isinstance(error, StartupRefused):
         return error
     if isinstance(error, ProtectionError):
         # PassphraseMismatch is a ProtectionError raised when a key exists but does not unwrap.
-        from .protectors import PassphraseMismatch
+        from .protectors import PassphraseMismatch, VaultSettingInvalid
+        if isinstance(error, VaultSettingInvalid):
+            return StartupRefused("CONFIG_INVALID", config_where(error))
         return StartupRefused(
             "VAULT_KEY_REJECTED" if isinstance(error, PassphraseMismatch) else "VAULT_PROTECTOR_UNAVAILABLE"
         )
@@ -226,10 +403,13 @@ def classify(error: BaseException) -> StartupRefused:
         return StartupRefused("VAULT_KEY_REJECTED")
     if isinstance(error, FileNotFoundError):
         return StartupRefused("CONFIG_REFERENCE_MISSING")
+    if isinstance(error, ZoneInfoNotFoundError):
+        # The only ZoneInfo lookup in the build is the business time zone (timezone.set_business_timezone).
+        return StartupRefused("CONFIG_INVALID", TIME_ZONE_DETAIL)
     if isinstance(error, KeyError):
         return StartupRefused("CONFIG_INCOMPLETE")
     if isinstance(error, (ValueError, TypeError)):
-        return StartupRefused("CONFIG_INVALID")
+        return StartupRefused("CONFIG_INVALID", config_where(error))
     return StartupRefused("STARTUP_FAILED", type(error).__name__)
 
 

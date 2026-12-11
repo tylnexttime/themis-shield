@@ -379,12 +379,19 @@ class CanarySettings:
 
 
 def canary_settings(config: Mapping[str, Any]) -> CanarySettings:
+    # 0.6.1: the refusals say where (ConfigInvalid, still a ValueError with the same message; startup.config_where).
+    from .startup import ConfigInvalid
+
     section = config.get("canary") or {}
     if not isinstance(section, Mapping):
-        raise ValueError("invalid [canary] section")
+        raise ConfigInvalid("invalid [canary] section", table="canary", kind="value")
     if set(section) - CANARY_KEYS:
-        raise ValueError("unknown [canary] settings")
-    return CanarySettings(**section)
+        raise ConfigInvalid("unknown [canary] settings", table="canary", kind="unknown-setting")
+    try:
+        return CanarySettings(**section)
+    except ValueError as error:
+        error.config_table, error.config_kind = "canary", "value"
+        raise
 
 
 # ----------------------------------------------------------------------------------------------------------------------
