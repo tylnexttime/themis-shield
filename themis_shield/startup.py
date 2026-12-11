@@ -26,10 +26,8 @@ REASONS = {
     # 0.6.1: the text no longer names the two [gate] keys, because a KeyError from anywhere else in the build also
     # gives this code; check_config's own refusal names them in its detail (GATE_KEYS_DETAIL).
     "CONFIG_INCOMPLETE": "The configuration lacks a setting the gate needs.",
-    "CONFIG_INVALID": (
-        "A configuration setting is unknown, is in the wrong table, or has the wrong type or value; "
-        "compare it with config/themis.example.toml."
-    ),
+    # The comparison with config/themis.example.toml moved to the "What to do:" sentence (NEXT_STEPS).
+    "CONFIG_INVALID": "A configuration setting is unknown, is in the wrong table, or has the wrong type or value.",
     "CONFIG_REFERENCE_MISSING": (
         "A profile, catalogue or runtime settings file named in the configuration was not found "
         "(see `themis profiles`)."
