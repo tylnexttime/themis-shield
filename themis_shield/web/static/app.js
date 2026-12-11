@@ -120,6 +120,7 @@ function tripwireModes() {
   const tables = state.status.config.tables;
   if (!tables || typeof tables !== "object") return null;
   const trip = tables.tripwire;
+  if (Array.isArray(state.status.notices) && state.status.notices.includes("TRIPWIRE_ENABLED_ALIAS")) return { before: true, after: false };
   if (trip === undefined) return { before: false, after: false };
   if (!trip || typeof trip !== "object") return null;
   if ("before_human" in trip || "after_human" in trip) return { before: trip.before_human === true, after: trip.after_human === true };
@@ -621,7 +622,7 @@ async function sendChecked(intent) {
       if (!isRetry) { $("prompt").value = ""; state.attachments = []; renderAttachments(); }
       state.retry = null;
       invalidate();
-      notice(metadata.route === "held" ? `Held for approval. ${heldMeans({ local: intent === "local" })} This page never sends by itself.` : "Response complete.");
+      notice(metadata.route === "held" ? "Held: the held job below says what it waits for. This page never sends by itself." : "Response complete.");
       await loadCanary().catch(() => {});
     } catch (error) {
       if (scheduled) clearTimeout(scheduled);
@@ -1296,10 +1297,15 @@ function decisionCard(id, job) {
   card.append(node("h2", "Approve in two steps"));
   // Review L3 and L11: the board decides on the command line (the register refuses the Operator role there, DD-88),
   // but "Stop the document" at an open hold point still refuses the job from here (review_records.stop_document).
-  if (escalated) card.append(node("p", "Referred to the review board: only the board can approve or refuse this job "
-    + `now, on the command line (themis register approve ${id} --as-role review-board --reason BOARD_APPROVED `
-    + "--board-decision-id followed by the board's reference; or themis register refuse with the same options). "
-    + "From this page you can still stop the document at an open hold point, which refuses the job.", "callout held"));
+  if (escalated) {
+    const callout = node("div", null, "callout held");
+    callout.append(node("p", "Referred to the review board: only the board can approve or refuse this job now, on the "
+      + "command line (replace BOARD-REFERENCE with the board's reference; to refuse, use themis register refuse with "
+      + "the reason REFUSED and the same options):"),
+      node("code", `themis register approve ${id} --as-role review-board --reason BOARD_APPROVED --board-decision-id BOARD-REFERENCE`, "command"),
+      node("p", "From this page you can still stop the document at an open hold point, which refuses the job."));
+    card.append(callout);
+  }
   // Review L12: no shared reason list and no preset reason. Each decision records the one reason the register takes
   // for it: an approval ROUTINE_APPROVED, a refusal REFUSED, a referral OPERATOR_DOUBT for a routine job (the register
   // refuses any other there, sqlite_store.escalate) and MAJOR for a major one.
@@ -1330,8 +1336,9 @@ function decisionCard(id, job) {
   };
   steps.append(
     step(1, job.stage1 === "approved", "Approve the summary", "You agree this job may go, once every hold point is settled.", one,
-      open ? `Not yet: settle every highlighted point first (${review.unresolved} still open).`
-        : job.stage1 === "approved" ? "Done." : escalated ? "Not possible here: the review board decides." : null),
+      escalated ? "Not possible here: the review board decides."
+        : open ? `Not yet: settle every highlighted point first (${review.unresolved} still open).`
+          : job.stage1 === "approved" ? "Done." : null),
     step(2, job.stage2 === "approved", "Approve the exact text that will be sent", "Binds to the finished package. If anything changes after this, the job comes back to you.", two,
       stepTwoWhy(job, review.unresolved || 0, escalated)));
   // Review L3: the register turns an Operator's refusal of a major job waiting for the Operator into a referral to the
@@ -1346,8 +1353,9 @@ function decisionCard(id, job) {
   all.push(one, two, refuse, escalate);
   const others = node("div", null, "actions");
   others.append(refuse, escalate);
-  const recorded = node("p", `Each decision records its own fixed reason: approving, "${why("ROUTINE_APPROVED")}"; `
-    + `refusing, "${why("REFUSED")}"; referring, "${why(REASON_FOR.escalate)}"`, "hint");
+  const said = code => why(code).replace(/\.$/, "");
+  const recorded = node("p", `Each decision records its own fixed reason: approving, "${said("ROUTINE_APPROVED")}"; `
+    + `refusing, "${said("REFUSED")}"; referring, "${said(REASON_FOR.escalate)}".`, "hint");
   card.append(steps, others, recorded,
     node("p", "Referring a job to the review board means only the board can approve it, on the command line. From this page you can still stop the document at an open hold point, which refuses the job.", "hint"));
   if (job.major_flags?.length && !escalated) card.append(node("p", `Major job: ${job.major_flags.map(why_).join(" ")} Approving or refusing it refers it to the review board instead.`, "callout held"));
@@ -1377,7 +1385,7 @@ async function renderReview() {
     return;
   }
   const review = job.review;
-  $("review-sub").textContent = `${sinceOf(job) ? waitingSince(job) + " " : ""}Due ${date(job.due)}. ${heldMeans()}`;
+  $("review-sub").textContent = `${sinceOf(job) ? waitingSince(job) + " " : ""}${job.due ? `Due ${date(job.due)}. ` : ""}${heldMeans()}`;
   $("review-state").append(statusChip(job.status));
   const layout = node("div", null, "review-layout"), main = node("div", null, "review-side"), side = node("div", null, "review-side");
   const textCard = node("section", null, "card");

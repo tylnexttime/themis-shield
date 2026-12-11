@@ -146,6 +146,10 @@ main:focus { outline:none; }
 .reason .reason-code { font-size:.76rem; color:var(--muted); margin:.1rem 0 0; }
 .callout { border-radius:var(--radius-s); padding:10px 12px; border:1px solid var(--line); background:var(--bg); }
 .callout.held { background:var(--held-bg); color:var(--held-ink); border-color:transparent; }
+.callout p { margin:0 0 .4rem; }
+.callout p:last-child { margin-bottom:0; }
+.callout .command { display:block; margin:0 0 .4rem; padding:6px 8px; border-radius:var(--radius-s);
+  background:var(--panel); color:var(--ink); overflow-wrap:anywhere; }
 .callout.stop,.protected { background:var(--stop-bg); color:var(--stop-ink); border:1px solid transparent;
   border-radius:var(--radius-s); padding:10px 12px; font-weight:600; }
 .callout.ok { background:var(--ok-bg); color:var(--ok-ink); border-color:transparent; }

@@ -106,7 +106,8 @@ def status_body(role="client", **changes):
                 "markings": {"profile": "generic"},
             },
         },
-        "notices": ["TRIPWIRE_ENABLED_ALIAS"],
+        # No start-up notice: the alias notice comes only with [tripwire] enabled = true, which these tables lack.
+        "notices": [],
         "detection": {"active": False, "stage": None, "started_at": None, "elapsed_seconds": 0,
                       "deadline_seconds": 600, "waiting": 0},
         "ocr": {"available": True, "reason": None, "setting": "auto", "gate_process": "gpu", "pdf_child": "cpu"},
@@ -570,11 +571,12 @@ def _with_tripwire(tripwire):
     (_with_tripwire(None), HELD_OFF, RELEASE_OFF),                                       # no [tripwire]: off
     (_with_tripwire({"enabled": False}), HELD_OFF, RELEASE_OFF),
     (_with_tripwire({"before_human": True}), HELD_BEFORE, RELEASE_BEFORE),
-    (_with_tripwire({"enabled": True}), HELD_BEFORE, RELEASE_BEFORE),                    # the deprecated alias
+    ({**_with_tripwire({"enabled": True}), "notices": ["TRIPWIRE_ENABLED_ALIAS"]}, HELD_BEFORE, RELEASE_BEFORE),
+    ({**_with_tripwire(None), "notices": ["TRIPWIRE_ENABLED_ALIAS"]}, HELD_BEFORE, RELEASE_BEFORE),  # notice alone
     (_with_tripwire({"enabled": True, "after_human": True}), None, RELEASE_OFF),        # toggles decide: after only
     (None, HELD_ANY, RELEASE_ANY),                                                       # no /api/status (0.6.0)
     ({**status_body("client"), "config": None, "unavailable": ["config"]}, HELD_ANY, RELEASE_ANY),
-], ids=["no-table", "off", "before", "alias", "after-only", "no-status", "config-unavailable"])
+], ids=["no-table", "off", "before", "alias", "alias-notice", "after-only", "no-status", "config-unavailable"])
 def test_held_and_release_wording_says_only_what_is_true_for_the_trip_wire(browser, status, held, release):
     """Review H1: "nothing was sent" and "an Operator approves before anything leaves" only when the gate reports a
     configuration where that is true; with the trip-wire before the person it says the cloud double-check has read
