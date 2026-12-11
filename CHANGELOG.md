@@ -12,51 +12,71 @@ released, held or blocked, in who may approve, or in the boundary (this computer
 - **The six-tab page is replaced** by a sidebar interface in plain HTML, CSS and JavaScript (no framework, no build
   step, nothing loaded from outside this computer). Requester: Overview, Chat, Jobs, Handover, Models, Settings.
   Operator: Queue and Review (the old Operator tab, split). Every action of the old page is kept.
-- **It says what things mean.** "Held" is explained at first use and on every held job: waiting for a person, and
-  what has left this computer. The sentence follows the configuration the gate reports (`GET /api/status`, `[tripwire]`,
-  and the test mode from `/api/settings`): "nothing was removed and nothing was sent" only with the cloud trip-wire
-  off; with it on before the person, that the cloud double-check has already read the de-identified text and nothing
-  else was sent; when the gate does not report its configuration, a sentence true in every configuration. A decision
-  of RELEASE is shown as "No problems found" with the code small beside it and, by the same rule, that an Operator
-  still approves every cloud send (or that the test mode may approve a routine job by itself). The two approval stages read "Approve the summary" and
-  "Approve the exact text that will be sent", each with why it is not yet possible. Finders are named by job (fast,
-  thorough) with their model. Every reason shows its plain text, a "What to do" line and its code.
-- **It says who you are.** A role card shows requester or Operator and when the session ends, and states that the same
-  Windows user can hold both roles and that the command line can approve without the page: the separation is a check
-  against mistakes, not a lock.
-- **Progress while a check runs** (step, time used against the limit, how many wait), an Overview of the gate and the
-  machine, and the configuration file as loaded on the Settings screen, read only, each setting with a one-line
-  meaning and a risk grade, and how many settings in each table the gate does not read (counted, never named);
-  defaults, the cloud profile's settings and environment overrides are not shown. Settings that decide what is released or who may approve are not editable in a browser.
+- **It says what things mean, and only what is true.** "Held" is explained at first use and on every held job:
+  waiting for a person, and what has left this computer. The sentence follows the configuration the gate reports
+  (`[tripwire]` through `GET /api/status`, the test mode through `/api/settings`): "nothing was removed and nothing
+  was sent" only with the cloud trip-wire off; with it on before the person (`before_human`, or the deprecated
+  `enabled`), that the cloud double-check has already read the de-identified text and nothing else was sent; with
+  only the check after approval, that a job it sent back has been read by it; when the gate does not report its
+  configuration, a sentence true in every configuration. A decision of RELEASE is shown as "No problems found" with
+  the code small beside it and, by the same rule, that an Operator still approves every cloud send, or that the test
+  mode (`[gate] pilot_fixture_enabled`) may approve a routine job by itself. The two approval stages read "Approve
+  the summary" and "Approve the exact text that will be sent", each with why it is not yet possible. Finders are
+  named by job (fast, thorough) with their model. Every reason, including a refused request in the error banner,
+  shows its plain text, a "What to do" line and its code, and every "What to do" names the page's controls by their
+  real labels.
+- **It says who you are.** A role card shows requester or Operator and when the session ends, or that the browser
+  holds both sessions (the one-browser flow, `--open` then `--open-operator`), and states that the same Windows user
+  can hold both roles and that the command line can approve without the page: the separation is a check against
+  mistakes, not a lock. In the Operator's session the requester's controls are disabled.
+- **The Operator's decisions** each record their own fixed reason (an approval `ROUTINE_APPROVED`, a refusal
+  `REFUSED`, a referral `OPERATOR_DOUBT`, or `MAJOR` for a major job); nothing is preselected. On a major job the
+  refusal button reads "Refer (major job)", because the register refers it to the review board. On a job referred to
+  the board the page says that only the board can approve it (with the full `themis register` command) and that the
+  Operator can still stop the document at an open hold point, which refuses the job.
+- **Progress while a check runs** (the gate's current check, which may be another request's, time used against the
+  limit, how many wait), an Overview of the gate and the machine, and the configuration file as loaded on the
+  Settings screen, read only, each setting with a one-line meaning and a risk grade, and how many settings in each
+  table the gate does not read (counted, never named); defaults, the cloud profile's settings and environment
+  overrides are not shown. Settings that decide what is released or who may approve are not editable in a browser.
 - **Light and dark:** follows the system setting until a person chooses; the choice is the only thing the page keeps
   in the browser. Contrast is checked at 4.5:1 on every screen in both themes, at 1440 and 390 pixels wide.
 - Not in this release: a screen for file vetting (`themis vet`), a picture viewer, review-board and catalogue
-  screens. Known gaps are in DEV-DEBT DD-85 to DD-88 (no arrival time in the queue; setting meanings are a snapshot).
+  screens. Known gaps are in DEV-DEBT: DD-85 (no arrival time in the queue), DD-86 (setting meanings are a snapshot),
+  DD-88 (escalated-job decisions read from the code), DD-90 (the page cannot send a requester's confirmation of an
+  ASK job; a coding assistant or API client can).
 
 ### `GET /api/status`: what the page could not know before (read only, value-free)
 
 - One new route, readable with the client or the Operator credential like `/api/runtime`: which role the request
-  carried and when its session ends; the configuration file's path, hash, load time and the values as written in it (known
-  keys only; an unknown key is counted, never shown); start-up notice codes; whether a check is running, since when
-  and how many wait; whether text in pictures can be read and on which device, in the gate and in the PDF process;
-  which model and prompt version sit behind the fast and the thorough finder; counts of the vault and the two
-  catalogues. No original text, token, hash of an original, environment variable value, pattern or phrase. Anything
-  the gate cannot say truthfully is `null` and named in `unavailable`.
+  carried (and every credential it carried) and when its session ends; the configuration file's path, hash, load
+  time and the values as written in it (known keys only; an unknown key is counted, never shown); start-up notice
+  codes; whether a check is running, since when and how many wait; whether text in pictures can be read and on which
+  device, in the gate and in the PDF process; which model and prompt version sit behind the fast and the thorough
+  finder; counts of the vault and the two catalogues (the catalogue counts are kept for 10 seconds, so polling pages
+  take their lock at most once per period). No original text, token, hash of an original, environment variable
+  value, pattern or phrase. Anything the gate cannot say truthfully is `null` and named in `unavailable`.
 - `themis serve` captures the configuration file just before the gate is built and confirms it unchanged just after;
-  a file edited in between gives no record. Stages inside a scan are not reported yet (DD-77).
+  a file edited in between gives no record. Stages inside a scan are not reported yet (DD-77). The first status
+  request imports the OCR module; the thread caps it sets are put back after the import (DD-89).
 
 ### Refusals say where and what to do (text and classification only)
 
-- **Every start-up refusal** of `themis serve` and `themis vet` ends with one "What to do:" sentence.
+- **Every start-up refusal** of `themis serve` ends with one "What to do:" sentence, and so do the start-up
+  refusals of `themis vet` (models, self-test, the PII-Tracer label). Other build failures of `themis vet` still
+  print the exception's own text, and some (an unknown time zone, a `[vault]` typo) still end in a traceback (DD-81).
 - **`CONFIG_INVALID` says where** without repeating text from the file: the table, when it is one the gate reads, and
   the key only when it is a known `[detection]` key in the wrong table. `CONFIG_UNREADABLE` gives the line and column.
-- **Two refusals changed their code:** a misspelt key or a bad value in `[vault]` is `CONFIG_INVALID` (it read
-  `VAULT_PROTECTOR_UNAVAILABLE`); an unknown time zone is `CONFIG_INVALID` naming `[register] business_timezone` (it
-  read `CONFIG_INCOMPLETE` with a text about `[gate]`). Exit statuses are unchanged.
-- **The reason catalogue** has text for every code (185 to 211: the cloud failure codes, `OUTBOUND_MESSAGES_MISMATCH`
-  and others had none), and `/api/reasons` adds `next_steps`: one sentence per code on what the person can do.
-  Reasons that only hold a job end with a "Waiting for a person:" sentence that is true with the cloud trip-wire on
-  and off: the three trip-wire holds say that the cloud double-check has read the text and the task was not sent.
+- **Two start-up refusals of `themis serve` changed their code:** a misspelt key or a bad value in `[vault]` is
+  `CONFIG_INVALID` (it read `VAULT_PROTECTOR_UNAVAILABLE`); an unknown time zone is `CONFIG_INVALID` naming
+  `[register] business_timezone` (it read `CONFIG_INCOMPLETE` with a text about `[gate]`). Exit statuses are
+  unchanged.
+- **The reason catalogue** has text for every code a person can meet in the page (185 to 218: the cloud failure
+  codes, `OUTBOUND_MESSAGES_MISMATCH`, the start-up notice, the OCR reasons, the trip-wire's open hold point and
+  others had none), and `/api/reasons` adds `next_steps`: one sentence per code on what the person can do. Reasons
+  that only hold a job end with a "Waiting for a person:" sentence that is true with the cloud trip-wire on and off:
+  the three trip-wire holds say that the cloud double-check has read the text and the task was not sent. No "What to
+  do" offers weakening a check as a way past a refusal.
 - Not done: the messages of the coding-assistant hooks (DD-83) and `themis vet` errors outside the start-up path
   (DD-81).
 
