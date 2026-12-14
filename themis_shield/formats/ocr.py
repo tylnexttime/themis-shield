@@ -44,6 +44,10 @@ _SIGNATURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"II*\x00", b"MM\x00
 
 _engine = None
 _engine_lock = threading.Lock()
+GATE_OCR_THREADS = 4                   # onnxruntime intra-op threads in the gate's own process (and the Windows child)
+# Set only by pdf_child.child_main from the request, never from the environment (an operator cannot set it): the POSIX
+# capped child runs every thread pool OCR uses at this size (DD-65), because RLIMIT_AS counts what each thread reserves.
+child_threads: int | None = None
 # THEMIS_OCR_DEVICE is read from a closed list, in one place (ocr_device), after stripping spaces and one pair of
 # matching quotes, case ignored (pre-release review of 0.6, finding 2: before, every text but "cpu" meant the GPU):
 #   cpu                    OCR on the CPU everywhere (DirectML picks a GPU adapter itself, which may be the one a local
@@ -125,14 +129,27 @@ def _get_engine():
             import onnxruntime
             from rapidocr import RapidOCR
             paths = _model_paths()
+            threads = child_threads or GATE_OCR_THREADS
+            if child_threads:
+                _cap_opencv_threads(child_threads)
             params = {"Det.model_path": str(paths["det"]), "Rec.model_path": str(paths["rec"]),
                       "Cls.model_path": str(paths["cls"]), "Global.text_score": 0.3,
-                      "EngineConfig.onnxruntime.intra_op_num_threads": 4,
+                      "EngineConfig.onnxruntime.intra_op_num_threads": threads,
                       "EngineConfig.onnxruntime.inter_op_num_threads": 1}
             if use_gpu(onnxruntime.get_available_providers()):
                 params["EngineConfig.onnxruntime.use_dml"] = True
             _engine = RapidOCR(params=params)
         return _engine
+
+
+def _cap_opencv_threads(threads: int) -> None:
+    """OpenCV (rapidocr's image steps) starts one worker per visible core unless told otherwise, and OMP_NUM_THREADS
+    does not reach its default pthreads pool. Only called in the capped child, so the gate's own process is unchanged."""
+    try:
+        import cv2
+    except ImportError:
+        return
+    cv2.setNumThreads(int(threads))
 
 
 class PictureTooLarge(Exception):

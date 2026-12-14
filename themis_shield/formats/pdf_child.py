@@ -40,6 +40,13 @@ last_peak_bytes = 0                  # peak job commit of the last child (Window
 # scanned PDF was refused; on the CPU the same page peaked at 625 MB. The cap stays as it is (DD-53).
 CHILD_OCR_DEVICE = "cpu"
 CHILD_OCR_DEVICE_FORCED = "dml"      # what the child is handed when THEMIS_OCR_DEVICE forces the GPU (dml or gpu)
+# DD-65 (measured on Linux by ubuntu-claude, 14/12/2026): under RLIMIT_AS the POSIX child read a scanned page at the
+# 1,536 MB cap with 1 or 2 visible cores and failed with 4 or 8 (page-not-rendered); on 8 cores it needed between 1,728
+# and 1,792 MB. Something in OCR reserves address space per core. The POSIX child therefore runs every thread pool OCR
+# uses (onnxruntime intra-op, OpenCV, OpenMP, OpenBLAS, MKL) at this size, whatever the core count. The cap is
+# unchanged. Windows caps commit, not reservations (DD-70: 625 MB peak on the CPU), and keeps its threads.
+POSIX_CHILD_THREADS = 2
+_THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
 
 
 def child_env(environ=None) -> dict:
@@ -62,8 +69,9 @@ def run(path: Path, limits: Limits) -> Extraction:
     from .base import ACTIVE_DEADLINE
     deadline = ACTIVE_DEADLINE.get()            # the file's time budget (DD-49) carries into the child (check_deadline)
     seconds = limits.max_seconds if deadline is None else max(deadline - time.monotonic(), 0.0)
+    threads = None if os.name == "nt" else int(POSIX_CHILD_THREADS)
     request = json.dumps({"path": str(Path(path).resolve()), "limits": dataclasses.asdict(limits),
-                          "seconds": seconds}).encode("utf-8")
+                          "seconds": seconds, "threads": threads}).encode("utf-8")
     command = [sys.executable, "-I", "-c", _BOOT, _PACKAGE_ROOT]
     env = child_env()
     if os.name == "nt":
@@ -140,6 +148,9 @@ def _run_posix(command, env, request: bytes, limits: Limits):
     # arena (up to 64 MB reserved each): OCR's intra-op threads could reach the cap far below 1.5 GB resident. Two
     # arenas keep the reservation close to what is used.
     env = {**env, "MALLOC_ARENA_MAX": "2"}
+    # DD-65: thread pools sized before the child imports anything (OpenMP and OpenBLAS read these once, at load); the
+    # request carries the same number for onnxruntime and OpenCV (child_main).
+    env.update({name: str(int(POSIX_CHILD_THREADS)) for name in _THREAD_VARS})
     try:
         proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, preexec_fn=_limit, cwd=_PACKAGE_ROOT)
@@ -282,7 +293,11 @@ def child_main() -> None:
         request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         limits = Limits(**request["limits"])
         from .base import ACTIVE_DEADLINE, ACTIVE_LIMITS
+        from . import ocr
         from .ocr import extract_pdf_here
+        threads = request.get("threads")
+        if threads is not None:
+            ocr.child_threads = max(1, int(threads))          # DD-65: the POSIX child's thread pools
         ACTIVE_LIMITS.set(limits)
         ACTIVE_DEADLINE.set(time.monotonic() + float(request.get("seconds", limits.max_seconds)))
         result = extract_pdf_here(Path(request["path"]), limits)

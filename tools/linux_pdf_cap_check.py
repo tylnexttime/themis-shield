@@ -18,8 +18,12 @@ child's time limit, default 120). If the cap does NOT hold, the child may take m
 --scanned adds a third PDF (review 5, R5-14): one image-only page, a scanned letter, which loads OCR in the child under
 the same cap. RLIMIT_AS counts every reservation (malloc arenas per thread, thread stacks, mapped libraries and
 models), so a legitimate scanned page could be refused far below 1.5 GB resident; the child runs with
-MALLOC_ARENA_MAX=2 for that reason. The scanned PDF must not be refused; the run prints what was held and whether OCR
-found the page's text. It needs Pillow and the OCR extras.
+MALLOC_ARENA_MAX=2 for that reason. The scanned PDF must be read AND OCR must find the page's text: since 0.6.1 (DD-65)
+a page held as page-not-rendered with no text found is a FAIL (before, the step passed whenever the page was not
+refused, and printed PASS on a Linux machine where OCR had not run). It needs Pillow and the OCR extras.
+
+--child-threads N (with --scanned, for measuring DD-65) runs the child's thread pools at N instead of the shipped
+pdf_child.POSIX_CHILD_THREADS; it changes this run only.
 """
 
 from __future__ import annotations
@@ -101,8 +105,12 @@ def build_scanned(folder: Path) -> Path:
         5: b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"})
 
 
+SCANNED_RULE = "scanned rule (since 0.6.1, DD-65): read under the cap AND OCR finds the page's text"
+
+
 def check_scanned(extract, render, limits, scanned: Path, clock=time.monotonic) -> tuple[bool, str, list[str]]:
-    """R5-14: the scanned PDF is read under the cap (OCR loaded in the child), not refused."""
+    """R5-14: the scanned PDF is read under the cap (OCR loaded in the child), not refused, and (DD-65) OCR finds its
+    text: a page that was read but not rendered or not OCR'd is a FAIL, not a quiet PASS."""
     started = clock()
     try:
         result = extract(scanned, limits)
@@ -112,8 +120,11 @@ def check_scanned(extract, render, limits, scanned: Path, clock=time.monotonic) 
             f"scanned: refused {reason!r} after {clock() - started:.1f} s"]
     held = sorted({u.reason for u in getattr(result, "unreadable", [])})
     found = "Quarterly report" in render(result)
-    return True, "scanned: read under the cap", [
-        f"scanned: read after {clock() - started:.1f} s, held: {held}, OCR found the text: {found}"]
+    details = [f"scanned: read after {clock() - started:.1f} s, held: {held}, OCR found the text: {found}", SCANNED_RULE]
+    if not found:
+        return False, (f"FAIL: scanned PDF read under the cap, but OCR did not find its text "
+                       f"(held: {', '.join(held) or 'nothing'})"), details
+    return True, "scanned: read under the cap, text found", details
 
 
 # ------------------------------------------------------------------------------------------------------- the check
@@ -149,13 +160,24 @@ def check(extract, render, limits, bomb: Path, good: Path, clock=time.monotonic)
     return True, PASS_LINE, details
 
 
+def _visible_cores() -> int | str:
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or "?"
+
+
 def main(argv: list[str] | None = None, platform: str = os.name) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cap-mb", type=int, default=None, help="RLIMIT_AS for the child (default: the shipped cap)")
     parser.add_argument("--bomb-mb", type=int, default=2560, help="what the bomb inflates to, in MB")
     parser.add_argument("--seconds", type=float, default=120, help="the child's time limit")
     parser.add_argument("--scanned", action="store_true", help="also read a scanned (image-only) page under the cap")
+    parser.add_argument("--child-threads", type=int, default=None,
+                        help="thread pools in the child for this run (default: the shipped POSIX_CHILD_THREADS)")
     args = parser.parse_args(argv)
+    if args.child_threads is not None and args.child_threads < 1:
+        parser.error("--child-threads must be 1 or more")
     if platform != "posix":
         print("FAIL: not a POSIX machine (this checks the RLIMIT_AS path; Windows uses a Job Object)")
         return 1
@@ -169,11 +191,16 @@ def main(argv: list[str] | None = None, platform: str = os.name) -> int:
     except ImportError:
         print("FAIL: pypdfium2 is not installed (pip install the repository's dependencies first)")
         return 1
+    from themis_shield.formats import pdf_child
+    if args.child_threads is not None:
+        pdf_child.POSIX_CHILD_THREADS = args.child_threads
     cap = Limits().max_pdf_child_bytes if args.cap_mb is None else args.cap_mb * 1024 * 1024
     limits = Limits(max_pdf_child_bytes=cap, max_pdf_seconds=args.seconds, max_seconds=args.seconds + 60)
     version = getattr(pypdfium2, "V_PYPDFIUM2", "?")
     print(f"platform {sys.platform}, Python {sys.version.split()[0]}, pypdfium2 {version}")
     print(f"cap {cap // 2**20} MB (RLIMIT_AS), time limit {args.seconds:.0f} s, bomb inflates to {args.bomb_mb} MB")
+    shipped = "shipped" if args.child_threads is None else "set by --child-threads"
+    print(f"child thread pools {pdf_child.POSIX_CHILD_THREADS} ({shipped}), visible cores {_visible_cores()}")
     with tempfile.TemporaryDirectory(prefix="themis-pdf-cap-") as folder:
         bomb, good = build_pdfs(Path(folder), args.bomb_mb)
         print(f"bomb {bomb.stat().st_size // 1024} KB on disk, good {good.stat().st_size} bytes")
