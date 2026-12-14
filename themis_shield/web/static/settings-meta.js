@@ -30,7 +30,7 @@ export const SETTINGS_META = Object.freeze({
  },
  "capacity": {
   "file": {
-   "meaning": "Measured throughput figures shown on the Models tab.",
+   "meaning": "Measured throughput figures shown on the Models screen.",
    "risk": "cosmetic",
    "when": "read again on use"
   }
@@ -67,12 +67,12 @@ export const SETTINGS_META = Object.freeze({
    "when": "needs a restart"
   },
   "deployment_type": {
-   "meaning": "A label for where the cloud runs (regional, global), shown on the Models tab; it decides nothing.",
+   "meaning": "A label for where the cloud runs (regional, global), shown on the Models screen; it decides nothing.",
    "risk": "cosmetic",
    "when": "needs a restart"
   },
   "destination_id": {
-   "meaning": "The approved destination's label, recorded with jobs and shown on the Models tab.",
+   "meaning": "The approved destination's label, recorded with jobs and shown on the Models screen.",
    "risk": "cosmetic",
    "when": "needs a restart"
   },
@@ -178,7 +178,7 @@ export const SETTINGS_META = Object.freeze({
    "when": "needs a restart"
   },
   "operator_console_enabled": {
-   "meaning": "Switches on the Operator tab and every /api/operator route; off, nobody can approve in the browser.",
+   "meaning": "Switches on the Operator's screens (Queue and Review) and every /api/operator route; off, nobody can approve in the browser.",
    "risk": "changes friction",
    "when": "needs a restart"
   },

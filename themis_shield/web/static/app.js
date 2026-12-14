@@ -42,7 +42,7 @@ const isOperator = () => state.statusSource === "ok" && state.status?.role === "
 // this, never the page's own reading of the role.
 const holdsOperator = () => !state.requesterOnly;
 const REQUESTER_ONLY = "This browser holds the requester's session only. The queue and the review belong to the " +
-  "Operator: open the Operator's page with `themis serve --open-operator` while the gate runs.";
+  "Operator: open the Operator's page by running themis serve --open-operator while the gate runs.";
 const NOT_FROM_GATE = "Not available from this version of the gate.";
 function listResponse(data, key) {
   if (Array.isArray(data)) return data;
@@ -1498,7 +1498,7 @@ async function downloadHandover(id) {
 /* ---------------------------------------------------------------------------------------- settings ---- */
 const FLAG_WORDS = {
   pilot_fixture_enabled: "Test mode: the gate approves routine cloud jobs by itself (pilot fixture)",
-  operator_console_enabled: "Operator console in this browser"
+  operator_console_enabled: "Operator console in the browser (for the whole gate, from the configuration file)"
 };
 const RISK_TONES = { "changes what is released": "stop", "can make the gate refuse to start": "stop", "changes friction": "held", cosmetic: "" };
 function renderSettings() {
