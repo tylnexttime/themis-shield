@@ -105,7 +105,9 @@ def build_scanned(folder: Path) -> Path:
         5: b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"})
 
 
-SCANNED_RULE = "scanned rule (since 0.6.1, DD-65): read under the cap AND OCR finds the page's text"
+SCANNED_RULE = ("scanned rule (since 0.6.1, DD-65): read under the cap AND OCR finds the page's text. This page is "
+                "drawn by the check with known text on it, so it is never blank: an empty read is a fault here, "
+                "not a fact about the page")
 
 
 def check_scanned(extract, render, limits, scanned: Path, clock=time.monotonic) -> tuple[bool, str, list[str]]:
@@ -122,7 +124,11 @@ def check_scanned(extract, render, limits, scanned: Path, clock=time.monotonic) 
     found = "Quarterly report" in render(result)
     details = [f"scanned: read after {clock() - started:.1f} s, held: {held}, OCR found the text: {found}", SCANNED_RULE]
     if not found:
-        return False, (f"FAIL: scanned PDF read under the cap, but OCR did not find its text "
+        # Review, 15/12/2026: an empty page and an unseen page are different silences. Both fail here (the page is
+        # known to carry text), but the line says which one it was.
+        how = ("the page could not be read (page-not-rendered)" if "page-not-rendered" in held
+               else "the page was read and OCR returned no text")
+        return False, (f"FAIL: scanned PDF read under the cap, but OCR did not find its text: {how} "
                        f"(held: {', '.join(held) or 'nothing'})"), details
     return True, "scanned: read under the cap, text found", details
 

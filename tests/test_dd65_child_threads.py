@@ -197,8 +197,19 @@ def test_the_scanned_step_fails_when_ocr_finds_nothing():
     quiet = lambda path, limits: _extraction("", ["page-not-rendered"])          # noqa: E731
     passed, line, details = tool.check_scanned(quiet, render, Limits(), Path("scanned.pdf"), clock=_clock())
     assert not passed
-    assert line == "FAIL: scanned PDF read under the cap, but OCR did not find its text (held: page-not-rendered)"
+    assert line == ("FAIL: scanned PDF read under the cap, but OCR did not find its text: the page could not be read "
+                    "(page-not-rendered) (held: page-not-rendered)")
     assert "OCR found the text: False" in details[0] and details[1] == tool.SCANNED_RULE
+    assert "never blank" in tool.SCANNED_RULE
+
+
+def test_the_scanned_step_says_which_silence_it_was():
+    """Read-and-empty and could-not-read are different silences (review, 15/12/2026); both fail here, each by name."""
+    from themis_shield.formats import render
+    tool = _tool()
+    empty = lambda path, limits: _extraction("", ["picture-not-checked"])        # noqa: E731
+    passed, line, _ = tool.check_scanned(empty, render, Limits(), Path("scanned.pdf"), clock=_clock())
+    assert not passed and "the page was read and OCR returned no text" in line
 
 
 def test_the_scanned_step_passes_only_with_the_text_and_says_its_rule():
