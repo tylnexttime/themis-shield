@@ -2,7 +2,7 @@
 
 All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
-## 0.6.1 (12/12/2026)
+## 0.6.1 (15/12/2026)
 
 The local interface, the read-only sources it needs, and refusals that say what to do. Nothing changes in what is
 released, held or blocked, in who may approve, or in the boundary (this computer only, the two credentials as before).

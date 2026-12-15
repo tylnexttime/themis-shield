@@ -19,7 +19,7 @@ then does one of three things:
 > advises. Justitia wears a blindfold; Themis doesn't, and that's the point. The gate is the one part that has to see
 > everything. The cloud is the part that ends up blindfolded.
 
-**Status: 0.6.1 (12/12/2026), preview.** `themis --version` prints **0.6.1**.
+**Status: 0.6.1 (15/12/2026), preview.** `themis --version` prints **0.6.1**.
 0.5.0 failed its fresh split (split H); 0.6 adds file reading
 (`themis vet`, `themis extract`) and an opt-in Qwen4 finder pair, neither evaluated on a fresh split. What comes next,
 and how it will be tested: [docs/ROADMAP.md](docs/ROADMAP.md).
