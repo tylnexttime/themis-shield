@@ -80,6 +80,26 @@ released, held or blocked, in who may approve, or in the boundary (this computer
 - Not done: the messages of the coding-assistant hooks (DD-83) and `themis vet` errors outside the start-up path
   (DD-81).
 
+### Scanned PDFs on Linux and macOS: read at the shipped cap (15/12/2026, DD-65)
+
+- **Found on Linux** (14/12/2026, Ubuntu 26.04, 8 cores, Python 3.13): at the shipped 1,536 MB cap the capped PDF
+  child could not render a scanned page with 4 or more visible cores (held `page-not-rendered`, no text read), and
+  `tools/linux_pdf_cap_check.py --scanned` printed PASS anyway. Failed closed: the page was held for a person,
+  nothing was released. The cause: OCR's thread pools grew with the core count (23 threads in the child on 8 cores),
+  and `RLIMIT_AS` counts what every thread reserves.
+- **Fixed:** on Linux and macOS the child runs every thread pool OCR uses at 2 (OpenMP, OpenBLAS and MKL through the
+  environment, before anything loads; onnxruntime and OpenCV through the request), whatever the core count. The cap
+  is unchanged. Windows (which caps commit, not reservations) and the gate's own process are unchanged.
+- **The check no longer passes on an unread page.** `--scanned` fails when OCR finds no text, says which it was (the
+  page could not be read, or it was read and OCR returned nothing) and prints the date its rule began.
+  `--child-threads N` overrides the count for one run, for measuring.
+- **Measured on Linux** (15/12/2026, 8 cores, each row twice): the scanned page read at 1,536 MB with 8 and with 4
+  visible cores, and at 1,280 MB (3.2 to 3.5 s a page; 7 threads in the child); at 1,024 MB it is not read and the
+  check fails, as it should. One thread was not needed (4.8 s a page). Against 2.2 s uncapped, the fix costs about
+  1.1 s a scanned page. Not tested: more than 8 cores, macOS. Tests: `tests/test_dd65_child_threads.py`.
+- So "nothing changes in what is released, held or blocked" above has one exception: on Linux and macOS a scanned
+  page that was held `page-not-rendered` is now read, and held `picture-not-checked` like every scanned page.
+
 ## 0.6.0 (11/12/2026)
 
 ### Refusals and settings tightened after the pre-release review (11/12/2026)
