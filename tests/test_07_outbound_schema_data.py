@@ -81,7 +81,8 @@ def test_every_nested_key_string_and_number_is_a_fixed_surface():
     del parameters["properties"]["who"]["minProperties"]
     surfaces = ChatBoundary(request("Pick one.", tools=tools(parameters)), TOOLS).surfaces
     nested = [item for item in surfaces if "enum" in item.path]
-    assert [item.text for item in nested] == ["a", "b", "7", "2.5", "c", "-3"]
+    # The numbers of one list are one piece: in pieces of their own, the rules for digits read across them.
+    assert [item.text for item in nested] == ["a", "7, 2.5", "b", "c", "-3"]
     assert not any(item.mutable for item in nested)
 
 

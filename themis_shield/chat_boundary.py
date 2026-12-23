@@ -24,6 +24,7 @@ TOP_FIELDS = {
     "max_tokens", "max_completion_tokens", "temperature", "top_p", "stop",
     "stream_options", "n",
 }
+BOUNDS = ("minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,13 +66,17 @@ class ChatBoundary:
             raise ValueError("UNSUPPORTED_STREAM_OPTIONS")
         self.body = deepcopy(request)
         self.surfaces: list[Surface] = []
+        self.number_pieces = 0
         self.argument_paths = []
         self.schemas = {}
         self.allowed_tools = allowed_tools
         self._messages()
         self._tools()
         self._parameters()
-        if len(self.surfaces) > 512 or sum(len(item.text) for item in self.surfaces) > 200000:
+        if (
+            len(self.surfaces) - self.number_pieces > 512 or self.number_pieces > 4096
+            or sum(len(item.text) for item in self.surfaces) > 200000
+        ):
             raise ValueError("CONTENT_BOUND")
 
     def text(self, path, value, mutable=True):
@@ -85,10 +90,43 @@ class ChatBoundary:
             raise ValueError("INVALID_PROTOCOL_IDENTIFIER")
         self.text(path, value, False)
 
-    def number(self, path, value):
-        # As digits: a whole number written with a fraction part ("123.0") would hide its value from the rules.
+    def numbers(self, path, values):
+        """Numbers that belong together (one list, the bounds of one setting) as one piece of text, never changed.
+
+        The pieces of a request are read with blank lines between them, and the rules for digits read across blank
+        lines: "1", "3", "50" and "10000" in four pieces are a tax file number. None reads across a comma. They do not
+        count as pieces either, because a tool can have many bounds; they have a limit of their own.
+        """
+        if values:
+            self.number_pieces += 1
+            self.text(path, ", ".join(map(self.digits, values)), False)
+
+    @staticmethod
+    def digits(value):
+        # A whole number written with a fraction part ("123.0") would hide its value from the rules.
         whole = type(value) is float and value.is_integer()
-        self.text(path, str(int(value)) if whole else canonical(value).decode("ascii"), False)
+        return str(int(value)) if whole else canonical(value).decode("ascii")
+
+    def list_items(self, path, value, depth, inspect):
+        """A list: its numbers, those of the lists in it included, as one piece; then everything else, item by item."""
+        def flat(items, depth):
+            if depth > 24:
+                raise ValueError("CONTENT_DEPTH")
+            for item in items:
+                if type(item) in (int, float):
+                    yield item
+                elif isinstance(item, list):
+                    yield from flat(item, depth + 1)
+
+        def others(path, items, depth):
+            for index, item in enumerate(items):
+                if isinstance(item, list):
+                    others((*path, index), item, depth + 1)
+                elif type(item) not in (int, float):
+                    inspect((*path, index), item, depth + 1)
+
+        self.numbers(path, list(flat(value, depth)))
+        others(path, value, depth)
 
     def data(self, path, value, depth=0):
         """Data inside a protocol field: every key, string and number is inspected, however deep, and never changed."""
@@ -97,10 +135,9 @@ class ChatBoundary:
         if isinstance(value, str):
             self.text(path, value, False)
         elif type(value) in (int, float):
-            self.number(path, value)
+            self.numbers(path, [value])
         elif isinstance(value, list):
-            for index, item in enumerate(value):
-                self.data((*path, index), item, depth + 1)
+            self.list_items(path, value, depth, self.data)
         elif isinstance(value, dict):
             for key, item in value.items():
                 self.text((*path, key), key, False)
@@ -112,10 +149,9 @@ class ChatBoundary:
         if isinstance(value, str):
             self.text(path, value)
         elif type(value) in (int, float):
-            self.number(path, value)  # not replaceable: a placeholder there would change the argument's type
+            self.numbers(path, [value])  # not replaceable: a placeholder there would change the argument's type
         elif isinstance(value, list):
-            for index, item in enumerate(value):
-                self.json_content((*path, index), item, depth + 1)
+            self.list_items(path, value, depth, self.json_content)
         elif isinstance(value, dict):
             for key, item in value.items():
                 # Keys are scanned; changing them would change the tool schema.
@@ -177,6 +213,7 @@ class ChatBoundary:
                     self.json_content(arguments_path, arguments)
 
     def schema(self, path, value):
+        self.numbers(path, [value[key] for key in BOUNDS if type(value.get(key)) in (int, float)])
         for key, item in value.items():
             child = (*path, key)
             if key in {"description", "title"}:
@@ -187,9 +224,9 @@ class ChatBoundary:
                     self.schema((*child, name), definition)
             elif key == "items":
                 self.schema(child, item)
-            elif key not in {"type", "required"}:
-                # enum, const, the bounds and anything normalise_schema may accept later. The two left out hold no data
-                # of their own: it checked that they are a type name and names from "properties".
+            elif key not in {"type", "required", *BOUNDS}:
+                # enum, const and anything normalise_schema may accept later. Of those left out, the bounds are read
+                # above, and it checked that the other two are a type name and names from "properties".
                 self.data(child, item)
 
     def _tools(self):
