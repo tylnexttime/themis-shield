@@ -257,8 +257,8 @@ def test_a_result_of_a_tool_with_no_known_shape_stops_the_turn_and_closes_the_se
 
 def test_a_known_tool_with_a_result_of_another_shape_closes_the_session(live):
     active(live)
-    code, _, _ = cli(live, "PostToolUse", tool_name="Read", tool_response={"content": "Mara Lindahl"})
-    assert code != 0
+    code, response, _ = cli(live, "PostToolUse", tool_name="Read", tool_response={"content": "Mara Lindahl"})
+    assert code == 0 and response["continue"] is False and "Lindahl" not in json.dumps(response)
     code, response, _ = cli(live, "UserPromptSubmit", prompt="What is a retention schedule?")
     assert code == 0 and response["reason"] == UNCHECKED_SESSION_MESSAGE
 

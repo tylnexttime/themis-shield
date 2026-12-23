@@ -38,7 +38,8 @@ def _unchecked_output(event, payload):
     """The reply for a tool result the gate did not check, or None when only a failure exit is left.
 
     After a failed PostToolUse hook the model gets the result as the tool wrote it, whatever ``onFailure`` says, so a
-    failure must answer with a replacement. A known tool whose result has another shape cannot be replaced.
+    failure must answer with a replacement. For a known tool whose result has another shape no replacement fits, and
+    ending the turn is all that is left.
     """
     if event != "PostToolUse" or type(payload) is not dict or not isinstance(payload.get("tool_name"), str):
         return None
@@ -47,7 +48,7 @@ def _unchecked_output(event, payload):
         try:
             tool_output(tool, payload.get("tool_response"))
         except Exception:
-            return None
+            tool = None
     return tool_withheld(tool, UNCHECKED_OUTPUT_MESSAGE)
 
 

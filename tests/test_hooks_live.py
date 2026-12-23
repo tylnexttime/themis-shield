@@ -344,8 +344,9 @@ def test_mismatched_output_schema_is_not_returned_as_replacement(live, tool, val
     code, response, diagnostics = cli(
         live, "PostToolUse", tool_name=tool, tool_response=value,
     )
-    assert code != 0 and response == {}
-    assert "Mara Lindahl" not in diagnostics
+    # A failure exit would leave the result with the model, so the turn is ended instead.
+    assert code == 0 and response["continue"] is False and "hookSpecificOutput" not in response
+    assert "Mara Lindahl" not in diagnostics and "Mara Lindahl" not in json.dumps(response)
 
 
 @pytest.mark.parametrize("tool,value", [
