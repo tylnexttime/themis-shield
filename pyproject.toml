@@ -49,6 +49,8 @@ ocr = [
 dev = [
     "pytest>=8",
     "time-machine>=2.14",
+    # The reader that checks the address rule of restored answers; without it that test is skipped.
+    "markdown-it-py>=3",
 ]
 # Optional launch planner for llama.cpp entries ("planner": "marian").
 # Marian is not on PyPI (an unrelated package uses that name), so it is a

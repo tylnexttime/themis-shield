@@ -40,8 +40,9 @@ _COLON_SCHEMES = frozenset({
 })
 _SPACES = frozenset(" \t\n\r\f\v")  # what ends a link target; a no-break or other Unicode space is part of it
 _URL_ATTRIBUTES = frozenset({"src", "href", "action"})
-# These only inside a tag: outside one they are ordinary words before "=".
-_TAG_URL_ATTRIBUTES = frozenset({"srcset", "imagesrcset", "poster", "data", "ping", "background", "formaction"})
+# Inside a tag every other attribute can hold an address, in spellings only a browser reads (CSS escapes in "style", a
+# tab between two slashes, character references), or be handed to another page ("name"). These hold plain text.
+_TEXT_ATTRIBUTES = frozenset({"alt", "title", "value", "label", "placeholder", "summary", "id", "class", "for"})
 _AFTER_QUOTATION = frozenset(",:;)]}>|")  # what follows a closed quotation in data and code
 _OPAQUE = "\0"  # how a token that stays as written advances the URL context: never a stop or scheme character
 
@@ -253,7 +254,7 @@ class _UrlContext:
     __slots__ = (
         "_target", "_start", "_definition", "_plain", "_angle", "_bare", "_cut", "_closers", "_shut",
         "_tag", "_equals", "_values", "_open", "_name", "_gap",
-        "_run", "_letter", "_lead", "_slash_lead", "_colon", "_last", "_fresh",
+        "_run", "_letter", "_lead", "_slash_lead", "_colon", "_last", "_fresh", "_base",
     )
 
     def __init__(self) -> None:
@@ -284,11 +285,12 @@ class _UrlContext:
         self._colon = 0           # 1 after "scheme:", 2 after "scheme:/", 3 once that scheme has started a URL
         self._last = ""
         self._fresh = True        # only spaces and ">" so far on this line
+        self._base = False        # the text has "<base": from there a relative address can lead to another host too
 
     @property
     def inside(self) -> bool:
         return (
-            self._target > 0 or self._start > 0 and not self._definition or self._plain or self._angle
+            self._target > 0 or self._start > 0 and (self._base or not self._definition) or self._plain or self._angle
             or self._bare or bool(self._closers) or bool(self._shut) or self._equals == 2 or bool(self._values)
         )
 
@@ -352,7 +354,7 @@ class _UrlContext:
                     self._open.add(closer)
             self._equals = 0
         elif character == "=":
-            if self._name in _URL_ATTRIBUTES or self._tag and self._name in _TAG_URL_ATTRIBUTES:
+            if self._name in _URL_ATTRIBUTES or self._tag and self._name and self._name not in _TEXT_ATTRIBUTES:
                 self._equals = 2
             elif self._tag and self._name:
                 self._equals = 1
@@ -360,6 +362,7 @@ class _UrlContext:
             self._tag = True
         elif character == ">" and not self._open:
             self._tag = False
+        self._base = self._base or self._tag and self._name == "base"
         if lower.isascii() and (lower.isalnum() or lower == "_"):
             self._name = (("" if self._gap else self._name) + lower)[-12:]
             self._gap = False
@@ -387,7 +390,7 @@ class _UrlContext:
                 self._start = 0
                 if character == "<":
                     self._angle = True
-                elif not self._definition or _can_name_a_host(character):
+                elif not self._definition or self._base or _can_name_a_host(character):
                     self._plain = True
         if last == "]" and character in "(:":
             # Wherever it stands, not only at a line start: a definition can sit in a quote or a list item, and its
