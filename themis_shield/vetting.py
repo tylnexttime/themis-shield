@@ -832,6 +832,30 @@ def _finder_configuration(router) -> dict:
     return record
 
 
+def _with_escapes_read(result, evidence, shown_result, shown_evidence, shown):
+    """One decision and one set of findings from the two readings of a document: the stricter decision, and every finding
+    of either, those of the text with its escapes written out put back to where they stand in the file."""
+    order = ("RELEASE", "ASK", "BLOCK")
+    if shown_result.decision.value != "RELEASE":
+        result = replace(result, reasons=tuple(dict.fromkeys((*result.reasons, *shown_result.reasons))),
+                         decision=max(result.decision, shown_result.decision, key=lambda item: order.index(item.value)))
+
+    def moved(span):
+        return None if span is None else type(span)(*shown.to_source(span.start, span.end))
+    found = (replace(item, span=moved(item.span), statement_span=moved(item.statement_span))
+             for item in shown_evidence.findings)
+    return result, replace(evidence, findings=tuple(dict.fromkeys((*evidence.findings, *found))))
+
+
+def _without_escapes(value: str) -> str | None:
+    """A protected value as a person reads it, when the file spelled it with escapes. None for one so short without them
+    that every text would hold it ("A" and a written line break: "a")."""
+    from .formats.spelling import read_escapes
+    plain = read_escapes(value).text.strip()
+    letters = sum(map(str.isalnum, plain))
+    return plain if plain != value and letters >= (4 if plain.isascii() else 2) else None
+
+
 def _label(finding) -> str:
     primary = getattr(finding, "primary_label", None)
     return str(getattr(primary, "value", primary) or "UNKNOWN")
@@ -875,6 +899,7 @@ def vet_release(
     from .detectors.typed import typed_settings
     from .placeholders import SENSITIVE_LABELS, TokenAllocator
     from .formats.base import embedded_picture
+    from .formats.spelling import read_escapes
     from .substitute import OriginalLeakError, SubstitutionError, substitute, verify_no_originals
 
     out_dir = Path(out_dir)
@@ -934,10 +959,13 @@ def vet_release(
         outcome = DocumentOutcome(index, digest, len(text), "BLOCK", pictures=pictures,
                                   checked_sha256=sha256_text(text) if pictures else None)
         outcomes.append(outcome)
+        # The same text with the escapes of JSON, XML, HTML and YAML written out: what a person sees when the released
+        # file is opened. Everything below looks at both.
+        shown = read_escapes(as_read)
         # A picture carried as text (a data: URI, a base64 or hex image) is no picture unit: nobody can clear or
         # withhold it alone. Block mode promises that no picture leaves: the document is blocked; otherwise a person
         # decides (review 4, R4-03).
-        if embedded_picture(as_read):
+        if embedded_picture(as_read) or shown.changed and embedded_picture(shown.text):
             if mode["applied"] == "block":
                 outcome.reasons = ("BLOCK:embedded-picture",)
                 continue
@@ -946,7 +974,8 @@ def vet_release(
         # Markings first, as on the chat path (router_flow): a local-only marking never reaches a derived release,
         # and a marking that needs a person's confirmation holds the document for ASK. Read from the package AS READ:
         # a marking stamped only in a picture that is then withheld still decides the route (review 4, R4-01).
-        routing = route_request(summarise_markings((detect_markings(as_read),)), router.use_case)
+        routing = route_request(summarise_markings(tuple(
+            detect_markings(reading) for reading in dict.fromkeys((as_read, shown.text)))), router.use_case)
         outcome.marking = routing.audit_fields.marking_class.name
         if routing.route == Route.LOCAL_ONLY:
             outcome.reasons = (routing.audit_fields.reason_code.value,)
@@ -957,6 +986,8 @@ def vet_release(
             if canary is not None:
                 canary.before_cloud_work()
             evidence = router._scan(text)
+            shown = shown if text == as_read else read_escapes(text)
+            shown_evidence = router._scan(shown.text) if shown.hides else None
         except Exception:
             outcome.reasons = ("BLOCK:detection-incomplete",)
             continue
@@ -966,6 +997,11 @@ def vet_release(
             outcome.reasons = (str(blocked),)
             continue
         result, evidence = decide_with_catalogue(router, text, evidence)
+        if shown_evidence is not None:
+            result, evidence = _with_escapes_read(
+                result, evidence, *decide_with_catalogue(router, shown.text, shown_evidence), shown)
+        if shown.too_deep:                    # an escape was left unread
+            parts_hold = tuple(dict.fromkeys((*parts_hold, "ASK:file-parts-not-read:too-deep")))
         outcome.label_counts = dict(Counter(_label(item) for item in evidence.findings))
         outcome.decision = result.decision.value
         outcome.reasons = tuple(reason.value for reason in result.reasons)
@@ -988,7 +1024,9 @@ def vet_release(
         except (SubstitutionError, PermissionError):
             outcome.decision, outcome.reasons = "BLOCK", outcome.reasons + ("BLOCK:substitution-failed",)
             continue
-        swept = final_sweep(router, canonical({"text": derived}), result)
+        swept = result
+        for reading in dict.fromkeys((derived, read_escapes(derived).text)):
+            swept = final_sweep(router, canonical({"text": reading}), swept)
         outcome.decision = swept.decision.value
         outcome.reasons = tuple(reason.value for reason in swept.reasons)
         if marking_hold is not None:
@@ -1035,11 +1073,14 @@ def vet_release(
         # extension: a .docx name on a text file would mislead.
         derived_texts[index] = (suffix if suffix in TEXT_SUFFIXES else ".txt", derived)
     mapping = allocator.mapping()
+    # A value whose spelling had escapes in it is looked for in both spellings, in both readings of every text.
     originals = tuple(mapping.values())
+    originals += tuple(plain for value in originals if (plain := _without_escapes(value)) is not None)
     leaked = []
     for index, (_, derived) in list(derived_texts.items()):
         try:
-            verify_no_originals(derived, originals)
+            for reading in dict.fromkeys((derived, read_escapes(derived).text)):
+                verify_no_originals(reading, originals)
         except OriginalLeakError:
             leaked.append(index)
             outcome = outcomes[index - 1]
