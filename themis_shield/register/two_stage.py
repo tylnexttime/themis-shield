@@ -114,6 +114,15 @@ class TwoStageCommands:
                     f"BEFORE {action} ON approval_uses BEGIN "
                     "SELECT RAISE(ABORT,'immutable register history'); END"
                 )
+            # A register written before that table (0.6.1 and earlier) has approvals that were sent on and no row that
+            # says so: the send is in the audit, under the revision the approval was given for. Every row found this way
+            # in a newer register is there already.
+            db.execute(
+                "INSERT OR IGNORE INTO approval_uses (approval_id,job_id,occurred_utc) "
+                "SELECT p.approval_id, p.job_id, MIN(a.occurred_utc) FROM approvals p JOIN audit a "
+                "ON a.job_id=p.job_id AND a.approval_revision=p.approval_revision AND a.event='SEND_AUTHORISED' "
+                "GROUP BY p.approval_id, p.job_id"
+            )
             db.execute(
                 "UPDATE jobs SET stage1=NULL,package=NULL,stage2=NULL,"
                 "stage2_manifest_hash=NULL WHERE route=?",
