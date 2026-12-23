@@ -2,7 +2,7 @@
 
 All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
-## 0.6.2 (23/12/2026)
+## 0.6.2 (24/12/2026)
 
 A security release. Reviews of 0.6.1 on invented data found ways for text to leave unchecked, and for a decision to cover
 something other than what the person read. **If you use the Claude Code hooks, tools, the Operator page or `themis vet`,
