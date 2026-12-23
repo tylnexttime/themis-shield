@@ -33,6 +33,9 @@ VERSION = 1
 # How a stored placeholder was made, when it was not made by the gate itself (value-free marks).
 OPERATOR_SOURCE = "de-identified-by-operator"
 SOURCES = frozenset({OPERATOR_SOURCE})
+# The handle of a `themis vet` codebook starts with this (vetting.vet_release). A codebook outlives the idle expiry of
+# whatever vault object has its file open, so purge_expired never deletes one.
+CODEBOOK_PREFIX = "vet-"
 
 
 class VaultError(RuntimeError):
@@ -365,6 +368,11 @@ class Vault:
                 self._db.execute("DELETE FROM mapping_sources")
 
     def purge_expired(self, now: datetime) -> tuple[str, ...]:
+        """Delete every conversation idle past the expiry, and return their identifiers.
+
+        Its key and rows were unreadable through this class already; this removes them from the file (secure_delete
+        zeroes the freed bytes, the journal is not a WAL). A codebook (``CODEBOOK_PREFIX``) is never deleted, even if
+        ``[vault] path`` names a codebook file by mistake: its custodian decides."""
         now = _utc(now)
         with self.allocation_lock:
             if self._closed:
@@ -374,7 +382,8 @@ class Vault:
             ).fetchall()
             expired = tuple(
                 conversation_id for conversation_id, timestamp in rows
-                if now >= _utc(datetime.fromisoformat(timestamp)) + self._idle
+                if not conversation_id.startswith(CODEBOOK_PREFIX)
+                and now >= _utc(datetime.fromisoformat(timestamp)) + self._idle
             )
             for conversation_id in expired:
                 self.wipe(conversation_id)
@@ -496,7 +505,7 @@ class InMemoryVault:
         with self.allocation_lock:
             expired = tuple(
                 conversation_id for conversation_id, last in self._last_used.items()
-                if now >= last + self._idle
+                if not conversation_id.startswith(CODEBOOK_PREFIX) and now >= last + self._idle
             )
             for conversation_id in expired:
                 self.wipe(conversation_id)

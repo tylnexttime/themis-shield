@@ -29,7 +29,7 @@ from .profiles import load_profile_json, profile_path
 from .protectors import build_protector
 from .register.pilot import PilotAutoApprover
 from .register.sqlite_store import SqliteRegister
-from .router import Router
+from .router import Router, utc_now
 from .runtime import RuntimeSettings, build_runtime
 from .runtime.calibration import CalibrationStore
 from .runtime.catalogue import Catalogue
@@ -413,6 +413,18 @@ def runtime_settings(config: Mapping[str, Any]) -> RuntimeSettings:
     return replace(settings, **overrides) if overrides else settings
 
 
+class GateRouter(Router):
+    """The router a configuration builds. The app's cleanup task calls ``cleanup_abandoned`` at start and every hour
+    (web/app.py); here it also deletes the originals the chat vault's idle expiry has ended. ``Router.purge_idle``
+    cannot: it knows only the chat conversations of this process, and runs only when a request arrives."""
+
+    def cleanup_abandoned(self):
+        try:
+            return super().cleanup_abandoned()
+        finally:
+            self.vault.purge_expired(self.clock())
+
+
 def build_router(config_path):
     config = load_config(config_path)
     from .startup import check_tracer_manifest
@@ -473,6 +485,8 @@ def build_router(config_path):
             protector=build_protector(vault_config),
             insecure_test_only=vault_config.get("insecure_test_only", False) is True,
         )
+        # What an earlier run left: no conversation in memory points at it, so nothing else would ever delete it.
+        vault.purge_expired(utc_now())
         cloud = CloudClient(cloud_settings(config))
         policy = UseCasePolicy(
             "synthetic-pilot", (cloud.settings.destination_id,),
@@ -484,7 +498,7 @@ def build_router(config_path):
             if gate.get("pilot_fixture_enabled", False) else None
         )
         detection = config.get("detection") or {}
-        router = Router(
+        router = GateRouter(
             register=register, vault=vault, runtime=runtime, cloud=cloud,
             profile=DeploymentProfile(
                 "synthetic-pilot", "1", (), (policy,), institution=institution,
