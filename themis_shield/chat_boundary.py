@@ -2,8 +2,9 @@
 
 
 Mutable text leaves can be substituted. Protocol identifiers, schema property
-names and fixed enum/const values are inspected but cannot be substituted:
-a finding there blocks rather than silently changing a protocol contract.
+names, the data in a schema (enum, const, bounds, at any depth) and numbers in
+tool arguments are inspected but cannot be substituted: a finding there blocks
+rather than silently changing a protocol contract.
 """
 
 from __future__ import annotations
@@ -84,11 +85,34 @@ class ChatBoundary:
             raise ValueError("INVALID_PROTOCOL_IDENTIFIER")
         self.text(path, value, False)
 
+    def number(self, path, value):
+        # As digits: a whole number written with a fraction part ("123.0") would hide its value from the rules.
+        whole = type(value) is float and value.is_integer()
+        self.text(path, str(int(value)) if whole else canonical(value).decode("ascii"), False)
+
+    def data(self, path, value, depth=0):
+        """Data inside a protocol field: every key, string and number is inspected, however deep, and never changed."""
+        if depth > 24:
+            raise ValueError("CONTENT_DEPTH")
+        if isinstance(value, str):
+            self.text(path, value, False)
+        elif type(value) in (int, float):
+            self.number(path, value)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                self.data((*path, index), item, depth + 1)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                self.text((*path, key), key, False)
+                self.data((*path, key), item, depth + 1)
+
     def json_content(self, path, value, depth=0):
         if depth > 24:
             raise ValueError("CONTENT_DEPTH")
         if isinstance(value, str):
             self.text(path, value)
+        elif type(value) in (int, float):
+            self.number(path, value)  # not replaceable: a placeholder there would change the argument's type
         elif isinstance(value, list):
             for index, item in enumerate(value):
                 self.json_content((*path, index), item, depth + 1)
@@ -163,12 +187,10 @@ class ChatBoundary:
                     self.schema((*child, name), definition)
             elif key == "items":
                 self.schema(child, item)
-            elif key == "enum":
-                for index, choice in enumerate(item):
-                    if isinstance(choice, str):
-                        self.text((*child, index), choice, False)
-            elif key == "const" and isinstance(item, str):
-                self.text(child, item, False)
+            elif key not in {"type", "required"}:
+                # enum, const, the bounds and anything normalise_schema may accept later. The two left out hold no data
+                # of their own: it checked that they are a type name and names from "properties".
+                self.data(child, item)
 
     def _tools(self):
         tools = self.body.get("tools", [])
