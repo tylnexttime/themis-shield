@@ -41,7 +41,6 @@ INSIDE = [
     f"> [r]: <//host.example/ {TOKEN}>",
     f"- [r]: /p?n={TOKEN}",
     f"[a\nb]: /p?n={TOKEN}",
-    f"[a]b]:{TOKEN}",
     # only ASCII whitespace ends a URL
     f"![x][r]\n\n[r]: https://host.example/p?a=\u00a0{TOKEN}",
     f"<img src=//host.example/p?a=\u2003{TOKEN}>",
@@ -100,11 +99,11 @@ def test_a_token_after_a_closed_url_is_restored(text):
 @pytest.mark.parametrize("text", [
     f"[a](https://example.org/a){TOKEN}",
     f"(https://example.org/a),{TOKEN}",
-    f'{{"url":"https://example.org/a","name":"{TOKEN}"}}',
-    f"[Contact]: {TOKEN}",
 ])
 def test_with_nothing_that_surely_ends_the_url_the_token_stays(text):
-    # Ordinary texts, but the same characters can be one URL for a link finder, or a definition for a markdown reader.
+    # Ordinary texts, but the same characters can be one URL for a link finder. Two shapes left this list on purpose:
+    # a value after a quoted address (JSON) and the first thing after "]:" (a label) cannot be sent to another host by a
+    # markdown reader, and both are everyday answers (tests/test_062_restore_answers.py).
     result = restore_text(text, MAPPING)
     assert result.text == text and result.report.withheld_in_url == 1
 

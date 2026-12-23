@@ -40,7 +40,10 @@ _COLON_SCHEMES = frozenset({
 })
 _SPACES = frozenset(" \t\n\r\f\v")  # what ends a link target; a no-break or other Unicode space is part of it
 _URL_ATTRIBUTES = frozenset({"src", "href", "action"})
-_OPAQUE = "\0"  # how a whole token advances the URL context: never a stop or scheme character
+# These only inside a tag: outside one they are ordinary words before "=".
+_TAG_URL_ATTRIBUTES = frozenset({"srcset", "imagesrcset", "poster", "data", "ping", "background", "formaction"})
+_AFTER_QUOTATION = frozenset(",:;)]}>|")  # what follows a closed quotation in data and code
+_OPAQUE = "\0"  # how a token that stays as written advances the URL context: never a stop or scheme character
 
 
 class StreamingRestorationError(PermissionError):
@@ -201,145 +204,237 @@ def _step(
     return _Atom(1, character)
 
 
+def _written_slash(run: str, lead: str) -> bool:
+    """Whether ``run``, after ``&`` or ``&#``, is the HTML reference of a slash, a backslash or a colon."""
+    if lead == "&":
+        return run in ("sol", "bsol", "colon")
+    if lead != "#" or not run:
+        return False
+    try:
+        return (int(run[1:], 16) if run[0] == "x" else int(run)) in (0x2F, 0x5C, 0x3A)
+    except ValueError:
+        return False
+
+
+def _can_name_a_host(first: str) -> bool:
+    """Whether an address with this first character can lead to another host.
+
+    A scheme starts with a letter; a slash can be written as one, as a backslash or as an HTML reference; and what does
+    not print (a no-break space) is dropped by some readers. Anything else makes the address a relative one.
+    """
+    return first in "/\\&" or first.isascii() and first.isalpha() or not first.isprintable()
+
+
 class _UrlContext:
     """Whether the next character of the cloud text sits inside a URL.
 
     Left context only, advanced with every consumed raw character in order, so
     the answer never depends on how the text was split into chunks.
 
-    A URL starts at a scheme (``x://`` or a colon scheme), at ``//`` or ``www.``,
-    at a markdown target (``](``) or at a reference definition (``]:``). It ends at whitespace; when it
-    is written in ``<...>``, at whitespace after the closing ``>``; and always at
-    a line break. A bracket, a quote or an escape does not end it: each can be
-    part of a target, and the readers of the text do not agree on when. Also
-    inside: everything up to the bracket that balances ``](``, and the value of a
-    ``src=``/``href=``/``action=`` attribute; a URL that is such a value ends with
-    its tag. Where the end is in doubt the answer is inside.
+    Where a URL starts, and where it surely ends:
+
+    - a markdown target (``](``): at whitespace, or written in ``<...>`` at
+      whitespace after the closing ``>``; and not before the bracket that balances
+      ``](``;
+    - a reference definition (``]:``): the same, but only when its target can name
+      another host. The first thing after ``]:`` cannot, unless it starts like a
+      scheme or a path: ``[Name]: <a person>`` is an ordinary answer;
+    - straight after a quotation mark: at the same mark (JSON, CSV, SQL, code);
+    - inside an attribute of an HTML tag: where that attribute's value ends;
+    - in running text, from a scheme (``x://`` or a colon scheme), ``//`` or
+      ``www.``: at whitespace, or at the end of the next tag.
+
+    Also inside: the value of an attribute that holds a URL. A line break ends a
+    target and running text, never a quoted value. Brackets and escapes end
+    nothing: the readers of the text do not agree on them. Where the end is in
+    doubt the answer is inside.
     """
 
     __slots__ = (
-        "_plain", "_angle", "_tagged", "_start", "_run", "_letter", "_lead", "_slash_lead", "_colon", "_target", "_last",
-        "_name", "_named", "_equals", "_values",
+        "_target", "_start", "_definition", "_plain", "_angle", "_bare", "_cut", "_closers", "_shut",
+        "_tag", "_equals", "_values", "_open", "_name", "_gap",
+        "_run", "_letter", "_lead", "_slash_lead", "_colon", "_last", "_fresh",
     )
 
     def __init__(self) -> None:
-        self._plain = False     # in a URL that whitespace ends
-        self._angle = False     # in a URL written in <...>
-        self._tagged = False    # in a URL that is an attribute's value
-        self._start = 0         # 1 after "](" or "]:", before the target's first character; 2 after a line break too
-        self._run = ""          # trailing scheme-character run (lower case, last 16)
-        self._letter = False    # that run contains a letter
-        self._lead = ""         # the character before that run
-        self._slash_lead = ""   # the character before the last run of slashes
-        self._colon = 0         # 1 after "scheme:", 2 after "scheme:/", 3 once that scheme has started a URL
-        self._target = 0        # markdown target parenthesis depth
-        self._last = ""
-        self._name = ""         # trailing attribute-name word (lower case, last 8)
-        self._named = False     # an attribute name, then only whitespace so far
-        self._equals = False    # after an attribute's "=", before its value
-        # The attribute values that may be open: a quote, or " " for one without quotes. Several at once, because a
-        # value can hold text that reads as an attribute itself, and which of them is real shows only later.
+        # Markdown.
+        self._target = 0          # parenthesis depth of "]("
+        self._start = 0           # 1 after "](" or "]:", before the target's first character; 2 after a line break too
+        self._definition = False  # that target is a definition's
+        self._plain = False       # in a target that whitespace ends
+        self._angle = False       # in a target or an autolink written in <...>
+        # Running text, quotation marks and attributes. A closer is a quotation mark, or " " for a value without one.
+        self._bare = False        # in a URL in running text
+        self._cut = False         # a tag has begun in it: the end of that tag ends the URL
+        self._closers: set[str] = set()  # in a URL that ends when all of these have closed
+        self._shut = ""           # the quotation mark that has just closed one: doubled, it is part of the value
+        self._tag = False         # between "<x" and its ">"
+        self._equals = 0          # after an attribute's "=": 2 when the attribute holds a URL, else 1
+        # The attribute values that may be open: those that hold a URL, and all those of a tag. Several at once, because
+        # a value can hold text that reads as an attribute itself, and which of them is real shows only later.
         self._values: set[str] = set()
+        self._open: set[str] = set()
+        self._name = ""           # the last name (lower case, last 12 characters), kept through whitespace
+        self._gap = False         # whitespace has followed it
+        # Schemes.
+        self._run = ""            # trailing scheme-character run (lower case, last 16)
+        self._letter = False      # that run contains a letter
+        self._lead = ""           # the character before that run
+        self._slash_lead = ""     # the character before the last run of slashes
+        self._colon = 0           # 1 after "scheme:", 2 after "scheme:/", 3 once that scheme has started a URL
+        self._last = ""
+        self._fresh = True        # only spaces and ">" so far on this line
 
     @property
     def inside(self) -> bool:
         return (
-            self._plain or self._angle or self._tagged or self._start > 0
-            or self._target > 0 or self._equals or bool(self._values)
+            self._target > 0 or self._start > 0 and not self._definition or self._plain or self._angle
+            or self._bare or bool(self._closers) or bool(self._shut) or self._equals == 2 or bool(self._values)
         )
 
     def advance(self, raw: str) -> None:
         for character in raw:
             self._character(character)
 
+    def restored(self, value: str) -> None:
+        """The reader sees the value, which can be a URL itself; what follows it is a new word all the same."""
+        self.advance(value)
+        self._run, self._letter = "", False
+
     def _character(self, character: str) -> None:
         lower = character.lower() if character.isascii() else character
         space = character in _SPACES
         last, self._last = self._last, character
+        # ">" with nothing but spaces before it on its line can be the mark of a quoted line. It then stands in the
+        # middle of a tag or of a link and ends neither.
+        mark = character == ">" and self._fresh
+        self._fresh = character in "\r\n" or self._fresh and (space or character == ">")
+        self._quotation(character, last, space)
+        if mark:
+            self._gap = True
+        else:
+            self._attribute(character, lower, last, space)
+        self._markdown(character, last, space, mark)
+        self._scheme(character, lower, last)
+
+    def _quotation(self, character: str, last: str, space: bool) -> None:
+        """Ends of a URL in running text or in a quoted value."""
+        doubled = False
+        if self._shut:
+            doubled = character == self._shut
+            if doubled:
+                self._closers.add(character)
+            elif not space and not self._tag and character not in _AFTER_QUOTATION:
+                self._bare = True
+            self._shut = ""
+        if character in "\"'" and character in self._closers and not doubled and last != "\\":
+            self._closers.discard(character)
+            if not self._closers:
+                self._shut = character
+        elif space or character == ">":
+            self._closers.discard(" ")
+        if space or character == ">" and self._cut:
+            self._bare = False
+        self._cut = self._bare and (self._cut or character == "<")
+
+    def _attribute(self, character: str, lower: str, last: str, space: bool) -> None:
+        for values in (self._values, self._open):
+            if character in "\"'":
+                values.discard(character)
+            elif space or character == ">":
+                values.discard(" ")
+        if self._equals and not character.isspace():
+            if character != ">":
+                closer = character if character in "\"'" else " "
+                if self._equals == 2:
+                    self._values.add(closer)
+                if self._tag:
+                    self._open.add(closer)
+            self._equals = 0
+        elif character == "=":
+            if self._name in _URL_ATTRIBUTES or self._tag and self._name in _TAG_URL_ATTRIBUTES:
+                self._equals = 2
+            elif self._tag and self._name:
+                self._equals = 1
+        if last == "<" and lower.isascii() and lower.isalpha():
+            self._tag = True
+        elif character == ">" and not self._open:
+            self._tag = False
+        if lower.isascii() and (lower.isalnum() or lower == "_"):
+            self._name = (("" if self._gap else self._name) + lower)[-12:]
+            self._gap = False
+        elif character.isspace():
+            self._gap = True
+        else:
+            self._name, self._gap = "", False
+
+    def _markdown(self, character: str, last: str, space: bool, mark: bool) -> None:
         if self._target:
             self._target += {"(": 1, ")": -1}.get(character, 0)
         elif character == "(" and last == "]":
             self._target = 1
-
-        if character in "\"'":
-            self._values.discard(character)
-        elif space or character == ">":
-            self._values.discard(" ")
-        if self._equals and not character.isspace():
-            self._equals = False
-            if character != ">":
-                self._values.add(character if character in "\"'" else " ")
-        elif character == "=" and (self._named or self._name in _URL_ATTRIBUTES):
-            self._equals = True
-        if lower.isascii() and (lower.isalnum() or lower == "_"):
-            self._name, self._named = (self._name + lower)[-8:], False
-        else:
-            self._named = character.isspace() and (self._named or self._name in _URL_ATTRIBUTES)
-            self._name = ""
-
-        self._end(character, last, space)
-        self._begin(character, last, space)
-
-        if character == "/" and self._colon:
-            if self._colon == 2:
-                self._scheme(self._lead)
-            self._colon = min(self._colon + 1, 3)
-        elif character == "/" and last == "/":
-            self._scheme(self._slash_lead)  # a host with the scheme left out
-        elif character == ":" and self._letter:
-            if self._run in _COLON_SCHEMES:
-                self._scheme(self._lead)
-                self._colon = 3
-            else:
-                self._colon = 1
-        else:
-            self._colon = 0
-        if lower in _SCHEME_CHARACTERS:
-            if not self._run:
-                self._lead = last
-            self._run = (self._run + lower)[-16:]
-            self._letter = self._letter or lower.isalpha()
-            if self._run == "www.":
-                self._scheme(self._lead)  # link finders read a host here
-        else:
-            self._run, self._letter = "", False
-        if character == "/" and last != "/":
-            self._slash_lead = last
-
-    def _end(self, character: str, last: str, space: bool) -> None:
         if space:
             self._plain = False
             if character in "\r\n":
                 self._angle = False
         elif character == ">" and self._angle and last != "\\":
             self._angle, self._plain = False, True
-        if (space or character == ">") and not self._equals and not self._values:
-            self._tagged = False
-
-    def _begin(self, character: str, last: str, space: bool) -> None:
-        """The target of ``](`` or ``]:``: whitespace, with at most one line break, may come before it.
-
-        ``]:`` counts wherever it stands, not only at a line start: a definition can sit in a quote or a list item, and
-        its label can run over a line break.
-        """
-        if self._start and not space:
-            self._start = 0
-            if character == "<":
-                self._angle = True
-            else:
-                self._plain = True
-        elif self._start and character in "\r\n" and last + character != "\r\n":
-            self._start = (self._start + 1) % 3
+        if self._start:
+            if character in "\r\n":
+                if last + character != "\r\n":
+                    self._start = (self._start + 1) % 3  # at most one line break before the target
+            elif not space and not mark:
+                self._start = 0
+                if character == "<":
+                    self._angle = True
+                elif not self._definition or _can_name_a_host(character):
+                    self._plain = True
         if last == "]" and character in "(:":
-            self._start = 1
+            # Wherever it stands, not only at a line start: a definition can sit in a quote or a list item, and its
+            # label can run over a line break.
+            self._start, self._definition = 1, character == ":"
 
-    def _scheme(self, lead: str) -> None:
+    def _scheme(self, character: str, lower: str, last: str) -> None:
+        slash = character == "/" or character == "\\" and bool(self._open)  # a browser reads "\" as "/" in an attribute
+        if slash and (not last or last not in "/\\"):
+            self._slash_lead = last
+        if character == "/" and self._colon:
+            if self._colon == 2:
+                self._begin(self._lead)
+            self._colon = min(self._colon + 1, 3)
+        elif slash and last and (last == "/" or last == "\\" and self._open):
+            self._begin(self._slash_lead)  # a host with the scheme left out
+        elif character == ":" and self._letter:
+            if self._run in _COLON_SCHEMES:
+                self._begin(self._lead)
+                self._colon = 3
+            else:
+                self._colon = 1
+        else:
+            self._colon = 0
+        if self._open and lower not in _SCHEME_CHARACTERS and _written_slash(self._run, self._lead):
+            self._begin(self._lead)  # "&#47;" or "&sol;" in an attribute: the browser reads the character
+        if lower in _SCHEME_CHARACTERS:
+            if not self._run:
+                self._lead = last
+            self._run = (self._run + lower)[-16:]
+            self._letter = self._letter or lower.isalpha()
+            if self._run == "www.":
+                self._begin(self._lead)  # link finders read a host here
+        else:
+            self._run, self._letter = "", False
+
+    def _begin(self, lead: str) -> None:
+        """A URL has started; ``lead`` is the character before it."""
         if lead == "<":
             self._angle = True
-        elif self._values and lead in ("=", '"', "'"):
-            self._tagged = True  # the whole value is the URL: link finders do not start one after these characters
-        else:
-            self._plain = True
+            return
+        quoted = lead in ("\"", "'")
+        if quoted:
+            self._closers.add(lead)
+        self._closers |= self._open
+        if not quoted and not (lead == "=" and " " in self._open):
+            self._bare = True
 
 
 class StreamingRestorer:
@@ -398,8 +493,11 @@ class StreamingRestorer:
                 self._counts[atom.token] += 1
         if atom.unknown is not None:
             self._unknown.append(atom.unknown)
-        opaque = atom.token is not None or atom.unknown is not None
-        self._url.advance(_OPAQUE if opaque else raw)
+        if atom.token is not None and output is not raw:
+            self._url.restored(output)
+        else:
+            opaque = atom.token is not None or atom.unknown is not None
+            self._url.advance(_OPAQUE if opaque else raw)
         return output
 
     def _drain(self, *, final: bool, reject_incomplete: bool) -> str:
