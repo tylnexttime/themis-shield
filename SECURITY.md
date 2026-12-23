@@ -120,8 +120,9 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   tests on files built from invented values, including hostile ones, but no test split of real-looking files has
   measured what they miss. "Complete" means that every part the readers know was read, and it can be wrong: an
   independent review on 23/12/2026 found ordinary files with something that was neither read nor reported. The
-  most serious cases are fixed in 0.6.2, except in PDFs; the rest is being fixed for 0.7. Every picture holds
-  its file for a person (OCR reads the text in it, not faces, signatures or photographs). Not read: **what a PDF page draws beside its text layer** (a
+  most serious cases are fixed in 0.6.2, except in PDFs; the rest is being fixed for 0.7. Look yourself at databases
+  from which rows were deleted, text files in an old encoding, files packed inside a text file, and web pages with
+  formatting inside a name or a number. Every picture holds its file for a person (OCR reads the text in it, not faces, signatures or photographs). Not read: **what a PDF page draws beside its text layer** (a
   signature or stamp drawn as lines, text turned into outlines, a background picture; a font without a letter map
   gives wrong letters), **earlier revisions inside an incrementally saved PDF** (text "deleted" by a later save
   can still be in the file and is not checked) and **first-page thumbnails** in Office and OpenDocument files (a

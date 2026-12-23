@@ -34,10 +34,13 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
 
 - **Files (`themis vet`): some values reached the detectors in a form nobody recognises, and left that way.** An independent
   reviewer built ordinary files that showed it. Now read as a person sees them: text boxes, tables in frames and footnotes of
-  LibreOffice Writer (a phone number was glued to the words around it); dates in Excel (a date of birth was a day number) and
-  numbers stored with an exponent; names behind escapes in JSON, XML, HTML and YAML files (`\u5f20`, `&eacute;`). An Excel
-  workbook saved as "Strict Open XML" is held, because its text was not read. This shows the values to the detectors; finding
-  them is still their work: with the shipped `core` rules no rule looks for a phone number, for example.
+  LibreOffice Writer (a phone number was glued to the words around it); dates in Excel cells (a date of birth was a day number)
+  and numbers stored there with an exponent; names and passwords behind escapes in JSON, XML, HTML and YAML files (`\u5f20`,
+  `&eacute;`, a message inside a message). An Excel workbook saved as "Strict Open XML" is held, because its text was not
+  read. This shows the values to the detectors; finding them is still their work: with the shipped `core` rules no rule looks
+  for a phone number, for example.
+  A text file with escapes is now checked two to four times, so it takes longer. One person can get two placeholders when a file
+  spells the name with escapes and another does not, and an answer can then come back with `\u5f20` in place of the letter.
 
 ### Decisions
 
@@ -71,7 +74,10 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   answer in a form the display hook does not read, so names stay placeholders on the screen. Both fail on the safe side, are the
   same in 0.6.1, and are being fixed for 0.7.
 - **A PDF page with a text layer is read from that layer only.** A signature or a stamp drawn as lines, text turned into outlines,
-  or a background picture on such a page is neither read nor held. Look at a PDF yourself before you rely on its result.
+  or a background picture on such a page is neither read nor held, and a font without a letter map gives wrong letters. Look at
+  a PDF yourself before you rely on its result.
+- **Not every part that is neither read nor reported is known.** Look yourself at databases from which rows were deleted, text
+  files in an old encoding, files packed inside a text file, and web pages with formatting inside a name or a number.
 - `themis vet` blocks most files that Microsoft Word has saved: it takes a technical name inside them for a password. Fixed for 0.7.
 - Other findings of these reviews are being fixed for 0.7 and will be described there.
 

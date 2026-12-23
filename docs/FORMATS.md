@@ -17,6 +17,9 @@ cell, slide or paragraph and return a de-identified file of the same type.
 
 ## Rules every adapter keeps
 
+These are the rules the adapters are built to. An independent review on 23/12/2026 found places where rules 1, 2 and 5 are
+not kept yet; [SECURITY.md](../SECURITY.md#known-limits) says what to watch for.
+
 1. **Read everything a person could leave personal data in, not only the body.** Comments, tracked changes, headers
    and footers, speaker notes, alt text, hidden sheets and rows, cell comments, defined names, formulas, document
    properties (author, last modified by, company, title), custom properties, table and column names. A body-only
