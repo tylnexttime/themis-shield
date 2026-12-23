@@ -12,8 +12,10 @@
 # console on (below), open the Operator tab, approve the held job, then go back
 # to the chat and re-send: approval never sends anything by itself. The
 # register CLI can do the same (`themis register list`, then
-# `themis register approve <job id> --reason ROUTINE_APPROVED --identity
-# synthetic-operator-01`); its roles are assertions, not authentication.
+# `themis register show <job id>`, read it, then `themis register approve
+# <job id> --package <the hash show printed> --reason ROUTINE_APPROVED
+# --identity synthetic-operator-01`); its roles are assertions, not
+# authentication.
 #
 # This file never holds a credential: the cloud API key and the vault
 # passphrase live in environment variables whose NAMES are configured here.

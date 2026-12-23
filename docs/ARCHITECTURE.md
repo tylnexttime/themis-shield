@@ -798,11 +798,15 @@ counts it as `withheld_in_url`. The router returns that count with `unknown_toke
 `restored_tokens` in the `themis` object (the response body, or the final chunk of a stream). "Inside a URL" means
 any of these:
 
-- a run that starts with a scheme (`[a-z][a-z0-9+.-]*://`, or `data:`, `mailto:`, `javascript:`, `http:`, `https:`,
-  `ftp:`, `file:`, `ws:`, `wss:` without slashes) and ends at whitespace, `)`, `>`, `"`, `'` or the end of the text;
-- a markdown link or image target `](...)`, with balanced parentheses;
-- the value of an HTML/XML attribute named `src`, `href` or `action`, quoted or unquoted. A prefix such as
-  `xlink:href` or `data-src` counts too.
+- in running text, from a scheme (`[a-z][a-z0-9+.-]*://`, or `data:`, `mailto:`, `javascript:`, `http:`, `https:`,
+  `ftp:`, `file:`, `ws:`, `wss:` without slashes), `//` or `www.` to whitespace or the end of the next tag. A bracket or an
+  escape does not end it, because the readers of a text do not agree on them (0.6.2);
+- straight after a quotation mark: to the same mark, as in JSON, CSV and code;
+- a markdown link or image target `](...)`, and the target of a definition (`]: ...`) when it can name another host, also
+  over a quoted line break;
+- the value of an HTML/XML attribute named `src`, `href` or `action`, quoted or unquoted (a prefix such as `xlink:href` or
+  `data-src` counts too), and inside a tag also `srcset`, `imagesrcset`, `poster`, `data`, `ping`, `background` and
+  `formaction`.
 
 The decision uses only the text before the token, exactly as the cloud wrote it, so it does not depend on how a
 stream is split into chunks. A placeholder next to a URL, but not in it, is restored as before. Each string in
@@ -811,7 +815,7 @@ function still refuses invalid JSON, colliding keys and unknown tokens, and does
 will do.
 
 Restoration is otherwise still lexical. A placeholder in a command, in code, in a tool argument that is not a URL,
-or in any other non-URL context (a relative path outside the forms above, `srcset`, `formaction`, CSS `url(...)`, a
-URL the client builds from parts) is restored to the real value. So a client that executes the reply, or builds a
+or in any other non-URL context (a relative path outside the forms above, a bare domain such as `example.com/?q=`, an
+address inside a `<style>` or `<script>` block, a URL the client builds from parts) is restored to the real value. So a client that executes the reply, or builds a
 request from it, can still send the value onwards. The rule also errs on the cautious side: prose shaped like an
 attribute (`action = ⟦P:...⟧`) or an unclosed `](` is withheld.

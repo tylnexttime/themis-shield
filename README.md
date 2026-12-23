@@ -19,7 +19,7 @@ then does one of three things:
 > advises. Justitia wears a blindfold; Themis doesn't, and that's the point. The gate is the one part that has to see
 > everything. The cloud is the part that ends up blindfolded.
 
-**Status: 0.6.1 (15/12/2026), preview.** `themis --version` prints **0.6.1**.
+**Status: 0.6.2 (23/12/2026), preview, a security release.** `themis --version` prints **0.6.2**.
 0.5.0 failed its fresh split (split H); 0.6 adds file reading
 (`themis vet`, `themis extract`) and an opt-in Qwen4 finder pair, neither evaluated on a fresh split. What comes next,
 and how it will be tested: [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -392,13 +392,13 @@ blocked (`not enough memory: free VRAM below model budget`).
 **1. Install.** Clone into a short path (for example `C:\themis-shield`). The `--branch` below is the release tag.
 
 ```powershell
-git clone --branch v0.6.1 https://github.com/tylnexttime/themis-shield C:\themis-shield
+git clone --branch v0.6.2 https://github.com/tylnexttime/themis-shield C:\themis-shield
 cd C:\themis-shield
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,tracer]"   # tracer = PII-Tracer (torch, transformers)
 .\.venv\Scripts\python.exe -m pip install -e ".[ocr]"          # optional: PDFs and text inside pictures
 .\.venv\Scripts\python.exe -m pytest                             # offline test suite, about six minutes
-.\.venv\Scripts\themis.exe --version                            # 0.6.1
+.\.venv\Scripts\themis.exe --version                            # 0.6.2
 ```
 
 Every command here calls the venv's programs by path. If you activate the venv first (`.\.venv\Scripts\Activate.ps1`),
@@ -650,7 +650,9 @@ your Claude credentials; the hooks talk only to the local gate.
 
 - **Deploy** through [managed settings](https://code.claude.com/docs/en/managed-settings) with
   `allowManagedHooksOnly`. [`examples/claude-code-managed-settings.example.json`](examples/claude-code-managed-settings.example.json)
-  shows the shape. It sets `"onFailure": "block"` (Claude Code 2.1.295 or later): hooks fail *open* without it.
+  shows the shape. It sets `"onFailure": "block"`: hooks fail *open* without it. It also stops Claude Code from adding a
+  file named with `@` to a prompt, which no hook would see, and needs Claude Code 2.1.348 or later. What the hooks cannot
+  see even then: [SECURITY.md](SECURITY.md#known-limits).
 - **Hooks need a running `themis serve`** and its gate token, on the default port 8742 (the hooks always call
   `http://127.0.0.1:8742` and do not follow `--port`), started by the same Windows user that runs Claude Code (the
   hook reads `gate-token` from that user's `%LOCALAPPDATA%\themis-shield`). In the managed settings, replace `python`

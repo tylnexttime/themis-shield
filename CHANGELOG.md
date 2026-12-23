@@ -2,6 +2,63 @@
 
 All notable changes to themis-shield. Dates are day-first (DD/MM/YYYY).
 
+## 0.6.2 (23/12/2026)
+
+A security release. Reviews of 0.6.1 on invented data found ways for text to leave unchecked, and for a decision to cover
+something other than what the person read. **If you use the Claude Code hooks, tools, the Operator page or `themis vet`,
+update.** The detectors find the same as in 0.6.1.
+
+**Before you update:** put the new example managed settings in place first
+([`examples/claude-code-managed-settings.example.json`](examples/claude-code-managed-settings.example.json)); they need
+Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Decisions").
+
+### What could leave unchecked
+
+- **Claude Code: a file named with `@`** was added to the prompt without any hook seeing it. The hook now refuses a prompt
+  that may name a file, unless `CLAUDE_CODE_DISABLE_FILE_MENTIONS` is set, as the example does. It also refuses attachments
+  and fields it does not know. Words such as `@dataclass` are refused too when the setting is missing.
+- **Claude Code: a refused or unchecked tool result still reached the model.** "Block" leaves the original in front of it.
+  Every such result is now replaced, whatever arrived and whatever went wrong, and the turn ends. A long file, which Claude
+  Code cuts, went through unchecked; its first part is now checked and delivered.
+- **Claude Code: a file is read from its first line.** Read from the second line, a number went out without the column
+  heading that says it is personal. A denied read no longer tells whether a path exists.
+- **Data inside a tool definition is read.** Objects, lists and numbers in `enum` and `const`, and numeric bounds, were
+  neither checked nor shown to the Operator; nor were numbers in a tool call's arguments. (Tools are off by default.)
+- **An original is not put back inside a web address,** in more ways of writing one: with brackets, quotes or escapes in it,
+  in a definition, over quoted lines, without `https:`, and in more attributes of an HTML tag. A program that shows pictures in
+  an answer could have sent it on.
+- **`themis vet`: a person's exclusion always holds.** A document someone had excluded was released when the gate would release
+  it by itself in the next run: its pictures had been decided, a detector found less, or the file was edited or had another
+  number. If an exclusion does not match exactly, the documents it may mean are held (`ASK:exclusion-not-applied`).
+
+### Decisions
+
+- **A decision names the text that was read.** Approve, "Not personal", "Replace it" and undo carry the hash the review showed.
+  Without it, or if the package changed since, the answer is `PACKAGE_NOT_SHOWN` (409) and nothing is recorded. **Scripts must
+  change:** `/api/operator/{job}/approve` needs `manifest_hash`, and `themis register approve` needs `--package HASH`, which
+  `themis register show` prints.
+- **One approval is one send.** It is used up before the first byte leaves. A stopped answer closes its job; the same request
+  sent again is a new job with its own approval. An unused approval can be withdrawn (a button on Jobs). Approvals that were
+  sent on before the update count as used.
+- **A handover package needs a current approval for exactly that package,** when it is built and when it is downloaded. Only the
+  page checked this before. It can be built only before the job is sent.
+
+### The last check, the vault, and long texts
+
+- **The last check before sending is stricter:** it also compares without invisible characters, in one Unicode form and with
+  escapes undone. A refusal says so (`KNOWN_VALUE_IN_TEXT`) and what to do.
+- **The cloud key never reaches the capture file.** A request whose text held the key was refused only after it was written there.
+- **Expired originals are deleted** from the vault at start and every hour, and a Claude Code session's when it stops. Before,
+  a restart left them in the encrypted file. A `themis vet` codebook is never deleted.
+- **A long text built to be slow no longer stops the gate.** Five text scans and restoration took time that grew with the
+  square of the text. They now give the same results in seconds.
+
+### Known, and not in this release
+
+- A name found in a text can still leave in another written form, for example in a file name. See SECURITY.md, "Known limits".
+  It changes detection, so it is measured first and planned for 0.7.
+- Other findings of the same reviews, none of them High, are being fixed for 0.7 and will be described there.
+
 ## 0.6.1 (15/12/2026)
 
 The local interface, the read-only sources it needs, and refusals that say what to do. Nothing changes in what is

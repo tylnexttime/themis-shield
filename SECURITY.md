@@ -1,6 +1,6 @@
 # Security policy
 
-themis-shield 0.6.1 is a **preview**. It is meant for rehearsals on
+themis-shield 0.6.2 is a **preview**. It is meant for rehearsals on
 **synthetic data only**: the gate refuses to start unless
 `[gate] synthetic_only = true`, and that switch is an attestation you make,
 not a detector. Do not put real personal information through it.
@@ -124,15 +124,29 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   picture of text that is read). An XFA PDF form is held, not read. Parts of an Office package that no adapter reads
   are read as plain text without their structure, so a value there is checked but its address is coarse. The chat
   path still takes text only.
+- **A found value in another written form can leave in clear.** The gate replaces a name it found, and its parts, where they
+  stand as words. A form that joins or changes them (`Mara_Quinlan.pdf`, `MaraQuinlan`, `mquinlan`, the name without its
+  accents) is replaced only if a finder lists that form itself. The same holds for a number in another grouping and a date
+  of birth in another format. **What to do:** look for file names, account names and paths when you review a job.
+- **The Claude Code hooks do not see everything Claude Code sends.** According to its documentation no hook sees the content
+  of CLAUDE.md and rules files, the text behind a slash command or a skill, the git status, the history of a resumed session
+  or the input of a compaction. The gate's hook refuses a file named with `@` and an attachment (0.6.2), but only with the
+  example managed settings and Claude Code 2.1.348 or later does it get what it needs to know. If Python cannot start, or the
+  hook runs into its time limit, Claude Code keeps the original tool result and sends it. Only the first part of a long file
+  can be read. **What to do:** use the example settings, keep personal data out of those files, and do not treat the hooks as
+  the only control.
 - **Markings written with look-alike letters.** Marking detection reads the
   text and its NFKC form. NFKC does not fold letters from other scripts, so a
   marking that uses one (a Cyrillic Е inside `RESTRICTED`) is not recognised:
   the document is classified as unmarked and routed as such. Only the
   personal-data decision then stands between it and the cloud.
 - **Restoration is lexical outside URLs.** A placeholder that the cloud reply
-  writes inside a URL (a scheme run such as `https://...`, a markdown link or
-  image target, or an HTML `src`/`href`/`action` value) is left as the
-  placeholder and counted as `withheld_in_url` in the `themis` report. Every
+  writes inside a web address (a markdown link, image or definition, an address
+  in the text, or an attribute of an HTML tag that holds one) is left as the
+  placeholder and counted as `withheld_in_url` in the `themis` report. Not
+  covered: an address without `https://`, `//` or `www.`
+  (`example.com/?q=...`), addresses inside `<style>` or `<script>` blocks, and
+  an address a program builds from parts of the answer. Every
   other placeholder it issued is put back wherever the reply writes it,
   without looking at the context. A placeholder in a command, in code, in a
   tool-call argument that is not a URL, or in any other non-URL context is

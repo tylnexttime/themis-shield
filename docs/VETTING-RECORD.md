@@ -106,7 +106,9 @@ ready-made `resolutions_template`, from `local-only/operator-only-record.json`:
                      "by_role": "data custodian", "note": "names are fictional characters"}}}
 ```
 
-`resolution` is `release` (the document is de-identified and included) or `exclude`. Run `themis vet` again with
+`resolution` is `release` (the document is de-identified and included) or `exclude`. An exclusion always keeps its
+document out, also when nothing else holds it any more; if it does not match the release exactly, every document it may
+mean is held (`ASK:exclusion-not-applied`) until the entry is corrected. Run `themis vet` again with
 `--resolutions` into a new output folder and a new codebook file. The note is checked like the rest of the record, so
 it must not contain the values it is about.
 
