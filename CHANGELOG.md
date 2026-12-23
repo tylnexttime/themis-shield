@@ -59,6 +59,10 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
 
 - A name found in a text can still leave in another written form, for example in a file name. See SECURITY.md, "Known limits".
   It changes detection, so it is measured first and planned for 0.7.
+- **With current Claude Code (seen with 2.1.355) a session holds one prompt.** Claude Code reports a stop after every answer, and the
+  gate takes that for the end of the session: the next prompt is refused, so start a new session for it. It also sends the
+  answer in a form the display hook does not read, so names stay placeholders on the screen. Both fail on the safe side, are the
+  same in 0.6.1, and are being fixed for 0.7.
 - Other findings of the same reviews, none of them High, are being fixed for 0.7 and will be described there.
 
 ## 0.6.1 (15/12/2026)
