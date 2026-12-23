@@ -197,12 +197,13 @@ Read this section before you rely on anything above.
   more often, not less. Keep free text about people on a local-only path. See SECURITY.md, "Known limits".
 
 - **Files (new in 0.6, `themis vet` and `themis extract` only) are not evaluated on any split.** The file adapters
-  read Word, Excel, PowerPoint, OpenDocument, CSV, JSON, XML, SQLite, Power BI, PDF and pictures, and every part
-  they cannot read holds the file for a person; they are covered by tests on files built from invented values, not by
-  a measured test set. The chat path still takes text only. Every picture is held (OCR reads text, not faces or
-  signatures). Not read, and so not checked: earlier revisions kept inside a PDF (an edit saved as an incremental
+  read Word, Excel, PowerPoint, OpenDocument, CSV, JSON, XML, SQLite, Power BI, PDF and pictures. A part they know
+  they cannot read holds the file for a person, but they do not know every such part; they are covered by tests on files
+  built from invented values, not by a measured test set. The chat path still takes text only. Every picture is held (OCR
+  reads text, not faces or signatures). Not read, and so not checked: what a PDF page draws beside its text layer (a
+  signature, text turned into outlines), earlier revisions kept inside a PDF (an edit saved as an incremental
   update leaves the old text in the file), and thumbnails of the first page that Office and OpenDocument files may
-  carry. See [docs/FORMATS.md](docs/FORMATS.md).
+  carry. See [docs/FORMATS.md](docs/FORMATS.md) and [SECURITY.md](SECURITY.md#known-limits).
 
 - **It is not cleared for real personal data.** themis-shield refuses to start unless `[gate] synthetic_only = true`.
   That is a switch you set deliberately, not a detector. Everything published here was measured on synthetic text

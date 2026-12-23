@@ -118,8 +118,12 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   figures as a reason to try the opt-in build on your own sample, not as a measured guarantee.
 - **Files (0.6, `themis vet` and `themis extract`) are tested, not evaluated.** The file adapters are covered by
   tests on files built from invented values, including hostile ones, but no test split of real-looking files has
-  measured what they miss. Every picture holds its file for a person (OCR reads the text in it, not faces, signatures
-  or photographs). Not read: **earlier revisions inside an incrementally saved PDF** (text "deleted" by a later save
+  measured what they miss. "Complete" means that every part the readers know was read, and it can be wrong: an
+  independent review on 23/12/2026 found ordinary files with something that was neither read nor reported. The
+  most serious cases are fixed in 0.6.2, except in PDFs; the rest is being fixed for 0.7. Every picture holds
+  its file for a person (OCR reads the text in it, not faces, signatures or photographs). Not read: **what a PDF page draws beside its text layer** (a
+  signature or stamp drawn as lines, text turned into outlines, a background picture; a font without a letter map
+  gives wrong letters), **earlier revisions inside an incrementally saved PDF** (text "deleted" by a later save
   can still be in the file and is not checked) and **first-page thumbnails** in Office and OpenDocument files (a
   picture of text that is read). An XFA PDF form is held, not read. Parts of an Office package that no adapter reads
   are read as plain text without their structure, so a value there is checked but its address is coarse. The chat

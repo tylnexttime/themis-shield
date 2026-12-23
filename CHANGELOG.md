@@ -32,6 +32,13 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   the excluded content is not at the number the entry names, every document that no person released is held
   (`ASK:exclusion-not-applied`) until the entry is corrected.
 
+- **Files (`themis vet`): some values reached the detectors in a form nobody recognises, and left that way.** An independent
+  reviewer built ordinary files that showed it. Now read as a person sees them: text boxes, tables in frames and footnotes of
+  LibreOffice Writer (a phone number was glued to the words around it); dates in Excel (a date of birth was a day number) and
+  numbers stored with an exponent; names behind escapes in JSON, XML, HTML and YAML files (`\u5f20`, `&eacute;`). An Excel
+  workbook saved as "Strict Open XML" is held, because its text was not read. This shows the values to the detectors; finding
+  them is still their work: with the shipped `core` rules no rule looks for a phone number, for example.
+
 ### Decisions
 
 - **A decision names the text that was read.** Approve, "Not personal", "Replace it" and undo carry the hash the review showed.
@@ -63,7 +70,10 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   gate takes that for the end of the session: the next prompt is refused, so start a new session for it. It also sends the
   answer in a form the display hook does not read, so names stay placeholders on the screen. Both fail on the safe side, are the
   same in 0.6.1, and are being fixed for 0.7.
-- Other findings of the same reviews, none of them High, are being fixed for 0.7 and will be described there.
+- **A PDF page with a text layer is read from that layer only.** A signature or a stamp drawn as lines, text turned into outlines,
+  or a background picture on such a page is neither read nor held. Look at a PDF yourself before you rely on its result.
+- `themis vet` blocks most files that Microsoft Word has saved: it takes a technical name inside them for a password. Fixed for 0.7.
+- Other findings of these reviews are being fixed for 0.7 and will be described there.
 
 ## 0.6.1 (15/12/2026)
 
