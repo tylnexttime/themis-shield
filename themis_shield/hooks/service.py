@@ -30,7 +30,8 @@ from themis_shield.routing import Route, route_request
 from themis_shield.types import Decision, Label
 
 from .protocol import (
-    DEFAULT_TOOLS, EXECUTABLE_TOOLS, LOCAL_MESSAGE, OUTPUT_TOOLS, UNCHECKED_SESSION_MESSAGE,
+    DEFAULT_TOOLS, EXECUTABLE_TOOLS, LOCAL_MESSAGE, OUTPUT_TOOLS, PARTIAL_READ_MESSAGE,
+    UNCHECKED_SESSION_MESSAGE,
     bounded, prompt_block, session_id, tool_deny, tool_input, tool_output, tool_withheld,
 )
 
@@ -503,6 +504,8 @@ class HookService:
                 restored = self._restore_input(identifier, state, value)
                 tool_input(tool, restored)
                 if tool == "Read":
+                    if restored.get("offset", 1) != 1:
+                        return tool_deny(PARTIAL_READ_MESSAGE)
                     self._file(self._path(restored["file_path"]))
                 else:
                     scope = restored.get("path")
@@ -551,6 +554,8 @@ class HookService:
             except ValueError:
                 state.unchecked = True
                 raise
+            if tool == "Read" and value["file"]["startLine"] != 1:
+                return tool_withheld(tool, PARTIAL_READ_MESSAGE)
             for item in self._strings(value):
                 if route_request(
                     detect_markings(item), self.router.use_case,

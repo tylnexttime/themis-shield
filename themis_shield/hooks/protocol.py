@@ -45,6 +45,10 @@ UNCHECKED_OUTPUT_MESSAGE = (
     "The gate did not check this tool result, so this turn stops. Check that the gate is running (themis serve, "
     "port 8742), then start a new Claude Code session."
 )
+PARTIAL_READ_MESSAGE = (
+    "The gate reads a file from its first line: a value can be personal because of a heading or a sentence before it. "
+    "Read the file without an offset. If it is too long for one read, ask the person to split it into smaller files."
+)
 UNCHECKED_SESSION_MESSAGE = (
     "Prompt blocked: this session holds a tool result the gate did not check. Start a new Claude Code session."
 )
