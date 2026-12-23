@@ -79,7 +79,8 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   a PDF yourself before you rely on its result.
 - **Not every part that is neither read nor reported is known.** Look yourself at databases from which rows were deleted, text
   files in an old encoding, files packed inside a text file, and web pages with formatting inside a name or a number.
-- `themis vet` blocks most files that Microsoft Word has saved: it takes a technical name inside them for a password. Fixed for 0.7.
+- `themis vet` blocks nearly every file saved by Microsoft Word, and many from Excel and PowerPoint: it takes technical names inside
+  them for a password, and nobody can release a blocked file. The same in 0.6.0 and 0.6.1; being fixed for 0.7.
 - Other findings of these reviews are being fixed for 0.7 and will be described there.
 
 ## 0.6.1 (15/12/2026)
