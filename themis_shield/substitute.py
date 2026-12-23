@@ -23,6 +23,7 @@ from .types import Finding, Label, Span
 
 
 MAX_RESUBSTITUTION_ROUNDS = 3
+SHORTEST_ADDED_FORM = 4  # letters and digits a value needs for the added readings of the exact-value check
 # Explicit and frozen: sensitive > identifier > contact > address > person
 # > quasi-identifier > date. Equal strengths use label lexical order.
 CATEGORY_STRENGTH = {
@@ -221,8 +222,11 @@ class KnownOriginals:
                 for gap in ("", " "):
                     canonical.add(canonical_form(text, gap))
                     decoded.add(canonical_form(unescaped, gap))
-        for forms in (plain, canonical, decoded):
-            forms.discard("")
+        plain.discard("")
+        # A short form is part of ordinary words, and the readings above can make one out of a longer value ("A" and a
+        # written line break become "a", which every text holds). Such a value keeps the present comparison only.
+        for forms in (canonical, decoded):
+            forms.difference_update([form for form in forms if sum(map(str.isalnum, form)) < SHORTEST_ADDED_FORM])
         self._plain, self._canonical, self._decoded = tuple(plain), tuple(canonical), tuple(decoded)
         # What a text with nothing unusual in it still needs beside the present comparison: usually nothing.
         self._moved, self._decoded_moved = tuple(canonical - plain), tuple(decoded - canonical)

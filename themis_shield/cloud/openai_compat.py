@@ -36,7 +36,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from ..detectors.markings import MarkingClass, marking_policy
-from ..substitute import KnownOriginals
+from ..substitute import KnownOriginals, OriginalLeakError
 
 
 JOB_ID = re.compile(r"JOB-[0-9]{4}-[0-9]{4}")
@@ -48,6 +48,15 @@ class CloudFailure(RuntimeError):
     def __init__(self, code: str):
         self.code = code
         super().__init__(code)
+
+
+class KnownValueInText(CloudFailure, OriginalLeakError):
+    """A known original is still in a package, as it was or written another way: a reason a person can act on."""
+
+    status = 200
+
+    def __init__(self):
+        super().__init__("KNOWN_VALUE_IN_TEXT")
 
 
 def canonical(value: object) -> bytes:
@@ -122,8 +131,11 @@ def verify_json(
     ``originals`` may be prepared (``KnownOriginals``) when many texts are checked against the same values.
     """
     known = originals if isinstance(originals, KnownOriginals) else KnownOriginals(originals)
-    known.check_plain(raw.decode("utf-8"))
-    known.check(*decoded_leaves(raw, decode_arguments=decode_arguments))
+    try:
+        known.check_plain(raw.decode("utf-8"))
+        known.check(*decoded_leaves(raw, decode_arguments=decode_arguments))
+    except OriginalLeakError:
+        raise KnownValueInText from None
     return True
 
 
@@ -312,6 +324,8 @@ class CloudStream:
                 raise CloudFailure("CLOUD_TRANSPORT") from None
             try:
                 chunks = [self._release(clean) for clean in self.reply.message(bytes(raw))]
+            except OriginalLeakError:
+                raise CloudFailure("CLOUD_PROTOCOL") from None
             except CloudFailure:
                 raise
             except Exception:
@@ -344,6 +358,8 @@ class CloudStream:
                     clean, ended = self.reply.event(text)
                     done = done or ended
                     return None if clean is None else self._release(clean)
+                except OriginalLeakError:
+                    raise CloudFailure("CLOUD_PROTOCOL") from None
                 except CloudFailure:
                     raise
                 except Exception:
@@ -400,6 +416,8 @@ class CloudStream:
                 verify_json(canonical(clean), self.known, decode_arguments=False)
                 self.capture.append({"kind": "answer-tokenised", "chunk": clean})
                 return clean
+            except OriginalLeakError:
+                raise CloudFailure("CLOUD_PROTOCOL") from None
             except CloudFailure:
                 raise
             except Exception:
@@ -490,6 +508,8 @@ class CloudClient:
                 # The last exact-value check is on the bytes that leave, the top-level system text included.
                 verify_json(native.body, outbound.originals)
                 sent, reply = native.body, MessagesReply(native.stream)
+        except OriginalLeakError:
+            raise CloudFailure("CLOUD_RELEASE_LOCK") from None
         except CloudFailure:
             raise
         except Exception:

@@ -131,13 +131,13 @@ def test_whatever_the_present_comparison_refuses_is_still_refused():
 def test_an_original_left_in_escaped_text_is_always_refused():
     rng = random.Random(2308)
     compared = 0
-    for _ in range(4000):
+    for _ in range(8000):
         text = "".join(rng.choices(ALPHABET, k=rng.randint(3, 24)))
         start = rng.randrange(len(text))
-        original = text[start:start + rng.randint(2, 8)]
+        original = text[start:start + rng.randint(4, 12)]
         wanted = canonical_form(original)
-        if not wanted or wanted not in canonical_form(text):
-            continue  # the cut took a letter from its combining mark: another value
+        if wanted not in canonical_form(text) or sum(map(str.isalnum, wanted)) < 4:
+            continue  # the cut took a letter from its combining mark, or it is too short for the added readings
         compared += 1
         with pytest.raises(OriginalLeakError):
             verify_no_originals(escape_literals(text), [original])

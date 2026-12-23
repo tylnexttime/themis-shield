@@ -29,6 +29,9 @@ FIXED = {
     "POLICY_BLOCK": "The technical policy blocked release.",
     "CANONICAL_HISTORY_NEEDS_REASSESSMENT": "Previously tokenised history needs a fresh assessment.",
     "PII_IN_PROTOCOL_FIELD": "Personal information was found in a protocol field that cannot be rewritten.",
+    "KNOWN_VALUE_IN_TEXT": (
+        "A value found earlier in this conversation is still in the text, as it was or in another form."
+    ),
     "TOOL_PROTOCOL": "The returned tool-call protocol is invalid.",
     "CLOUD_INCOMPLETE": "The cloud answer did not complete successfully.",
     "TOOL_NOT_ALLOWED": "The returned tool is not authorised.",
@@ -376,6 +379,10 @@ NEXT_STEPS = {
     "CANONICAL_HISTORY_NEEDS_REASSESSMENT": (
         "Start a new conversation and send the text there: an earlier message in this one now needs a check it "
         "cannot get."
+    ),
+    "KNOWN_VALUE_IN_TEXT": (
+        "Remove that value from the text, or start a new conversation without it: what is in this one already stays in "
+        "it. A short name can be part of another word; write it out in full."
     ),
     "PII_IN_PROTOCOL_FIELD": (
         "Remove the personal detail from that field (a field such as a tool name the gate cannot rewrite), or choose "
