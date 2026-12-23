@@ -46,6 +46,10 @@ PARTIAL_READ_MESSAGE = (
     "The gate reads a file from its first line: a value can be personal because of a heading or a sentence before it. "
     "Read the file without an offset. If it is too long for one read, ask the person to split it into smaller files."
 )
+KNOWN_VALUE_MESSAGE = (
+    "KNOWN_VALUE_IN_TEXT: a value the gate has already replaced in this session is still in this text, in another form "
+    "that the gate cannot replace. Remove it from the text or the file, or start a new Claude Code session without it."
+)
 UNCHECKED_SESSION_MESSAGE = (
     "Prompt blocked: this session holds a tool result the gate did not check. Start a new Claude Code session."
 )

@@ -27,10 +27,11 @@ from themis_shield.register.client import JobStatus as S
 from themis_shield.register.models import JobIntake, canonical_json
 from themis_shield.restore import restore_text
 from themis_shield.routing import Route, route_request
+from themis_shield.substitute import OriginalLeakError
 from themis_shield.types import Decision, Label
 
 from .protocol import (
-    DEFAULT_TOOLS, EXECUTABLE_TOOLS, LOCAL_MESSAGE, OUTPUT_TOOLS, PARTIAL_READ_MESSAGE,
+    DEFAULT_TOOLS, EXECUTABLE_TOOLS, KNOWN_VALUE_MESSAGE, LOCAL_MESSAGE, OUTPUT_TOOLS, PARTIAL_READ_MESSAGE,
     UNCHECKED_SESSION_MESSAGE,
     bounded, prompt_block, session_id, tool_deny, tool_input, tool_output, tool_withheld,
 )
@@ -332,9 +333,12 @@ class HookService:
                 return prompt_block(LOCAL_MESSAGE)
             if state.unchecked:
                 return prompt_block(UNCHECKED_SESSION_MESSAGE)
-            clean_value, counts, decision, timings = self._protect(
-                identifier, state, {"prompt": prompt},
-            )
+            try:
+                clean_value, counts, decision, timings = self._protect(
+                    identifier, state, {"prompt": prompt},
+                )
+            except OriginalLeakError:
+                return prompt_block(KNOWN_VALUE_MESSAGE)
             clean = clean_value["prompt"]
             if counts:
                 path = self._draft(identifier, state, clean)
@@ -569,7 +573,10 @@ class HookService:
                         "gate_refuse", state.active_job, now=self.router.clock(),
                     )
                     return tool_withheld(tool, LOCAL_MESSAGE)
-            clean, _, _, _ = self._protect(identifier, state, value)
+            try:
+                clean, _, _, _ = self._protect(identifier, state, value)
+            except OriginalLeakError:
+                return tool_withheld(tool, KNOWN_VALUE_MESSAGE)
             if state.last_sweep is not None and state.last_sweep.hits:
                 # Tool output has no per-call human check: a known miss in it stops the job.
                 self.router._register_call(

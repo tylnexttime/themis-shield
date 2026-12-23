@@ -250,6 +250,20 @@ def test_candidate_tools_without_output_profile_are_denied(live, tool):
     assert "output profile" in response["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+def test_a_known_value_in_another_form_is_refused_with_its_reason(live):
+    issue_name(live)
+    text = '{"by":"Mara\\tLindahl"}'
+    code, refused, _ = cli(live, "UserPromptSubmit", prompt=text)
+    assert code == 0 and refused["decision"] == "block" and refused["reason"].startswith("KNOWN_VALUE_IN_TEXT")
+    code, replaced, _ = cli(live, "PostToolUse", tool_name="Read",
+                            tool_response=read_response(live.workspace / "clean.txt", text))
+    assert code == 0 and replaced["reason"].startswith("KNOWN_VALUE_IN_TEXT") and replaced["continue"] is False
+    assert replaced["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"] == WITHHELD
+    assert "Lindahl" not in json.dumps([refused, replaced])
+    code, allowed, _ = cli(live, "UserPromptSubmit", prompt="What is a retention schedule?")
+    assert code == 0 and allowed == {}
+
+
 def test_tool_output_deidentified_in_its_own_shape(live):
     token = issue_name(live)
     assert token.startswith("⟦P:")
