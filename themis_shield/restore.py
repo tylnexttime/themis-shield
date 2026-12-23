@@ -38,7 +38,7 @@ _SCHEME_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789+.-")
 _COLON_SCHEMES = frozenset({
     "data", "mailto", "javascript", "http", "https", "ftp", "file", "ws", "wss",
 })
-_URL_STOPS = frozenset(")>\"'")
+_SPACES = frozenset(" \t\n\r\f\v")  # what ends a link target; a no-break or other Unicode space is part of it
 _URL_ATTRIBUTES = frozenset({"src", "href", "action"})
 _OPAQUE = "\0"  # how a whole token advances the URL context: never a stop or scheme character
 
@@ -214,29 +214,45 @@ class _UrlContext:
     """Whether the next character of the cloud text sits inside a URL.
 
     Left context only, advanced with every consumed raw character in order, so
-    the answer never depends on how the text was split into chunks. Inside: a
-    run from a scheme (``x://`` or a colon scheme) to whitespace, ``)``, ``>``,
-    a quote or the end; a markdown ``](...)`` target (balanced parentheses);
-    a ``src=``/``href=``/``action=`` attribute value.
+    the answer never depends on how the text was split into chunks.
+
+    A URL starts at a scheme (``x://`` or a colon scheme), at a markdown target
+    (``](``) or at a reference definition (``]:``). It ends at whitespace; when it
+    is written in ``<...>``, at whitespace after the closing ``>``; and always at
+    a line break. A bracket, a quote or an escape does not end it: each can be
+    part of a target, and the readers of the text do not agree on when. Also
+    inside: everything up to the bracket that balances ``](``, and the value of a
+    ``src=``/``href=``/``action=`` attribute; a URL that is such a value ends with
+    its tag. Where the end is in doubt the answer is inside.
     """
 
-    __slots__ = ("_url", "_run", "_letter", "_colon", "_target", "_last",
-                 "_name", "_named", "_attribute")
+    __slots__ = ("_plain", "_angle", "_tagged", "_start", "_run", "_letter", "_lead", "_colon", "_target", "_last",
+                 "_name", "_named", "_equals", "_values")
 
     def __init__(self) -> None:
-        self._url = False       # in a bare scheme run
+        self._plain = False     # in a URL that whitespace ends
+        self._angle = False     # in a URL written in <...>
+        self._tagged = False    # in a URL that is an attribute's value
+        self._start = 0         # 1 after "](" or "]:", before the target's first character; 2 after a line break too
         self._run = ""          # trailing scheme-character run (lower case, last 16)
         self._letter = False    # that run contains a letter
+        self._lead = ""         # the character before that run
         self._colon = 0         # 1 after "scheme:", 2 after "scheme:/"
         self._target = 0        # markdown target parenthesis depth
         self._last = ""
         self._name = ""         # trailing attribute-name word (lower case, last 8)
         self._named = False     # an attribute name, then only whitespace so far
-        self._attribute = ""    # "=" awaiting value, a quote, " " unquoted, "" none
+        self._equals = False    # after an attribute's "=", before its value
+        # The attribute values that may be open: a quote, or " " for one without quotes. Several at once, because a
+        # value can hold text that reads as an attribute itself, and which of them is real shows only later.
+        self._values: set[str] = set()
 
     @property
     def inside(self) -> bool:
-        return self._url or self._target > 0 or bool(self._attribute)
+        return (
+            self._plain or self._angle or self._tagged or self._start > 0
+            or self._target > 0 or self._equals or bool(self._values)
+        )
 
     def advance(self, raw: str) -> None:
         for character in raw:
@@ -244,51 +260,87 @@ class _UrlContext:
 
     def _character(self, character: str) -> None:
         lower = character.lower() if character.isascii() else character
-        space = character.isspace()
+        space = character in _SPACES
+        last, self._last = self._last, character
         if self._target:
             self._target += {"(": 1, ")": -1}.get(character, 0)
-        elif character == "(" and self._last == "]":
+        elif character == "(" and last == "]":
             self._target = 1
-        self._last = character
 
-        state = self._attribute
-        if state == "=":
-            if character in "\"'":
-                self._attribute = character
-            elif not space:
-                self._attribute = "" if character == ">" else " "
-        elif state in ("\"", "'"):
-            if character == state:
-                self._attribute = ""
-        elif state == " ":
-            if space or character == ">":
-                self._attribute = ""
+        if character in "\"'":
+            self._values.discard(character)
+        elif space or character == ">":
+            self._values.discard(" ")
+        if self._equals and not character.isspace():
+            self._equals = False
+            if character != ">":
+                self._values.add(character if character in "\"'" else " ")
         elif character == "=" and (self._named or self._name in _URL_ATTRIBUTES):
-            self._attribute = "="
+            self._equals = True
         if lower.isascii() and (lower.isalnum() or lower == "_"):
             self._name, self._named = (self._name + lower)[-8:], False
         else:
-            self._named = space and (self._named or self._name in _URL_ATTRIBUTES)
+            self._named = character.isspace() and (self._named or self._name in _URL_ATTRIBUTES)
             self._name = ""
 
-        if self._url and (space or character in _URL_STOPS):
-            self._url = False
+        self._end(character, last, space)
+        self._begin(character, last, space)
+
         if character == "/" and self._colon == 2:
-            self._url, self._colon = True, 0
+            self._scheme()
+            self._colon = 0
         elif character == "/" and self._colon == 1:
             self._colon = 2
         elif character == ":" and self._letter:
             if self._run in _COLON_SCHEMES:
-                self._url, self._colon = True, 0
+                self._scheme()
+                self._colon = 0
             else:
                 self._colon = 1
         else:
             self._colon = 0
         if lower in _SCHEME_CHARACTERS:
+            if not self._run:
+                self._lead = last
             self._run = (self._run + lower)[-16:]
             self._letter = self._letter or lower.isalpha()
         else:
             self._run, self._letter = "", False
+
+    def _end(self, character: str, last: str, space: bool) -> None:
+        if space:
+            self._plain = False
+            if character in "\r\n":
+                self._angle = False
+        elif character == ">" and self._angle and last != "\\":
+            self._angle, self._plain = False, True
+        if (space or character == ">") and not self._equals and not self._values:
+            self._tagged = False
+
+    def _begin(self, character: str, last: str, space: bool) -> None:
+        """The target of ``](`` or ``]:``: whitespace, with at most one line break, may come before it.
+
+        ``]:`` counts wherever it stands, not only at a line start: a definition can sit in a quote or a list item, and
+        its label can run over a line break.
+        """
+        if self._start and not space:
+            self._start = 0
+            if character == "<":
+                self._angle = True
+            else:
+                self._plain = True
+        elif self._start and character in "\r\n" and last + character != "\r\n":
+            self._start = (self._start + 1) % 3
+        if last == "]" and character in "(:":
+            self._start = 1
+
+    def _scheme(self) -> None:
+        if self._lead == "<":
+            self._angle = True
+        elif self._values and self._lead in ("=", '"', "'"):
+            self._tagged = True  # the whole value is the URL: link finders do not start one after these characters
+        else:
+            self._plain = True
 
 
 class StreamingRestorer:
