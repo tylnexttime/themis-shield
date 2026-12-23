@@ -23,7 +23,7 @@ from themis_shield.runtime.modes import select
 from themis_shield.runtime.resources import ResourceSnapshot
 from themis_shield.web.app import create_app
 
-from router_fakes import NOW, harness, request
+from router_fakes import NOW, ReadingClient, harness, request
 from test_sqlite_register import intake
 from test_runtime import FakeTarget
 
@@ -163,7 +163,7 @@ def test_contract_endpoints_and_one_use_launcher(tmp_path, monkeypatch):
             launcher_code="synthetic-one-use-code",
         )
         transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
-        async with httpx.AsyncClient(
+        async with ReadingClient(
             transport=transport, base_url="http://127.0.0.1:8742",
         ) as client:
             first = await client.get("/?t=synthetic-one-use-code")

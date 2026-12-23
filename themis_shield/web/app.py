@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from themis_shield import app_services as services
 from themis_shield import review as reviews
 from themis_shield.cloud.openai_compat import canonical, strict_json
+from themis_shield.register.models import PackageNotShown
 from themis_shield.router import GateFailure
 from themis_shield.runtime.calibration import CalibrationStore, calibrate
 from themis_shield.runtime.resources import read_identity
@@ -174,14 +175,14 @@ def create_app(
         })
         return response
 
-    async def body(request, fields):
+    async def body(request, fields, optional=frozenset()):
         raw = bytearray()
         async for part in request.stream():
             raw.extend(part)
             if len(raw) > 2 * 1024 * 1024:
                 raise ValueError("body bound")
         value = strict_json(bytes(raw))
-        if type(value) is not dict or set(value) != fields:
+        if type(value) is not dict or not fields <= set(value) <= fields | optional:
             raise ValueError("unsupported body")
         return value
 
@@ -195,6 +196,8 @@ def create_app(
             return error(failure.code, failure.status)
         except KeyError:
             return error("NOT_FOUND_OR_EXPIRED", 404)
+        except PackageNotShown:
+            return error("PACKAGE_NOT_SHOWN", 409)
         except PermissionError:
             return error("OPERATION_REFUSED", 403)
         except ValueError:
@@ -532,12 +535,20 @@ def create_app(
         if not operator_enabled():
             return error("OPERATOR_CONSOLE_DISABLED", 404)
         try:
-            value = await body(request, {"stage", "reason"} if action == "approve" else {"reason"})
+            # An approval names the package the page showed. A page that does not say (one opened before an upgrade)
+            # gets the same plain refusal as one that shows an older package, not "invalid request".
+            value = (
+                await body(request, {"stage", "reason"}, {"manifest_hash"}) if action == "approve"
+                else await body(request, {"reason"})
+            )
         except Exception:
             return error("INVALID_OPERATOR_ACTION", 400)
 
         def act():
             row, actor, now = router.register.get_details(job_id), router.operator_identity, router.clock()
+            shown = value.get("manifest_hash")
+            if action == "approve" and (not shown or shown != row["manifest_hash"]):
+                raise GateFailure("PACKAGE_NOT_SHOWN", 409)
             if action == "approve" and router.register.unresolved_points(job_id):
                 # Release needs every highlighted point settled; the register refuses it for every approval path too.
                 raise GateFailure("REVIEW_POINTS_UNRESOLVED", 409)
@@ -545,7 +556,8 @@ def create_app(
                 router.register.approve_stage(
                     job_id, value["stage"], "operator", value["reason"],
                     approver_identity=actor, expected_revision=row["approval_revision"],
-                    manifest_hash=row["manifest_hash"] if value["stage"] == 2 else None, now=now,
+                    # Never the current hash read here: the register compares it in the transaction that approves.
+                    manifest_hash=shown, now=now,
                 )
             else:
                 getattr(router.register, action)(
@@ -579,7 +591,10 @@ def create_app(
         if not operator_enabled():
             return error("OPERATOR_CONSOLE_DISABLED", 404)
         try:
-            value = await body(request, {"start", "end", "category"} if kind == "replace" else set())
+            value = await body(
+                request, {"start", "end", "category"} if kind == "replace" else set(),
+                {"manifest_hash"} if kind in {"replace", "not_personal", "undo"} else frozenset(),
+            )
         except Exception:
             return error("INVALID_REVIEW_ACTION", 400)
         actor = router.operator_identity
@@ -590,9 +605,13 @@ def create_app(
         if kind == "replace":
             return await operation(
                 reviews.replace, router, job_id, point_id, value["start"], value["end"], value["category"],
-                actor=actor,
+                actor=actor, manifest_hash=value.get("manifest_hash"),
             )
-        return await operation(getattr(reviews, kind), router, job_id, point_id, actor=actor)
+        if kind == "stop":  # stopping sends nothing, whatever text is on screen
+            return await operation(reviews.stop, router, job_id, point_id, actor=actor)
+        return await operation(
+            getattr(reviews, kind), router, job_id, point_id, actor=actor, manifest_hash=value.get("manifest_hash"),
+        )
 
     @app.post("/api/operator/{job_id}/points/{point_id}/reveal")
     async def point_reveal(job_id: str, point_id: str, request: Request):

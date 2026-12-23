@@ -19,7 +19,7 @@ from themis_shield.register.sqlite_store import SqliteRegister, _SqliteRegisterC
 from themis_shield.runtime.modes import SequentialFinderClient
 from themis_shield.web.app import create_app
 
-from router_fakes import NOW, harness, request
+from router_fakes import NOW, ReadingClient, harness, request
 from test_sqlite_register import ACTOR, OPERATOR, intake
 
 # Existing marking cases use the au-pspf example profile.
@@ -197,7 +197,7 @@ def test_operator_http_uses_router_clock_and_settings_fake_contract(tmp_path):
             app=create_app(h.router, token="synthetic-local-bearer", operator_token="synthetic-operator-bearer"),
             client=("127.0.0.1", 12345),
         )
-        async with httpx.AsyncClient(
+        async with ReadingClient(
             transport=transport, base_url="http://127.0.0.1:8742",
             headers={"Authorization": "Bearer synthetic-local-bearer"},
         ) as client:

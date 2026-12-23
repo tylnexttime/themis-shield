@@ -250,6 +250,21 @@ def request(text="Mara Lindahl asks a synthetic question.", **changes):
     }
 
 
+class ReadingClient(httpx.AsyncClient):
+    """An HTTP client that acts on a review as the page does: it reads the job's review and sends, with an approval,
+    "not personal", "replace it" or undo, the hash of the package it read. A body that already names a package is left
+    alone; a client without the Operator credential reads nothing and is refused as before."""
+
+    async def post(self, url, **kwargs):
+        match = re.fullmatch(r"/api/operator/([^/]+)/(?:approve|points/[^/]+/(?:not-personal|replace|undo))", str(url))
+        body = kwargs.get("json")
+        if match and isinstance(body, dict) and "manifest_hash" not in body:
+            seen = await self.get(f"/api/operator/{match.group(1)}/review", headers=kwargs.get("headers"))
+            if seen.status_code == 200:
+                kwargs["json"] = {**body, "manifest_hash": seen.json()["manifest_hash"]}
+        return await super().post(url, **kwargs)
+
+
 def approved_response(h, body, headers=None):
     held = h.router.handle(body, headers)
     assert held.route == "held"

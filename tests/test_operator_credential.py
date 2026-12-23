@@ -17,7 +17,7 @@ from themis_shield import startup
 from themis_shield.web.__main__ import main as serve, provision_operator_token, provision_token
 from themis_shield.web.app import create_app, default_operator_token_path, default_token_path, read_gate_token
 
-from router_fakes import harness, request
+from router_fakes import ReadingClient, harness, request
 
 CLIENT = "SYNTHETIC_LOCAL_GATE_TOKEN_1234567890"
 OPERATOR = "SYNTHETIC_LOCAL_OPERATOR_TOKEN_0987654321"
@@ -32,7 +32,7 @@ def _gate(tmp_path):
 
 
 def _client(app, token=None):
-    return httpx.AsyncClient(
+    return ReadingClient(
         transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)), base_url=ORIGIN,
         headers={"Authorization": "Bearer " + token} if token else {},
     )

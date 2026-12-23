@@ -27,7 +27,7 @@ from themis_shield.vault import OPERATOR_SOURCE
 from themis_shield.web.app import create_app
 
 from catalogue_fakes import TripwireCloud, plain_harness, with_cloud
-from router_fakes import NOW, request
+from router_fakes import NOW, ReadingClient, request
 
 CLIENT = "SYNTHETIC_LOCAL_GATE_TOKEN_1234567890"
 OPERATOR = "SYNTHETIC_LOCAL_OPERATOR_TOKEN_0987654321"
@@ -78,7 +78,7 @@ def first_the(body):
 
 
 def _client(app, token=None):
-    return httpx.AsyncClient(
+    return ReadingClient(
         transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)), base_url=ORIGIN,
         headers={"Authorization": "Bearer " + token} if token else {},
     )

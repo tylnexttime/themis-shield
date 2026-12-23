@@ -24,7 +24,7 @@ import pytest
 
 from themis_shield.web.app import create_app
 
-from router_fakes import harness
+from router_fakes import ReadingClient, harness
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "themis_shield"
@@ -319,7 +319,7 @@ def test_the_page_references_only_files_that_exist_and_every_script_is_used():
 
 # ------------------------------------------------------------------------------------ served and displayed ---
 def _client(app, token=None):
-    return httpx.AsyncClient(
+    return ReadingClient(
         transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)), base_url=ORIGIN,
         headers={"Authorization": "Bearer " + token} if token else {},
     )

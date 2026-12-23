@@ -11,7 +11,7 @@ from ..detectors.markings import MarkingClass, marking_policy
 from ..routing import Route
 from .client import JobStatus as S, is_major, operator_due_utc
 from .models import (
-    PILOT_ROLE, JobIntake, canonical_json, identity, major_codes,
+    PILOT_ROLE, JobIntake, PackageNotShown, canonical_json, identity, major_codes,
     reason_code, validate_intake,
 )
 
@@ -425,6 +425,9 @@ class TwoStageCommands:
         job = self._intake(db, row)
         if job.route != Route.CLOUD or marking_policy().is_local_only(job.marking_class):
             raise PermissionError("no stage approval for this route or marking")
+        if manifest_hash is not None and manifest_hash != row["manifest_hash"]:
+            # Either stage: the package the person read, checked in the transaction that records the decision.
+            raise PackageNotShown("the clean package is not the one this decision names")
         if stage == 2 and (
             row["package"] != "ready" or manifest_hash != row["manifest_hash"] or not manifest_hash
         ):

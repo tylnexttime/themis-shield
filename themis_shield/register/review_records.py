@@ -32,7 +32,7 @@ import re
 from ..routing import Route
 from ..types import ReasonCode
 from .client import JobStatus as S, Tier
-from .models import REASONS, identity
+from .models import REASONS, PackageNotShown, identity
 
 
 REVIEW_REASONS = {
@@ -287,7 +287,7 @@ class ReviewRecords:
         if not isinstance(point_id, str) or not _POINT_ID.fullmatch(point_id):
             raise KeyError("unknown point")
         if manifest_hash is not None and row["manifest_hash"] != manifest_hash:
-            raise PermissionError("the clean package changed; reload the review")
+            raise PackageNotShown("the clean package changed; reload the review")
         point = db.execute(
             "SELECT * FROM review_points WHERE job_id=? AND manifest_hash=? AND point_id=? AND settled_by='operator'",
             (row["job_id"], row["manifest_hash"], point_id),
@@ -370,7 +370,7 @@ class ReviewRecords:
                 )
             return {"unresolved": list(self._unresolved_ids(db, row)), "package": row["package"]}
 
-    def undo_point(self, job_id, point_id, *, actor_identity, reopen=False, now=None):
+    def undo_point(self, job_id, point_id, *, actor_identity, manifest_hash=None, reopen=False, now=None):
         """Undo a point's "not personal" or "replaced" settlement (a mis-click) until stage two is approved.
 
         The settlement row stays; the undo is a row of its own with who and when, and the point is open again, so no
@@ -384,7 +384,7 @@ class ReviewRecords:
         with self._transaction() as db:
             row = self._row(db, job_id)
             actor = self._actor(db, row, actor_identity)
-            self._held_point(db, row, point_id, None)
+            self._held_point(db, row, point_id, manifest_hash)
             if row["stage2"] == "approved" or self._approval_for(db, row, now) is not None:
                 raise PermissionError("stage two of this package is approved: its points are not undone")
             live = self._live_resolution(db, job_id, point_id)

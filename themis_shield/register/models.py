@@ -63,6 +63,10 @@ _LONG_DIGITS = re.compile(r"[0-9]{7,}")
 _PHONE = re.compile(r"(?<![A-Za-z0-9])\+?(?:[0-9][ .()\-]*){8,}(?![A-Za-z0-9])")
 
 
+class PackageNotShown(PermissionError):
+    """A decision names a clean package that is not the job's current one: it was taken on a text that changed."""
+
+
 def summary_guard(value: str) -> str:
     if (
         not isinstance(value, str)

@@ -77,12 +77,14 @@ POINT = {
     "why": "the detectors disagreed on whether this is a name", "placeholder": "⟦P:abcdef⟧",
     "category": "person", "resolution": None,
 }
+SHOWN = "5e" * 32  # the hash of the package the review shows: every decision on it names it (0.7, finding 4)
 REVIEW_JOB = {
     "job_id": "JOB-2026-0003", "route": "cloud-tokenised", "marking_class": "NONE", "status": "Awaiting-Operator",
     "stage1": "requested", "package": "ready", "stage2": "pending", "due": None, "expiry": None,
     "counts": {"PERSON": 1}, "timings": {}, "summary": "A synthetic note.", "size": {"documents": 1, "words": 9},
     "major_flags": [], "review": {
         "job_id": "JOB-2026-0003", "package": "ready", "text": REVIEW_TEXT, "text_available": True,
+        "manifest_hash": SHOWN,
         "points": [POINT], "gate_settled": [], "unresolved": 1, "total": 1, "stopped": False,
         "categories": ["person", "contact", "address", "identifier", "date", "statement", "quasi-identifier"],
     },
@@ -781,8 +783,41 @@ def test_l12_each_decision_records_its_own_reason_and_none_is_preset(browser):
                 break
             page.wait_for_timeout(50)
     sent = [(path.rsplit("/", 1)[-1], json.loads(body)) for path, body in gate.bodies if "/api/operator/JOB" in path]
-    assert sent == [("approve", {"stage": 1, "reason": "ROUTINE_APPROVED"}), ("refuse", {"reason": "REFUSED"}),
+    assert sent == [("approve", {"stage": 1, "reason": "ROUTINE_APPROVED", "manifest_hash": SHOWN}),
+                    ("refuse", {"reason": "REFUSED"}),
                     ("escalate", {"reason": "OPERATOR_DOUBT"})]
+    assert page.errors == []
+
+
+def test_every_decision_on_a_text_names_the_package_the_page_shows(browser):
+    """0.7 security review, finding 4: "Not personal", "Replace it" and Undo send the hash of the package on screen, as
+    the approvals do (test_l12); a refusal because the package changed is shown with what to do."""
+    from themis_shield.web.reasons import next_steps
+    settled = {**POINT, "id": "pt-0123456789ac", "number": 2, "undo": True, "resolution": {
+        "action": "not-personal", "category": None, "by": "synthetic-operator", "at": "2026-10-22T09:00:00Z"}}
+    job = {**REVIEW_JOB, "review": {**REVIEW_JOB["review"], "points": [POINT, settled], "total": 2}}
+    base = f"/api/operator/{job['job_id']}/points"
+    refusals = {("POST", f"{base}/{point}"): (409, "PACKAGE_NOT_SHOWN") for point in (
+        f"{POINT['id']}/not-personal", f"{POINT['id']}/replace", f"{settled['id']}/undo")}
+    gate = FakeGate(status=status_body("operator"), queue=[job], health_status=401, next_steps=next_steps(), errors=refusals)
+    page = open_page(browser, gate)
+    page.locator("#operator-queue").get_by_role("button", name="Review").click()
+    page.locator(".review-point").first.wait_for()
+    for name in ("Not personal: leave it", "Undo"):
+        page.get_by_role("button", name=name, exact=True).click()
+        page.locator("#error .reason-code").get_by_text("Code PACKAGE_NOT_SHOWN").wait_for()
+        assert "What to do: " + next_steps()["PACKAGE_NOT_SHOWN"] in page.locator("#error").inner_text()
+    page.get_by_role("button", name="Replace it").click()
+    page.get_by_role("button", name="Confirm replacement").click()
+    for _ in range(100):
+        sent = {path.rsplit("/", 1)[-1]: json.loads(body) for path, body in gate.bodies if path.startswith(base)}
+        if len(sent) == 3:
+            break
+        page.wait_for_timeout(50)
+    assert sent == {
+        "not-personal": {"manifest_hash": SHOWN}, "undo": {"manifest_hash": SHOWN},
+        "replace": {"start": POINT["start"], "end": POINT["end"], "category": "person", "manifest_hash": SHOWN},
+    }
     assert page.errors == []
 
 

@@ -25,7 +25,7 @@ from themis_shield.register.sqlite_store import stamp
 from themis_shield.web.app import create_app
 
 from catalogue_fakes import plain_harness
-from router_fakes import NOW, harness, request
+from router_fakes import NOW, ReadingClient, harness, request
 
 CLIENT = "SYNTHETIC_LOCAL_GATE_TOKEN_1234567890"
 OPERATOR = "SYNTHETIC_LOCAL_OPERATOR_TOKEN_0987654321"
@@ -42,7 +42,7 @@ def _gate(tmp_path, phrases=("Blake",)):
 
 
 def _client(app, token=None):
-    return httpx.AsyncClient(
+    return ReadingClient(
         transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 12345)), base_url=ORIGIN,
         headers={"Authorization": "Bearer " + token} if token else {},
     )

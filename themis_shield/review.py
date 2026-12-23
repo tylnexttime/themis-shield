@@ -614,20 +614,30 @@ def _span_ok(state, point, start, end):
     return bool(text[start:end].strip())
 
 
-def replace(router, job_id, point_id, start, end, category, *, actor):
+def _shown(row, manifest_hash):
+    """The decision names the package the Operator read (the hash the review view gave with the text). None, or any
+    package but the current one, is refused: the text on that screen is not what would be sent, and a replacement's
+    character positions belong to it. The register checks the same hash again inside the transaction that writes."""
+    from .router import GateFailure
+    if not manifest_hash or manifest_hash != row["manifest_hash"]:
+        raise GateFailure("PACKAGE_NOT_SHOWN", 409)
+
+
+def replace(router, job_id, point_id, start, end, category, *, actor, manifest_hash=None):
     """"Replace it": the span (confirmed or adjusted) becomes a placeholder in this job's codebook, marked
     ``de-identified-by-operator``. The clean package is rebuilt and re-bound on the next send; until then no stage
     two approval is possible. A span that is exactly the gate's own placeholder of the same category is confirmed
     as it is (nothing changes). Never runs inside an undo of the same job (RC-04)."""
     with _job_lock(router, job_id):
-        return _replace(router, job_id, point_id, start, end, category, actor=actor)
+        return _replace(router, job_id, point_id, start, end, category, actor=actor, manifest_hash=manifest_hash)
 
 
-def _replace(router, job_id, point_id, start, end, category, *, actor):
+def _replace(router, job_id, point_id, start, end, category, *, actor, manifest_hash):
     from .router import GateFailure
     from .vault import OPERATOR_SOURCE
     state = _state(router, job_id)
     row = router.register.get_details(job_id)
+    _shown(row, manifest_hash)
     if state.manifest_hash != row["manifest_hash"]:
         raise KeyError("the clean package changed")
     point = _held(state, point_id)
@@ -678,14 +688,33 @@ def _replace(router, job_id, point_id, start, end, category, *, actor):
         with router._state_lock:
             router._operator_tokens.setdefault(job_id, set()).add(token)
         reopen, added = True, (token, created, state.conversation_id)
-    router.register.resolve_point(
-        job_id, point_id, "replaced", actor_identity=actor, manifest_hash=state.manifest_hash,
-        category=category, start=start, end=end, reopen=reopen, now=router.clock(),
-    )
+    try:
+        router.register.resolve_point(
+            job_id, point_id, "replaced", actor_identity=actor, manifest_hash=manifest_hash,
+            category=category, start=start, end=end, reopen=reopen, now=router.clock(),
+        )
+    except BaseException:
+        # Refused where it is recorded (the package changed in between, for one): what this replacement put into the
+        # codebook goes again, or the next send would be refused for a placeholder nobody settled.
+        if added[0] is not None:
+            _forget(router, job_id, *added)
+        raise
     with router._state_lock:
         # In memory only, like the review text: what this replacement added, so that it can be undone.
         router._operator_points.setdefault(job_id, {})[point_id] = added
     return view(router, job_id)
+
+
+def _forget(router, job_id, token, created, conversation):
+    with router._state_lock:
+        kept = any(item[0] == token for item in router._operator_points.get(job_id, {}).values())
+        if not kept:
+            router._operator_tokens.get(job_id, set()).discard(token)
+    if created and not kept:
+        try:
+            router.vault.forget_operator_placeholder(conversation, token)
+        except KeyError:
+            pass
 
 
 def _in_use(router, job_id, conversation_id, token):
@@ -698,7 +727,7 @@ def _in_use(router, job_id, conversation_id, token):
     return any(token.encode("utf-8") in raw for raw in payloads)
 
 
-def undo(router, job_id, point_id, *, actor):
+def undo(router, job_id, point_id, *, actor, manifest_hash=None):
     """Undo a mis-clicked "Not personal" or "Replace it" until stage two of the package is approved.
 
     The register keeps the settlement and records the undo (who, when); the point is open again. Undoing a
@@ -711,12 +740,13 @@ def undo(router, job_id, point_id, *, actor):
     an undo that removes a placeholder marks the review text stale before it writes the register (restored if the
     write fails), so no step of it leaves the stale text and the placeholder both usable."""
     with _job_lock(router, job_id):
-        return _undo(router, job_id, point_id, actor=actor)
+        return _undo(router, job_id, point_id, actor=actor, manifest_hash=manifest_hash)
 
 
-def _undo(router, job_id, point_id, *, actor):
+def _undo(router, job_id, point_id, *, actor, manifest_hash):
     from .router import GateFailure
     recorded = router.register.review_state(job_id)
+    _shown(recorded, manifest_hash)
     point = next(
         (item for item in recorded["points"] if item["id"] == point_id and item["settled_by"] == "operator"), None,
     )
@@ -754,7 +784,9 @@ def _undo(router, job_id, point_id, *, actor):
             was_stale = job_id in stale
             stale.add(job_id)
     try:
-        router.register.undo_point(job_id, point_id, actor_identity=actor, reopen=created, now=router.clock())
+        router.register.undo_point(
+            job_id, point_id, actor_identity=actor, manifest_hash=manifest_hash, reopen=created, now=router.clock(),
+        )
     except BaseException:
         if created:
             with router._state_lock:
@@ -776,7 +808,7 @@ def _undo(router, job_id, point_id, *, actor):
     return view(router, job_id)
 
 
-def not_personal(router, job_id, point_id, *, actor):
+def not_personal(router, job_id, point_id, *, actor, manifest_hash=None):
     """"Not personal: leave it": the text stays as shown (a placeholder the gate already put in stays a placeholder;
     this never sends an original). Recorded and counted per hold reason; never promoted automatically. Refused while
     the review text is stale after an undo (FAB-03): the text the Operator would be confirming no longer exists.
@@ -787,9 +819,13 @@ def not_personal(router, job_id, point_id, *, actor):
     from .router import GateFailure
     with _job_lock(router, job_id):
         state = _state(router, job_id)  # REVIEW_REBUILD_REQUIRED when stale, REVIEW_UNAVAILABLE when not in memory
-        if state.manifest_hash != router.register.get_details(job_id)["manifest_hash"]:
+        row = router.register.get_details(job_id)
+        _shown(row, manifest_hash)
+        if state.manifest_hash != row["manifest_hash"]:
             raise GateFailure("REVIEW_UNAVAILABLE", 404)
-        router.register.resolve_point(job_id, point_id, "not-personal", actor_identity=actor, now=router.clock())
+        router.register.resolve_point(
+            job_id, point_id, "not-personal", actor_identity=actor, manifest_hash=manifest_hash, now=router.clock(),
+        )
         return view(router, job_id)
 
 

@@ -1067,7 +1067,7 @@ function replaceForm(review, point, base) {
     event.preventDefault();
     action(async () => {
       await api(`${base}/replace`, { method: "POST", body: {
-        start: Number(start.value), end: Number(end.value), category: category.value
+        start: Number(start.value), end: Number(end.value), category: category.value, manifest_hash: review.manifest_hash
       } });
       notice("Replacement recorded in this job's codebook. The clean package is rebuilt when the requester sends again.");
       await loadOperator();
@@ -1094,7 +1094,7 @@ function reviewPoint(id, review, point) {
     if (point.undo) {
       const actions = node("div", null, "actions");
       actions.append(button("Undo", () => action(async () => {
-        await api(`${base}/undo`, { method: "POST", body: {} });
+        await api(`${base}/undo`, { method: "POST", body: { manifest_hash: review.manifest_hash } });
         notice(point.resolution.action === "replaced"
           ? "Undone. The placeholder was removed from this job's codebook; the clean package is rebuilt without it when the requester sends again. The point is open again."
           : "Undone. The point is open again.");
@@ -1120,7 +1120,7 @@ function reviewPoint(id, review, point) {
   const actions = node("div", null, "actions");
   actions.append(reveal,
     button("Not personal: leave it", () => action(async () => {
-      await api(`${base}/not-personal`, { method: "POST", body: {} });
+      await api(`${base}/not-personal`, { method: "POST", body: { manifest_hash: review.manifest_hash } });
       notice("Recorded: not personal. The text stays as shown; the gate itself does not change.");
       await loadOperator();
     }), { disabled: !review.text_available }),
@@ -1332,7 +1332,8 @@ function decisionCard(id, job) {
     try {
       const reason = REASON_FOR[kind];
       await api(`/api/operator/${idPath(id)}/${kind}`, {
-        method: "POST", body: stage ? { stage, reason } : { reason }
+        // The hash of the text on this screen: the gate refuses an approval of any other package.
+        method: "POST", body: stage ? { stage, reason, manifest_hash: review.manifest_hash } : { reason }
       });
       notice("Operator decision recorded. Sending stays the requester's own action."); await loadOperator();
     } finally { for (const control of all) if (control.isConnected) control.disabled = false; }

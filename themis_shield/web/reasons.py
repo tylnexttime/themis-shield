@@ -125,6 +125,10 @@ FIXED = {
         "An undo removed a placeholder from this job's package, so the highlighted text shown was out of date. The "
         "requester sends again to rebuild the package; then settle the point on the new text."
     ),
+    "PACKAGE_NOT_SHOWN": (
+        "This decision was taken on a text that is not the one on record now: the clean package changed after that "
+        "page showed it, or the page did not say which text it showed. Nothing was recorded."
+    ),
     "INVALID_REVIEW_ACTION": "The review action is invalid.",
     "INVALID_REPLACEMENT_SPAN": (
         "The chosen span must cover the point, keep whole placeholders and not be empty or blank."
@@ -530,6 +534,9 @@ NEXT_STEPS = {
     "REVIEW_REBUILD_REQUIRED": (
         "Requester: check and send the same text again to rebuild the package; Operator: then settle the point on the "
         "new text."
+    ),
+    "PACKAGE_NOT_SHOWN": (
+        "Operator: reload the page, open the job from the Queue again and read the text as it is now, then decide."
     ),
     "INVALID_REVIEW_ACTION": _FAULT,
     "INVALID_REPLACEMENT_SPAN": (
