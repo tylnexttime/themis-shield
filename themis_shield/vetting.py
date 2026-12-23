@@ -47,6 +47,15 @@ OPERATOR_NOTE = ("OPERATOR ONLY. This is not the vetting record: never sign, rel
                  "the codebook and document-index.json, and destroy it with them.")
 ROUTES = ("cloud-deidentified", "local-only")
 RESOLUTIONS = ("release", "exclude")
+# 0.6.2: a document the gate would release by itself while a person's exclusion does not match the release exactly, so
+# that this may be the document they excluded. It is held: releasing it could undo the exclusion.
+EXCLUSION_NOT_APPLIED = "ASK:exclusion-not-applied"
+EXCLUSION_NOT_APPLIED_TEXT = (
+    "A person's exclusion does not match this release exactly: the document they excluded was changed, has another "
+    "number now, or was taken out. This may be that document, so it is held, not released.")
+EXCLUSION_NOT_APPLIED_STEP = (
+    "What to do: run again with --operator-record, find the excluded document, and correct its entry in the resolutions "
+    "file with the number and sha256 listed there; if the file was taken out of the release, remove the entry.")
 # Pictures (docs/FORMATS.md, "Pictures"). assist needs a local vision model that is not built yet: it applies review.
 PICTURE_MODES = ("assist", "review", "block")
 PICTURE_DECISIONS = ("clear", "withhold")
@@ -439,6 +448,8 @@ def render_markdown(record: Mapping[str, Any]) -> str:
     if p3["unresolved_asks"]:
         lines += ["", f"**Unresolved ASKs:** documents {', '.join(map(str, p3['unresolved_asks']))}. The record stays "
                       "incomplete until a person resolves each one."]
+    if any(EXCLUSION_NOT_APPLIED in item["reasons"] for item in p3["documents"]):
+        lines += ["", f"`{EXCLUSION_NOT_APPLIED}`: {EXCLUSION_NOT_APPLIED_TEXT} {EXCLUSION_NOT_APPLIED_STEP}"]
     lines += ["", "## 4. Does it work?", "", "**Method baseline** (the gate's measured performance on its frozen "
               "evaluation, not on this release):", ""]
     if base["available"]:
@@ -672,7 +683,7 @@ def load_resolutions(path: Path | None) -> dict[int, dict]:
         raise VettingError("resolutions are keyed by document index")
     result = {}
     for key, value in documents.items():
-        if not str(key).isdigit() or not isinstance(value, dict):
+        if not str(key).isdecimal() or not isinstance(value, dict):
             raise VettingError("resolutions are keyed by document index")
         if value.get("resolution") not in RESOLUTIONS:
             raise VettingError(f"resolution must be one of {', '.join(RESOLUTIONS)}")
@@ -680,6 +691,8 @@ def load_resolutions(path: Path | None) -> dict[int, dict]:
         note = value.get("note") or ""
         if not isinstance(note, str) or len(note) > 300:
             raise VettingError("resolution note must be text of at most 300 characters")
+        if int(key) in result:            # "1" and "01": the later entry replaced the earlier without a word
+            raise VettingError("two resolutions name the same document")
         result[int(key)] = {"sha256": str(value.get("sha256", "")), "resolution": value["resolution"],
                             "by_role": value["by_role"], "note": note}
         if value.get("checked_sha256") is not None:
@@ -688,7 +701,8 @@ def load_resolutions(path: Path | None) -> dict[int, dict]:
 
 
 def _resolutions_json(path) -> dict:
-    """The resolutions file: a JSON object, with no key given twice (review 4, R4-12, R4-13)."""
+    """The resolutions file: a JSON object, with no key given twice (review 4, R4-12, R4-13), and no entries under a
+    name nothing reads: an exclusion under "document" was ignored while the picture decisions beside it applied."""
     def no_duplicates(pairs):
         keys = [key for key, _ in pairs]
         if len(keys) != len(set(keys)):
@@ -696,10 +710,12 @@ def _resolutions_json(path) -> dict:
         return dict(pairs)
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=no_duplicates)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         raise VettingError("the resolutions file is not valid JSON") from None
     if not isinstance(data, dict):
         raise VettingError("the resolutions file must be a JSON object")
+    if any(isinstance(value, (dict, list)) for key, value in data.items() if key not in ("documents", "pictures")):
+        raise VettingError("a resolutions file holds its entries under documents or pictures, and nowhere else")
     return data
 
 
@@ -873,6 +889,10 @@ def vet_release(
     hashes = [sha256_text(text) if text is not None else hashlib.sha256(b"").hexdigest() + ":unreadable"
               for _, text, _parts in documents]
     release_hash = release_sha256(hashes)
+    excluded = {entry["sha256"] for entry in resolutions.values() if entry["resolution"] == "exclude"}
+    # An excluded document whose content is nowhere here was changed or taken out. Changed, it may stand at any number
+    # (a file added or removed moves them all): until the entry is corrected, nothing is released by itself.
+    excluded_lost = bool(excluded - set(hashes))
     # The codebook handle is printed in the record, so it is never a piece of a content hash (DD-62): it comes from
     # the release's identifiers, which the record names anyway. The same release in the same codebook keeps its
     # placeholders (the clean package is deterministic for the same codebook).
@@ -977,6 +997,18 @@ def vet_release(
         if picture_hold and outcome.decision != "BLOCK":
             # Pictures still without a person's decision (review): one decision per picture, by sha256.
             outcome.decision, outcome.reasons = "ASK", outcome.reasons + picture_hold
+        if outcome.decision == "RELEASE":
+            # Nothing holds it now, but something did when a person excluded it: its pictures have been decided since,
+            # or a detector found less this time. Before 0.6.2 the exclusion was ignored here and it was released.
+            entry = resolutions.get(index)
+            matches = entry is not None and entry["sha256"] == digest
+            if matches and entry["resolution"] == "exclude":
+                outcome.resolution = {k: entry[k] for k in ("resolution", "by_role", "note")}
+                continue
+            if not matches and (excluded_lost or digest in excluded
+                                or entry is not None and entry["resolution"] == "exclude"):
+                outcome.decision, outcome.reasons = "ASK", outcome.reasons + (EXCLUSION_NOT_APPLIED,)
+                continue
         if outcome.decision == "ASK":
             resolution = resolutions.get(index)
             if resolution is not None and outcome.checked_sha256 is not None \
@@ -1020,8 +1052,8 @@ def vet_release(
          + (f"; {len(leaked)} held because a value found elsewhere in the release was left in them (a detection "
             f"miss: documents {', '.join(map(str, leaked))})" if leaked else "")),
         ("ASK resolutions match the document hashes",
-         all(resolutions[i]["sha256"] == outcomes[i - 1].sha256 for i in resolutions if 0 < i <= len(outcomes)),
-         "a resolution whose hash does not match is ignored"),
+         all(0 < i <= len(outcomes) and resolutions[i]["sha256"] == outcomes[i - 1].sha256 for i in resolutions),
+         "a release whose hash does not match is not applied; an exclusion that does not match holds documents"),
     ]
     unmatched = sorted(set(picture_decisions) - seen_pictures)
     if mode["applied"] == "block":
@@ -1195,6 +1227,8 @@ def main(argv: list[str] | None = None) -> int:
     operator_path = args.out / "local-only" / OPERATOR_RECORD
     if args.operator_record:
         print(f"operator-only record (hashes for a resolutions file; never sign, release or send it): {operator_path}")
+    if any(EXCLUSION_NOT_APPLIED in item["reasons"] for item in run["documents"]):
+        print(f"{EXCLUSION_NOT_APPLIED}: {EXCLUSION_NOT_APPLIED_TEXT} {EXCLUSION_NOT_APPLIED_STEP}")
     if run["unresolved_asks"]:
         print(f"unresolved ASKs: documents {', '.join(map(str, run['unresolved_asks']))}; resolve them in a "
               "resolutions file and run again into a new folder")
