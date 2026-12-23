@@ -520,6 +520,10 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
     result = Extraction("xlsx")
     with open_zip(path, limits) as archive:
         workbook = zip_xml(archive, "xl/workbook.xml")
+        if workbook.tag != S + "workbook":
+            # "Strict Open XML Spreadsheet" (or an unknown variant): the same elements under other names, so no sheet, no
+            # cell and no string would be found below, and what is left reads like a workbook of bare numbers.
+            result.hold("workbook (Strict Open XML, or a form this reader does not know)", "unknown-part")
         rels = _rels(archive, "xl/workbook.xml")
         shared = _shared_strings(archive, limits)
         for dn in workbook.iter(S + "definedName"):
