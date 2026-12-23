@@ -96,13 +96,21 @@ def _picture_sha(archive, href: str | None, cache: dict) -> str | None:
     return sha if state == "picture" else None
 
 
+# What stands inside a paragraph with lines of its own. LibreOffice keeps a text box, a table in a frame, a shape and a
+# note in the paragraph they are anchored to.
+_BLOCKS = frozenset(TEXT + name for name in ("p", "h", "note", "note-citation", "note-body", "list", "list-item",
+                                             "list-header", "section", "ruby-text"))
+
+
 def _text(element) -> str:
     """A paragraph's text with its line breaks, tabs and spaces (glued, "Mara Lindahl<line-break/>0412..." hid the
     number from every pattern: R2-08). An annotation inside it is left out: it is read as its own comment. So is a
     frame's alt text (svg:title, svg:desc): it is read as its own surface, tagged with its picture (DD-63)."""
     out: list[str] = []
 
-    def walk(node) -> None:
+    blocks: list[list[str]] = []
+
+    def walk(node, out: list[str]) -> None:
         if node.text:
             out.append(node.text)
         for child in node:
@@ -117,12 +125,20 @@ def _text(element) -> str:
                 except ValueError:
                     out.append(" ")
             elif tag not in (OFFICE + "annotation", OFFICE + "annotation-end", SVG + "title", SVG + "desc"):
-                walk(child)
+                if tag in _BLOCKS or tag.startswith((DRAW, TABLE)):
+                    # Glued to its neighbours it hid a number from every pattern ("0491 570 156Room 7"). It comes after
+                    # the paragraph's own text, so a name round a note or a box is not cut in two either.
+                    if child.get(TEXT + "anchor-type") == "as-char":      # it stands in the line, between two words
+                        out.append(" ")
+                    blocks.append([])
+                    walk(child, blocks[-1])
+                else:
+                    walk(child, out)
             if child.tail:
                 out.append(child.tail)
 
-    walk(element)
-    return "".join(out)
+    walk(element, out)
+    return "\n".join(["".join(out), *("".join(block) for block in blocks if block)])
 
 
 def _walk(result: Extraction, root, where: str, links=None) -> None:
