@@ -12,6 +12,7 @@ the earlier document-level ``OffsetMap`` / ``normalise`` skeleton it replaced wa
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 import unicodedata
 
 
@@ -55,6 +56,28 @@ def is_default_ignorable(character: str) -> bool:
 def strip_default_ignorable(text: str) -> str:
     """Remove every default-ignorable code point (no offset mapping)."""
     return "".join(character for character in text if not is_default_ignorable(character))
+
+
+_IGNORABLE_RUN = re.compile("[" + "".join(f"{chr(low)}-{chr(high)}" for low, high in DEFAULT_IGNORABLE_RANGES) + "]+")
+
+
+def has_default_ignorable(text: str) -> bool:
+    return not text.isascii() and _IGNORABLE_RUN.search(text) is not None
+
+
+def canonical_form(text: str, gap: str = "") -> str:
+    """One spelling for every way of writing the same text. For comparison only: never output, and it has no offsets.
+
+    Default-ignorable characters are removed, or replaced by ``gap``: a zero-width space or a Hangul filler can stand
+    where a reader sees a space. Then Unicode's compatibility caseless form (NFKC_Casefold), so the result does not
+    depend on composition or case, with whitespace collapsed. Folding once after NFKC is not enough: "\u0390" and its
+    upper case fold to different sequences, and only the second normalisation makes them equal.
+    """
+    if text.isascii():
+        return " ".join(text.casefold().split())
+    text = unicodedata.normalize("NFD", _IGNORABLE_RUN.sub(gap, text)).casefold()
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(unicodedata.normalize("NFKC", text).split())
 
 
 @dataclass(frozen=True, slots=True)
