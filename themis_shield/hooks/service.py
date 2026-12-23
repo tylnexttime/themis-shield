@@ -446,11 +446,14 @@ class HookService:
             or any(":" in part for part in path.parts[1:])
         ):
             raise PermissionError("NONLOCAL_PATH")
+        roots = [Path(root).resolve(strict=True) for root in self.policy.roots]
+        # By its spelling first: asking the disk about a path outside the roots would tell the model what exists there.
+        if not any(path.is_relative_to(root) for root in roots):
+            raise PermissionError("PATH_OUTSIDE_LOCAL_ROOT")
         if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
             raise PermissionError("LINKED_PATH")
         resolved = path.resolve(strict=True)
-        roots = [Path(root).resolve(strict=True) for root in self.policy.roots]
-        if not roots or not any(resolved.is_relative_to(root) for root in roots):
+        if not any(resolved.is_relative_to(root) for root in roots):
             raise PermissionError("PATH_OUTSIDE_LOCAL_ROOT")
         for component in (path, *path.parents):
             metadata = component.lstat()
