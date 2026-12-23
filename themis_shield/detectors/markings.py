@@ -41,6 +41,7 @@ This is text detection, not document extraction or classification assessment.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum
 import re
@@ -373,9 +374,52 @@ class _Line:
 
 _PAGE = re.compile(r"^[ \t]*Page[ \t]+\d+[ \t]+of[ \t]+\d+[ \t]*$", re.I)
 _LINE = re.compile(r"[^\r\n\f]*(?:\r\n|[\r\n\f]|$)")
-_QUOTES = re.compile(
-    r'''"[^"\r\n\f]*"|'[^'\r\n\f]*'|“[^”\r\n\f]*”|‘[^’\r\n\f]*’'''
-)
+_OPENING_QUOTE = re.compile("[\"'“‘]")
+_CLOSING_QUOTE = {'"': '"', "'": "'", "“": "”", "‘": "’"}
+
+
+def _quoted_spans(text: str, lines: tuple[_Line, ...]) -> tuple[tuple[int, int], ...]:
+    """Every quoted stretch inside one line, left to right, never overlapping.
+
+    One pass: once a line has no further closing mark of a kind, that kind is not looked for again on the line (a
+    pattern that looks from every opening mark takes minutes on a long line of them).
+    """
+    spans = []
+    for line in lines:
+        at, unclosed = line.start, set()
+        while opening := _OPENING_QUOTE.search(text, at, line.end):
+            at = opening.end()
+            mark = opening.group()
+            if mark in unclosed:
+                continue
+            closing = text.find(_CLOSING_QUOTE[mark], at, line.end)
+            if closing < 0:
+                unclosed.add(mark)
+            else:
+                at = closing + 1
+                spans.append((opening.start(), at))
+    return tuple(spans)
+
+
+def _metadata_spans(pattern: re.Pattern, text: str, lines: tuple[_Line, ...]) -> tuple[tuple[int, int], ...]:
+    """The value of every bracketed marking tag, looked for only up to the last closing bracket of each line."""
+    return tuple(
+        match.span(1)
+        for line in lines
+        if (last := text.rfind("]", line.start, line.end)) >= 0
+        for match in pattern.finditer(text, line.start, last + 1)
+    )
+
+
+class _Spans:
+    """Sorted spans that do not overlap: "is this stretch inside one of them?" without reading them all."""
+
+    def __init__(self, spans):
+        self._spans, self._starts = spans, [start for start, _ in spans]
+
+    def cover(self, start: int, end: int) -> bool:
+        index = bisect_right(self._starts, start) - 1
+        return index >= 0 and end <= self._spans[index][1]
 
 
 def _lines(text: str) -> tuple[_Line, ...]:
@@ -456,11 +500,11 @@ def _scan(text: str, profile: MarkingProfile) -> list[MarkingFinding]:
     lines = _lines(text)
     edges = _edge_lines(lines)
     metadata = tuple(
-        match.span(1)
+        _Spans(_metadata_spans(pattern, text, lines) if pattern.pattern.startswith(r"\[")
+               else tuple(match.span(1) for match in pattern.finditer(text)))
         for pattern in profile._metadata
-        for match in pattern.finditer(text)
     )
-    quotes = tuple(match.span() for match in _QUOTES.finditer(text))
+    quotes = _Spans(_quoted_spans(text, lines))
 
     for line in lines:
         body = text[line.start:line.end]
@@ -513,7 +557,7 @@ def _scan(text: str, profile: MarkingProfile) -> list[MarkingFinding]:
 
             rule = profile.rules[int(match.lastgroup[1:])]
             start, end = line.start + match.start(), line.start + match.end()
-            if any(a <= start and end <= b for a, b in metadata):
+            if any(spans.cover(start, end) for spans in metadata):
                 position = PositionKind.EPMS
             elif mostly_marking:
                 position = PositionKind.HEADER_FOOTER
@@ -524,7 +568,7 @@ def _scan(text: str, profile: MarkingProfile) -> list[MarkingFinding]:
                     continue
                 position = (
                     PositionKind.BODY_QUOTED
-                    if any(a <= start and end <= b for a, b in quotes)
+                    if quotes.cover(start, end)
                     else PositionKind.BODY_UPPER
                 )
             findings.append(

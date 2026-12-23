@@ -119,10 +119,45 @@ USI_PATTERN = re.compile(
     rf"(?<!\w)[{USI_ALPHABET}](?:{SEPARATORS}[{USI_ALPHABET}]){{9}}(?!\w)",
     re.I,
 )
-EMAIL = re.compile(
+_EMAIL = re.compile(
     r"(?<![\w.+@-])[\w.!#$%&'*+/=?^`{|}~-]+@"
     r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
     r"[A-Za-z]{2,63}(?![\w@-])"
+)
+
+
+class _RunSearch:
+    """``pattern.finditer`` for a pattern that opens with a run of characters, in time linear in the text.
+
+    On its own such a pattern tries every place inside a long run ("a!a!a!...", "a-a-a-...") as a start and reads to the
+    end of the run each time: minutes at the request limit, with every other thread stopped (the expression engine
+    holds the interpreter lock, so the detection deadline cannot fire either). What must come after the run is the
+    same for every start inside it, so a run not followed by it is skipped, and one attempt, from the first allowed
+    start, finds what all the attempts would. ``run`` must be the whole opening run, and possessive.
+    """
+
+    def __init__(self, pattern, run, start, after):
+        self._pattern, self._run, self._start, self._after = pattern, run, start, after
+
+    def search(self, text: str, at: int = 0):
+        for run in self._run.finditer(text, at):
+            if not self._after.match(text, run.end()):
+                continue
+            start = self._start.search(text, run.start(), run.end())
+            match = self._pattern.match(text, start.start()) if start else None
+            if match:
+                return match
+        return None
+
+    def finditer(self, text: str):
+        at = 0
+        while match := self.search(text, at):
+            at = match.end()
+            yield match
+
+
+EMAIL = _RunSearch(
+    _EMAIL, re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]++"), re.compile(r"(?<![\w.+@-])[\w.!#$%&'*+/=?^`{|}~-]"), re.compile("@"),
 )
 PHONE = re.compile(
     r"(?<!\w)(?:"
@@ -139,12 +174,35 @@ LOCAL_PHONE = re.compile(
     r"(?i)\b(?:phone|tel|telephone|ph|call)\s*[:=]?\s*"
     r"(?P<number>[0-9]{4}[ -][0-9]{4})(?!\w)"
 )
-URL = re.compile(
+_URL = re.compile(
     r"(?i)(?<![\w@])(?:https?://[^\s<>\"']+|"
     r"(?:www\.)?(?:linkedin\.com/in|facebook\.com|instagram\.com|"
-    r"github\.com|tiktok\.com|youtube\.com)/[^\s<>\"']+|"
-    r"[A-Za-z0-9-]+\.(?:wordpress|blogspot)\.com(?:/[^\s<>\"']*)?)"
+    r"github\.com|tiktok\.com|youtube\.com)/[^\s<>\"']+)"
 )
+_BLOG = _RunSearch(
+    re.compile(r"(?i)(?<![\w@])[A-Za-z0-9-]+\.(?:wordpress|blogspot)\.com(?:/[^\s<>\"']*)?"),
+    re.compile(r"(?i)[A-Za-z0-9-]++"), re.compile(r"(?i)(?<![\w@])[A-Za-z0-9-]"),
+    re.compile(r"(?i)\.(?:wordpress|blogspot)\.com"),
+)
+
+
+class _Url:
+    """An address, or a named blog on a hosting site: whichever starts first, left to right, never overlapping."""
+
+    @staticmethod
+    def finditer(text: str):
+        address, blog, at = _URL.search(text), _BLOG.search(text), 0
+        while address or blog:
+            match = address if address and (not blog or address.start() <= blog.start()) else blog
+            yield match
+            at = match.end()
+            if address and address.start() < at:
+                address = _URL.search(text, at)
+            if blog and blog.start() < at:
+                blog = _BLOG.search(text, at)
+
+
+URL = _Url()
 KEY = re.compile(
     r"(?<!\w)(?:sk[-_]|pk[-_]|ghp_|github_pat_|xox[bp]-|AKIA|nvt_live_)"
     r"[A-Za-z0-9_-]{16,}(?!\w)"
@@ -159,7 +217,7 @@ PRIVATE_KEY = re.compile(
 SECRET_ASSIGNMENT = re.compile(
     r"""(?ix)
     (?<!\w)["']?
-    (?:[a-z0-9]+[_-])*
+    (?:[a-z0-9]+_)*   # a prefix is needed after "_" only: after "-" the keyword already stands at a boundary
     (?:password|passwd|pwd|pin|secret|token|api[_-]?key|access[_-]?key)
     ["']?\s*[:=]\s*
     (?:"(?P<double>[^"\r\n]+)"|'(?P<single>[^'\r\n]+)'|
