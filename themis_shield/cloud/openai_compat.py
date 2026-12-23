@@ -87,18 +87,9 @@ def strict_json(raw: str | bytes):
     return value
 
 
-def verify_json(
-    raw: bytes, originals: tuple[str, ...] | KnownOriginals, *, decode_arguments: bool = True,
-) -> bool:
-    """Check exact wire JSON, decoded leaves and decoded function arguments.
-
-    The extra decoded checks close JSON-escape gaps in a raw lexical check.
-    This remains a known-original check, not a detector-completeness claim.
-    ``originals`` may be prepared (``KnownOriginals``) when many texts are checked against the same values.
-    """
-    known = originals if isinstance(originals, KnownOriginals) else KnownOriginals(originals)
-    known.check_plain(raw.decode("utf-8"))
-    leaves = []  # everything the wire text holds, decoded: the full check reads these
+def decoded_leaves(raw: bytes, *, decode_arguments: bool = True) -> list[str]:
+    """Every key, string and number of the wire JSON as text, decoded, and those inside function arguments."""
+    leaves = []
 
     def walk(value):
         if isinstance(value, str):
@@ -112,13 +103,27 @@ def verify_json(
             for key, item in value.items():
                 leaves.append(key)
                 walk(item)
-                # Streamed tool-call deltas carry partial JSON fragments: those get the raw-text check above, and
+                # Streamed tool-call deltas carry partial JSON fragments: those get the raw-text check, and
                 # the assembled arguments are parsed strictly when the tool call is restored (ToolCallAccumulator).
                 if key == "arguments" and isinstance(item, str) and decode_arguments:
                     walk(strict_json(item))
 
     walk(strict_json(raw))
-    known.check(*leaves)
+    return leaves
+
+
+def verify_json(
+    raw: bytes, originals: tuple[str, ...] | KnownOriginals, *, decode_arguments: bool = True,
+) -> bool:
+    """Check exact wire JSON, decoded leaves and decoded function arguments.
+
+    The extra decoded checks close JSON-escape gaps in a raw lexical check.
+    This remains a known-original check, not a detector-completeness claim.
+    ``originals`` may be prepared (``KnownOriginals``) when many texts are checked against the same values.
+    """
+    known = originals if isinstance(originals, KnownOriginals) else KnownOriginals(originals)
+    known.check_plain(raw.decode("utf-8"))
+    known.check(*decoded_leaves(raw, decode_arguments=decode_arguments))
     return True
 
 
@@ -490,6 +495,12 @@ class CloudClient:
         except Exception:
             raise CloudFailure("CLOUD_RELEASE_LOCK") from None
 
+        secret = self.credential.secret()
+        # A loaded credential must not itself appear in work content: checked before the content is written anywhere.
+        # As it is and as a JSON string holds it, which differ when the key has a quotation mark or a backslash.
+        written = {secret, json.dumps(secret, ensure_ascii=False)[1:-1]}
+        if any(form in text for form in written for text in (sent.decode("utf-8"), *decoded_leaves(sent))):
+            raise CloudFailure("CREDENTIAL_IN_PAYLOAD")
         capture = Capture(self.settings.captures, outbound.job_id)
         capture.append({
             "kind": "outbound",
@@ -500,10 +511,6 @@ class CloudClient:
             # The approved package is hashed above; the Messages request is derived from it, so its own hash too.
             **({} if reply is None else {"api": self.settings.api, "sent_sha256": hashlib.sha256(sent).hexdigest()}),
         })
-        secret = self.credential.secret()
-        # A loaded credential must not itself appear in work content.
-        if secret in sent.decode("utf-8"):
-            raise CloudFailure("CREDENTIAL_IN_PAYLOAD")
         streaming = reply is None or reply.streaming
         content_type = "text/event-stream" if streaming else "application/json"
         context = self.client.stream(
