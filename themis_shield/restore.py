@@ -24,7 +24,7 @@ from .vault import Vault
 
 MAXIMUM_HOLDBACK_CHARACTERS = 64
 _OPENERS = ("⟦", "\\⟦", "\\u27e6")
-_CLOSERS = ("⟧", "\\⟧", "\\u27e7")
+_CLOSER = re.compile(r"⟧|\\⟧|\\[uU]27[eE]7")
 _UNICODE_FORMS = ("u27e6", "u27e7")  # what follows the backslash in the two spelled-out delimiters
 _BODY = re.compile(
     r"[ \t]{0,4}([PCAIDSQpcaidsq])[ \t]{0,4}:"
@@ -156,29 +156,20 @@ def _step(
         if run == 2:
             return None
 
-    lower = text.lower()
+    lower = text[:len(_OPENERS[-1])].lower()  # only the start: the rest can be the whole reply
     opener = next((value for value in _OPENERS if lower.startswith(value)), None)
     if opener is None and any(value.startswith(lower) for value in _OPENERS):
         if not final:
             return None
     if opener is not None:
-        closing: tuple[int, str] | None = None
-        for index in range(len(opener), len(text)):
-            for closer in _CLOSERS:
-                if lower.startswith(closer, index):
-                    closing = (index, closer)
-                    break
-            if closing is not None:
-                break
+        closing = _CLOSER.search(text, len(opener))
         if closing is None:
             if not final:
                 return None
             if reject_incomplete:
                 raise StreamingRestorationError("stream ended inside bracketed token")
             return _Atom(len(text), text, unknown=text)
-        index, closer = closing
-        end = index + len(closer)
-        return _token_atom(text[:end], text[len(opener):index], mapping)
+        return _token_atom(text[:closing.end()], text[len(opener):closing.start()], mapping)
 
     if character in _BARE_START and not _word(previous):
         if len(text) == 1:
@@ -476,11 +467,15 @@ def restore_text(
     output: list[str] = []
     index = 0
     while index < len(text):
-        atom = _step(
-            text[index:], stream._previous, stream._mapping,
-            final=True, reject_incomplete=False,
-        )
-        assert atom is not None
+        # A piece at a time, as a stream would hold it: copying all the text left at each step would cost its square.
+        # An atom that needs more (a bracket that closes far away) doubles the piece, which it then uses up.
+        atom, size = None, MAXIMUM_HOLDBACK_CHARACTERS
+        while atom is None:
+            atom = _step(
+                text[index:index + size], stream._previous, stream._mapping,
+                final=index + size >= len(text), reject_incomplete=False,
+            )
+            size *= 2
         raw = text[index:index + atom.consumed]
         output.append(stream._take(raw, atom))
         index += atom.consumed
