@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from themis_shield.formats.spelling import MAX_PASSES, read_escapes, readings
+from themis_shield.formats.spelling import MAX_ESCAPES, MAX_PASSES, read_escapes, readings
 from themis_shield.vault import InMemoryVault
 from themis_shield.vetting import ReleaseInfo, read_release, vet_release
 
@@ -149,6 +149,14 @@ def test_escapes_deeper_than_the_reader_follows_hold_the_file(tmp_path):
         text = json.dumps({"x": text})
     documents, _ = _vet(tmp_path, {"a.json": text})
     assert documents[0]["decision"] == "ASK" and "ASK:file-parts-not-read:too-deep" in documents[0]["reasons"]
+
+
+def test_a_file_with_more_escapes_than_the_reader_takes_is_held(tmp_path, monkeypatch):
+    assert MAX_ESCAPES == 500_000                 # 8 MB of backslashes took more than 6 GB of memory without a limit
+    monkeypatch.setattr("themis_shield.formats.spelling.MAX_ESCAPES", 1_000)
+    documents, _ = _vet(tmp_path, {"a.log": "\\n " * 1_001, "b.log": "\\n " * 1_000})
+    assert "ASK:file-parts-not-read:too-deep" in documents[0]["reasons"] and documents[0]["decision"] == "ASK"
+    assert documents[1]["decision"] == "RELEASE"
 
 
 _WAYS = (lambda c: c, lambda c: c, lambda c: f"&#{ord(c)};", lambda c: f"&#x{ord(c):x};", lambda c: f"\\U{ord(c):08x}",

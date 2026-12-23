@@ -39,7 +39,8 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   `&eacute;`, a message inside a message). An Excel workbook saved as "Strict Open XML" is held, because its text was not
   read. This shows the values to the detectors; finding them is still their work: with the shipped `core` rules no rule looks
   for a phone number, for example.
-  A text file with escapes is now checked two to four times, so it takes longer. One person can get two placeholders when a file
+  A text with escapes (also a Word file with `%20` in a link) is now checked two to six times, so it takes longer, and each
+  check can hold the file. One person can get two placeholders when a file
   spells the name with escapes and another does not, and an answer can then come back with `\u5f20` in place of the letter.
 
 ### Decisions

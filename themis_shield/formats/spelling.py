@@ -19,6 +19,8 @@ from .base import clean_text
 # JSON inside JSON, a page inside JSON, "&amp;eacute;": each pass reads one layer. Deeper is not followed (``too_deep``: the
 # document is then held).
 MAX_PASSES = 5
+# Each escape costs memory in each layer. A text that may hold more than this is not read: it is held as too deep as well.
+MAX_ESCAPES = 500_000
 _ESCAPE = re.compile(
     r"(?P<pair>\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2})"
     r"|\\u(?P<four>[0-9a-fA-F]{4})|\\u\{(?P<braces>[0-9a-fA-F]{1,6})\}|\\U(?P<eight>[0-9a-fA-F]{8})"
@@ -97,6 +99,8 @@ def readings(text: str) -> tuple[Spelling, ...]:
     Every layer, because the next one can go too far: "C:\\\\Users\\\\nguy\\u1ec5n" in a JSON file is a folder after one
     pass, and after a second pass the first letter of the name is taken for a line break. And the character codes of a page
     alone, because a backslash is no escape there."""
+    if text.count("\\") + text.count("&") + text.count("%") > MAX_ESCAPES:
+        return (Spelling(text, True),)
     whole = read_escapes(text)
     found = [read_escapes(text, count) for count in range(1, len(whole._passes))] + [whole] * whole.changed
     if "&" in text and "\\" in text:
