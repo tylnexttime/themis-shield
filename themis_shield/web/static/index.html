@@ -200,10 +200,11 @@
           <h2>How a handover works</h2>
           <ol class="instructions">
             <li>Start locally. Never ask a cloud AI to prepare the originals.</li>
+            <li>Get any required requester confirmation and both approval steps. The gate builds a package only for a
+              job that has a current approval for exactly that package, and checks it again at the download.</li>
             <li>Build the clean package. Review the manifest, marking, counts and the placeholders-only peer view.</li>
-            <li>Record any peer check. Get any required requester confirmation and both approval steps.
-              Peer checking is mandatory in the manual interim; deployed, accepted gate package checks are needed
-              before it becomes optional.</li>
+            <li>Record any peer check. Peer checking is mandatory in the manual interim; deployed, accepted gate
+              package checks are needed before it becomes optional.</li>
             <li>Download only the approved, current package. The vault is never included.</li>
             <li>Use the administrator-approved coding assistant profile and the approved cloud destination. Give it
               only the clean package, not original files, folders or the replacement map.</li>

@@ -76,6 +76,10 @@ FIXED = {
     "OPERATOR_CONSOLE_DISABLED": "The Operator console is disabled.",
     "INVALID_OPERATOR_ACTION": "The operator action is invalid.",
     "INVALID_HANDOVER": "The handover request is invalid.",
+    "HANDOVER_NOT_APPROVED": (
+        "A clean package is built and handed over only while its job has a current approval for exactly that package. "
+        "This job has none: it is still waiting, or it was refused, sent, withdrawn or changed, or its approval lapsed."
+    ),
     "INVALID_PEER_CHECK": "The peer-check request is invalid.",
     "INVALID_SETTINGS": "The settings request is invalid.",
     "INVALID_CALIBRATION": "The calibration request is invalid.",
@@ -467,6 +471,10 @@ NEXT_STEPS = {
     ),
     "INVALID_OPERATOR_ACTION": _FAULT,
     "INVALID_HANDOVER": _FAULT,
+    "HANDOVER_NOT_APPROVED": (
+        "If the job still waits, wait for the Operator's two approvals and choose \"Build package\" again; if it is "
+        "closed, start the work again in a new conversation."
+    ),
     "INVALID_PEER_CHECK": _FAULT,
     "INVALID_SETTINGS": "Choose one of the values offered in Settings, then save again.",
     "INVALID_CALIBRATION": _FAULT,

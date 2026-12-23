@@ -229,11 +229,6 @@ def test_contract_endpoints_and_one_use_launcher(tmp_path, monkeypatch):
                 "stage": 2, "reason": "ROUTINE_APPROVED",
             }))
             assert h.fake.requests == []
-            sent = await client.post("/api/chat", json=chat)
-            assert "Mara Lindahl" in sent.text  # The only original-bearing app response.
-            assert '"answer_source":"cloud"' in sent.text
-            assert len(h.fake.requests) == 1
-
             safe(await client.post("/api/handover", json={"job_id": identifier}))
             peer = safe(await client.get(f"/api/handover/{identifier}/peer-view"))
             assert "⟦P:" in peer["text"]
@@ -247,6 +242,11 @@ def test_contract_endpoints_and_one_use_launcher(tmp_path, monkeypatch):
                 for name in archive.namelist():
                     raw = archive.read(name)
                     assert b"Mara Lindahl" not in raw and b"wrapped_data_key" not in raw
+
+            sent = await client.post("/api/chat", json=chat)
+            assert "Mara Lindahl" in sent.text  # The only original-bearing app response.
+            assert '"answer_source":"cloud"' in sent.text
+            assert len(h.fake.requests) == 1
 
             for action, reason in (("refuse", "REFUSED"), ("escalate", "OPERATOR_DOUBT")):
                 held = h.router.handle(request("Synthetic " + action + " question."))

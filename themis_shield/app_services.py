@@ -273,8 +273,18 @@ def cloud_view(router, identifier):
 
 
 class HandoverStore:
+    """Clean packages for manual use. The gate, not the page, decides that one may leave: ``build`` and ``download``
+    both need the job's current approval, and it must be for exactly the package handed over."""
+
     def __init__(self):
         self.lock, self.items = RLock(), {}
+
+    @staticmethod
+    def _approved(router, identifier, package_hash):
+        from .router import GateFailure
+        approval = router.register.current_approval(identifier, router.clock())
+        if approval is None or approval.manifest_hash != package_hash:
+            raise GateFailure("HANDOVER_NOT_APPROVED", 409)
 
     def _checks(self, router, files):
         texts = [
@@ -303,6 +313,7 @@ class HandoverStore:
         row = router.register.get_details(identifier)
         if row["route"] != Route.CLOUD.value or row["package"] != "ready":
             raise PermissionError("only a ready clean cloud package can be exported")
+        self._approved(router, identifier, row["manifest_hash"])
         raw = cloud_view(router, identifier)["exact_json"].encode("utf-8")
         if hashlib.sha256(raw).hexdigest() != row["manifest_hash"]:
             raise PermissionError("package binding changed")
@@ -319,6 +330,7 @@ class HandoverStore:
             confirmed_manifest_hash=manifest_hash(manifest) if row["sensitive_path"] == "CLOUD_CONFIRMED" else None,
         )
         checks = self._checks(router, files)
+        self._approved(router, identifier, row["manifest_hash"])  # the checks take time: still approved, still this one
         with self.lock:
             if len(self.items) >= 256 and identifier not in self.items:
                 raise ValueError("handover capacity")
@@ -357,7 +369,8 @@ class HandoverStore:
 
     def download(self, identifier):
         with self.lock:
-            manifest, files, _, _, router = self._get(identifier)
+            manifest, files, source_hash, _, router = self._get(identifier)
+            self._approved(router, identifier, source_hash)
             verify_snapshot(
                 manifest, files,
                 confirmed_manifest_hash=(
@@ -370,6 +383,7 @@ class HandoverStore:
                 archive.writestr("manifest.json", canonical_manifest(manifest))
                 for path, raw in sorted(files.items()):
                     archive.writestr(path, raw)
+            self._approved(router, identifier, source_hash)  # nothing leaves on an approval that ended meanwhile
             return output.getvalue()
 
 
