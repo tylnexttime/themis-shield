@@ -803,10 +803,10 @@ any of these:
   escape does not end it, because the readers of a text do not agree on them (0.6.2);
 - straight after a quotation mark: to the same mark, as in JSON, CSV and code;
 - a markdown link or image target `](...)`, and the target of a definition (`]: ...`) when it can name another host, also
-  over a quoted line break;
+  over a quoted line break. After a `<base>` tag any definition can;
 - the value of an HTML/XML attribute named `src`, `href` or `action`, quoted or unquoted (a prefix such as `xlink:href` or
-  `data-src` counts too), and inside a tag also `srcset`, `imagesrcset`, `poster`, `data`, `ping`, `background` and
-  `formaction`.
+  `data-src` counts too), and inside a tag every other attribute, except those that hold plain text (`alt`, `title`, `value`,
+  `label`, `placeholder`, `summary`, `id`, `class`, `for`).
 
 The decision uses only the text before the token, exactly as the cloud wrote it, so it does not depend on how a
 stream is split into chunks. A placeholder next to a URL, but not in it, is restored as before. Each string in
@@ -816,6 +816,6 @@ will do.
 
 Restoration is otherwise still lexical. A placeholder in a command, in code, in a tool argument that is not a URL,
 or in any other non-URL context (a relative path outside the forms above, a bare domain such as `example.com/?q=`, an
-address inside a `<style>` or `<script>` block, a URL the client builds from parts) is restored to the real value. So a client that executes the reply, or builds a
+address inside a `<style>` or `<script>` block, a definition before a `<base>` tag, a URL the client builds from parts) is restored to the real value. So a client that executes the reply, or builds a
 request from it, can still send the value onwards. The rule also errs on the cautious side: prose shaped like an
 attribute (`action = ⟦P:...⟧`) or an unclosed `](` is withheld.
