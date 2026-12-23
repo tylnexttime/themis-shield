@@ -16,6 +16,7 @@ from urllib.parse import unquote
 
 import bisect
 from datetime import date, timedelta
+from decimal import Decimal
 
 from .base import (STRUCTURAL_PARTS, Extraction, FormatError, Limits, StopStream, member_sha256, open_zip, parse_xml,
                    read_other_parts, stream_xml, sweep_read_parts, zip_xml)
@@ -829,7 +830,22 @@ def _cell_value(c, shared: list[str], used: set[int] | None = None) -> str | Non
         return text
     if kind == "b":
         return None
-    return v.text
+    return _in_full(v.text) if kind in (None, "n") else v.text
+
+
+_EXPONENT = re.compile(r"\s*[-+]?\d{1,40}(?:\.\d{1,40})?[eE][-+]?\d{1,3}\s*")
+
+
+def _in_full(number: str) -> str:
+    """A number written with an exponent, as the sheet shows it. Some programs, Java ones above all, store 491570156 as
+    4.91570156E8, and no pattern knows a phone number in that. Far beyond any number a person has: left as it is."""
+    if not _EXPONENT.fullmatch(number):
+        return number
+    value = Decimal(number.strip())
+    if not -30 <= value.adjusted() <= 30:
+        return number
+    text = f"{value:f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _xlsx_comments(archive, part, label, result):

@@ -114,6 +114,27 @@ def test_the_style_part_is_found_by_its_relationship(tmp_path):
     assert any("Mereana Tipene" in surface.text for surface in extract(path).surfaces)       # its text is still read
 
 
+# ------------------------------------------------------------------------------------------------- numbers in full
+@pytest.mark.parametrize("stored, shown", [
+    ("4.91570156E8", "491570156"), ("4.91570156E+8", "491570156"), ("4.91570156e08", "491570156"),
+    ("6.1491570156E10", "61491570156"), ("1.2345678E7", "12345678"), ("-4.5E9", "-4500000000"),
+    ("4.915701565E8", "491570156.5"), ("1.5E-3", "0.0015"), ("1E0", "1")])
+def test_a_number_with_an_exponent_is_read_in_full(tmp_path, stored, shown):
+    assert _read(_book(tmp_path, f"><v>{stored}</v>")) == shown
+
+
+@pytest.mark.parametrize("cell, shown", [
+    ("><v>1E300</v>", "1E300"), ("><v>1E-300</v>", "1E-300"),                # no phone number has 300 digits
+    ('t="str"><v>4E8</v>', "4E8"), ('t="inlineStr"><is><t>4E8</t></is>', "4E8"),       # text stays as typed
+    ("><v>491570156</v>", "491570156"), ("><v>0.5</v>", "0.5")])
+def test_control_what_is_no_such_number_is_read_as_before(tmp_path, cell, shown):
+    assert _read(_book(tmp_path, cell)) == shown
+
+
+def test_a_date_with_an_exponent(tmp_path):
+    assert _read(_book(tmp_path, 's="1"><v>2.8543E4</v>', code="dd/mm/yyyy")) == "22/02/1978"
+
+
 def test_styles_that_cannot_be_read_hold_the_file(tmp_path):
     extraction = extract(_book(tmp_path, 's="1"><v>28543</v>', styles="<styleSheet><cellXfs>"))
     assert not extraction.complete
