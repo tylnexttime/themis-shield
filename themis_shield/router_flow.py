@@ -117,19 +117,35 @@ def fail_job(router, job, code):
         transition(router, job, S.HELD_OFFLINE if code.startswith("REGISTER_") else S.REFUSED)
     except Exception:
         pass
+    end_send(router, job)
 
 
-def end_unfinished(router, job):
-    """A job whose package was sent always ends closed. When a client stops reading a streamed answer, no exception
-    reaches the router, so the job is closed here: completed, with the outcome that its answer was cut off."""
+def end_send(router, job):
+    """After a send that used the job's approval and left no whole answer: the job ends closed, and the same request is
+    new work from now on. True when it was such a send and both are done.
+
+    Closed: when a client stops reading a streamed answer no exception reaches the router, so the job is closed here
+    (completed, with the outcome that its answer was cut off). New work: the request's entry in ``_retry`` is
+    forgotten, so an identical request is logged as a new job that needs an approval of its own. The old approval is
+    used up whatever happens here (release_guard); if the register cannot be reached now, the next identical request
+    does this first (``handle``)."""
     try:
-        if router.register.get_job(job.job_id).status == S.APPROVED:
+        if not router.register.approval_used(job.job_id):
+            return False
+        row = router.register.get_details(job.job_id)
+        if row["status"] == S.APPROVED.value:
             router.register.complete(
                 job.job_id, decision_reason="SEND_STOPPED", now=router.clock(), completion_outcome_code="STOPPED",
             )
             refresh(router, job.job_id)
+        elif row["status"] == S.HELD_OFFLINE.value or row["completion_outcome_code"] == "FINISHED":
+            return False  # the register could not close it, or the answer was given whole (JOB_ALREADY_COMPLETED)
     except Exception:
-        pass  # the approval is used up either way (release_guard); the next request for the job closes it
+        return False
+    with router._state_lock:
+        for key in [key for key, identifier in router._retry.items() if identifier == job.job_id]:
+            del router._retry[key]
+    return True
 
 
 def local_due(value):
@@ -235,25 +251,25 @@ def handle(router, request, headers=None, *, source_document_count=1):
             or routing.local_alternative_offered and not cloud_confirm
         )
         fingerprint = hashlib.sha256(canonical(request)).digest() + bytes([cloud_confirm])
-        job = log(
-            router, request, identifier, fingerprint, local=local,
-            marking=state.marking_class, confirmation_required=routing.mandatory_confirm,
-            document_count=source_document_count,
-        )
+
+        def intake():
+            return log(
+                router, request, identifier, fingerprint, local=local,
+                marking=state.marking_class, confirmation_required=routing.mandatory_confirm,
+                document_count=source_document_count,
+            )
+
+        job = intake()
         if job.status == S.APPROVED and router._register_call("approval_used", job.job_id):
-            # Sent once already, and the job could not be closed then (the register was busy, for one).
-            end_unfinished(router, job)
-            return router._response(
-                job, "blocked", "APPROVAL_USED",
-                "Not sent: the approval of this job was already used for one send. Start new work as a new request.",
-            )
-        if job.status == S.COMPLETED and router._register_call(
-            "get_details", job.job_id)["completion_outcome_code"] == "STOPPED":
-            return router._response(
-                job, "held", "SEND_STOPPED",
-                "This job was sent and its answer was cut off before the end. Its approval is used up: start new work as "
-                "a new request.",
-            )
+            # Sent once already, and the job could not be closed then (the register was busy, for one). Close it now;
+            # this request is then new work. It holds the conversation's lock, so no other request comes in between.
+            if not end_send(router, job):
+                return router._response(
+                    job, "blocked", "APPROVAL_USED",
+                    "Not sent: the approval of this job was already used for one send, and the job could not be closed. "
+                    "Send again in a moment: that is new work with its own approval.",
+                )
+            job = intake()
         if job.status == S.COMPLETED:
             return router._response(
                 job, "held", "JOB_ALREADY_COMPLETED",
@@ -422,7 +438,7 @@ def handle(router, request, headers=None, *, source_document_count=1):
                     owned_stream.close()
                 finally:
                     try:
-                        end_unfinished(router, job)
+                        end_send(router, job)
                     finally:
                         owned_cleanup()
 

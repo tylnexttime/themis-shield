@@ -64,11 +64,15 @@ def test_a_client_that_stops_reading_ends_the_job_and_never_gets_a_second_send(t
         row = h.register.get_details(job)
         assert (row["status"], row["completion_outcome_code"]) == ("Completed", "STOPPED")
         assert h.register.audit_rows(job)[-1]["reason_code"] == "SEND_STOPPED"
-        for _ in range(2):
-            again = h.router.handle(body)
-            assert (again.route, again.reason, again.job_id) == ("held", "SEND_STOPPED", job)
-            assert "start new work" in again.body["choices"][0]["message"]["content"]
-        assert len(h.fake.requests) == 1 and _uses(h, job) == 1
+        # The same request again is new work (round 2, R3): one new job, waiting for an approval of its own.
+        again = [h.router.handle(body) for _ in range(3)]
+        assert {(item.route, item.reason) for item in again} == {("held", "OPERATOR_APPROVAL_REQUIRED")}
+        (fresh,) = {item.job_id for item in again}
+        assert fresh != job and len(h.fake.requests) == 1 and _uses(h, job) == 1 and _uses(h, fresh) == 0
+        # And approving that one sends it, once.
+        h.register.approve(fresh)
+        assert "Mara Lindahl" in "".join(h.router.handle(body).sse()) and len(h.fake.requests) == 2
+        assert h.router.handle(body).reason == "JOB_ALREADY_COMPLETED" and len(h.fake.requests) == 2
     finally:
         h.cloud.close()
 
@@ -156,7 +160,7 @@ def test_a_browser_tab_closed_during_the_answer_ends_the_job_at_once(tmp_path, l
         assert (row["status"], row["completion_outcome_code"]) == ("Completed", "STOPPED")
         # The conversation is free: the next request answers at once instead of waiting for a lock nobody releases.
         assert not any(state.lock.locked() for state in h.router._conversations.values())
-        assert h.router.handle(body).reason == "SEND_STOPPED" and len(h.fake.requests) == 1
+        assert h.router.handle(body).reason == "OPERATOR_APPROVAL_REQUIRED" and len(h.fake.requests) == 1
     finally:
         h.cloud.close()
 
@@ -212,19 +216,73 @@ def test_a_send_that_fails_uses_the_approval_and_the_retry_says_what_to_do(tmp_p
         first = h.router.handle(body)
         assert (first.route, first.reason) == ("blocked", code)
         assert h.register.get_job(job).status == S.REFUSED and _uses(h, job) == 1
+        # The retry sends nothing: it is a new job that waits for its own approval, in this conversation or another.
+        assert "again" in next_steps()[code] and "approval" in next_steps()[code]
         retry = h.router.handle(body)
-        assert (retry.route, retry.reason, retry.job_id) == ("blocked", "APPROVAL_NOT_ACTIVE", job)
-        assert len(h.fake.requests) == 1  # the retry sent nothing
-        # What to do is said, and doing it works: a new conversation is a new job that waits for its own approval.
-        assert "new conversation" in next_steps()[code] and "approval" in next_steps()[code]
-        assert "new conversation" in next_steps()["APPROVAL_NOT_ACTIVE"]
+        assert (retry.reason, retry.job_id != job) == ("OPERATOR_APPROVAL_REQUIRED", True)
         fresh = h.router.handle(body, {"X-Themis-Conversation": "another"})
-        assert fresh.reason == "OPERATOR_APPROVAL_REQUIRED" and fresh.job_id != job
+        assert fresh.reason == "OPERATOR_APPROVAL_REQUIRED" and fresh.job_id not in (job, retry.job_id)
+        assert len(h.fake.requests) == 1 and h.register.get_job(job).status == S.REFUSED
     finally:
         h.cloud.close()
 
 
-def test_a_job_that_could_not_be_closed_is_closed_by_the_next_request_and_not_sent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("closed", [True, False])
+def test_identical_requests_at_the_same_moment_make_one_new_job_and_no_send(tmp_path, monkeypatch, closed):
+    """Round 2, R3: they wait behind a stream that is then cut. ``closed`` False: the old job could not even be closed
+    at the cut (the register was busy), so the first of them does it."""
+    h = _gate(tmp_path)
+    try:
+        body = request(stream=True)
+        job = _approved(h, body)
+        response = h.router.handle(body)
+        events = response.sse()
+        next(events)
+        answers = []
+        waiting = [threading.Thread(target=lambda: answers.append(h.router.handle(body))) for _ in range(5)]
+        for thread in waiting:
+            thread.start()
+        time.sleep(.2)
+        assert answers == []  # behind the conversation's lock
+        real, calls = h.register.complete, []
+
+        def busy_once(*args, **kwargs):
+            calls.append(1)
+            if not closed and len(calls) == 1:
+                raise RuntimeError("busy")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(h.register, "complete", busy_once)
+        events.close()
+        for thread in waiting:
+            thread.join(20)
+        assert {(item.route, item.reason) for item in answers} == {("held", "OPERATOR_APPROVAL_REQUIRED")}
+        assert len({item.job_id for item in answers}) == 1 and job not in {item.job_id for item in answers}
+        assert h.register.get_job(job).status == S.COMPLETED and len(h.register.jobs) == 2
+        assert len(h.fake.requests) == 1
+    finally:
+        h.cloud.close()
+
+
+def test_a_refused_or_withdrawn_job_is_not_forgotten(tmp_path):
+    """Only a send that used the approval makes the same request new work: a refusal still answers it."""
+    h = _gate(tmp_path)
+    try:
+        for text, end in (("one", lambda job: h.register.refuse(job, "operator", "REFUSED", NOW, approver_identity="synthetic-operator")),
+                          ("two", lambda job: h.register.withdraw_approval(job, approver_identity="synthetic-operator", now=NOW))):
+            body = request(f"What is synthetic widget {text}?")
+            job = h.router.handle(body).job_id
+            if text == "two":
+                h.register.approve(job)
+            end(job)
+            again = h.router.handle(body)
+            assert (again.reason, again.job_id) == ("APPROVAL_NOT_ACTIVE", job)
+        assert h.fake.requests == []
+    finally:
+        h.cloud.close()
+
+
+def test_a_job_that_cannot_be_closed_stays_unsent_and_is_closed_later(tmp_path, monkeypatch):
     h = _gate(tmp_path)
     try:
         body = request(stream=True)
@@ -234,9 +292,11 @@ def test_a_job_that_could_not_be_closed_is_closed_by_the_next_request_and_not_se
         with monkeypatch.context() as patch:
             patch.setattr(h.register, "complete", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("busy")))
             events.close()
-        assert h.register.get_job(job).status == S.APPROVED and h.register.current_approval(job, NOW) is None
-        blocked = h.router.handle(body)
-        assert (blocked.route, blocked.reason) == ("blocked", "APPROVAL_USED")
+            assert h.register.get_job(job).status == S.APPROVED and h.register.current_approval(job, NOW) is None
+            blocked = h.router.handle(body)
+            assert (blocked.route, blocked.reason, blocked.job_id) == ("blocked", "APPROVAL_USED", job)
+        fresh = h.router.handle(body)
+        assert fresh.reason == "OPERATOR_APPROVAL_REQUIRED" and fresh.job_id != job
         assert h.register.get_job(job).status == S.COMPLETED and len(h.fake.requests) == 1
     finally:
         h.cloud.close()

@@ -411,8 +411,8 @@ NEXT_STEPS = {
         "needs a new approval."
     ),
     "APPROVAL_USED": (
-        "Start the work again in a new conversation, which makes a new job with its own approval; an approval that was "
-        "used cannot be withdrawn."
+        "Send the same text again if you still need the answer: that is a new job with its own approval. An approval that "
+        "was used cannot be withdrawn."
     ),
     "LOCAL_AUTHORITY_REQUIRED": (
         "Ask the maintainer to switch on local answering ([gate] local_authorised) and restart the gate; until then "
@@ -657,8 +657,7 @@ NEXT_STEPS = {
     "GATE_REFUSED": _NEW_CONVERSATION,
     "SEND_AUTHORISED": _STAGES,
     "SEND_STOPPED": (
-        "Start the work again in a new conversation if you still need the whole answer; that is a new job with its own "
-        "approval."
+        "Send the same text again if you still need the whole answer: that is a new job with its own approval."
     ),
     "APPROVAL_WITHDRAWN": (
         "Requester: start the work again in a new conversation if you still need it; the Operator took this approval "
@@ -723,8 +722,8 @@ NEXT_STEPS = {
     ),
     "CLOUD_HTTP": _CLOUD_RETRY,
     "CLOUD_TRANSPORT": (
-        "Check this computer's network connection, then start the work again in a new conversation. The approval is used "
-        "up even if nothing reached the cloud service: the new job needs its own."
+        "Check this computer's network connection, then send the same text again, in this or a new conversation. The "
+        "approval is used up even if nothing reached the cloud service: the new job needs its own."
     ),
     "CLOUD_PROTOCOL": _CLOUD_RETRY,
     "CLOUD_REFUSED": (
