@@ -157,8 +157,14 @@ def _hard_killed_parent(state: Path, mode: str) -> psutil.Process:
     )
     child_pid = int(parent.stdout.readline())
     child = psutil.Process(child_pid)
+    # The owner is the process the pidfile names. In a Windows virtual environment python.exe is a launcher, so that is
+    # not the process started here but its child, which ends a few milliseconds after it: while it lives, the reaper is
+    # right to leave its children alone.
+    record = json.loads(next(state.glob("children-*.json")).read_text(encoding="utf-8"))
+    owner = psutil.Process(record["owner_pid"])
     parent.kill()  # TerminateProcess / SIGKILL: no cleanup code runs
     parent.wait(timeout=30)
+    assert psutil.wait_procs([owner], timeout=30)[1] == [], "the hard-killed gate is still running"
     return child
 
 
