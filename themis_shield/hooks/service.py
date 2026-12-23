@@ -593,23 +593,29 @@ class HookService:
     def stop(self, identifier):
         with self.session(
             identifier, create=True, allow_stopped=True,
-        ) as (_, state):
+        ) as (identifier, state):
             if state.stopped:
                 return {}
-            for identifier in set(state.jobs.values()):
-                job = self.router._register_call("get_job", identifier)
-                if job.status in {S.APPROVED, S.AUTO_ALLOWED_LOCAL}:
-                    self.router._register_call(
-                        "complete", identifier, now=self.router.clock(),
-                    )
-                elif job.status in {
-                    S.LOGGED, S.AWAITING_OPERATOR, S.ESCALATED_REVIEW, S.HELD_OFFLINE,
-                }:
-                    self.router._register_call(
-                        "withdraw", identifier,
-                        requester_identity=self.router.identity,
-                        now=self.router.clock(),
-                    )
+            try:
+                for job_id in set(state.jobs.values()):
+                    job = self.router._register_call("get_job", job_id)
+                    if job.status in {S.APPROVED, S.AUTO_ALLOWED_LOCAL}:
+                        self.router._register_call(
+                            "complete", job_id, now=self.router.clock(),
+                        )
+                    elif job.status in {
+                        S.LOGGED, S.AWAITING_OPERATOR, S.ESCALATED_REVIEW, S.HELD_OFFLINE,
+                    }:
+                        self.router._register_call(
+                            "withdraw", job_id,
+                            requester_identity=self.router.identity,
+                            now=self.router.clock(),
+                        )
+            finally:
+                # The originals go with the session, whatever happened to its jobs: the router's idle purge knows
+                # only its own conversations. A message shown after this keeps its placeholders.
+                self.router.vault.wipe(self.key(identifier))
+                state.issued.clear()
             state.active_job = None
             state.stopped = True
             return {}
