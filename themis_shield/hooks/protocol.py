@@ -9,6 +9,7 @@ replacement schema.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from themis_shield.cloud.openai_compat import canonical
 
@@ -22,6 +23,38 @@ LOCAL_MESSAGE = (
     "This stays local: continue in Kilo Code on the local route. "
     "No cloud override is available."
 )
+# What Claude Code adds to a prompt by itself never passes a hook: these prompts are refused before anything is read.
+FILE_MENTION_MESSAGE = (
+    "Prompt blocked: it has an @ that may name a file, and Claude Code would add that file without the gate seeing it. "
+    "Write the path without the @ and ask Claude to read the file, or ask the maintainer to set "
+    "CLAUDE_CODE_DISABLE_FILE_MENTIONS to 1 in the managed settings."
+)
+RESOURCE_MENTION_MESSAGE = (
+    "Prompt blocked: it has an @name: that may name an MCP resource, and Claude Code would add that resource without "
+    "the gate seeing it. Remove the @, and put what you need from the resource in the prompt as text."
+)
+ATTACHMENT_MESSAGE = (
+    "Prompt blocked: the gate cannot read an attached picture or document. Remove the attachment and put what you need "
+    "from it in the prompt as text."
+)
+UNKNOWN_FIELD_MESSAGE = (
+    "Prompt blocked: this version of Claude Code sends something with the prompt that the gate does not know and cannot "
+    "check. Ask the maintainer to install the Claude Code version the gate was tested with, or to update the gate."
+)
+UNCHECKED_OUTPUT_MESSAGE = (
+    "The gate did not check this tool result, so this turn stops. Check that the gate is running (themis serve, "
+    "port 8742), then start a new Claude Code session."
+)
+UNCHECKED_SESSION_MESSAGE = (
+    "Prompt blocked: this session holds a tool result the gate did not check. Start a new Claude Code session."
+)
+# UserPromptSubmit fields that carry no content for the model, or are read here (prompt, attachments).
+PROMPT_FIELDS = frozenset({
+    "session_id", "prompt_id", "transcript_path", "cwd", "scratchpad_dir", "permission_mode", "effort", "model",
+    "context_window", "hook_event_name", "session_title", "prompt", "attachments",
+})
+_PLAIN_FLAG = re.compile(r"[A-Za-z0-9_.-]{0,64}")
+_RESOURCE_MENTION = re.compile(r'"?[A-Za-z0-9_.-]{2,}:\S')  # two characters or more: "C:" is a drive
 EVENT_PATHS = {
     "UserPromptSubmit": "prompt",
     "PreToolUse": "tool-input",
@@ -61,6 +94,40 @@ def text(value):
     value.encode("utf-8")
     bounded(value)
     return value
+
+
+def _mentions(prompt):
+    """The position after each ``@`` that Claude Code may read as a mention: one that is not inside an address."""
+    index = prompt.find("@")
+    while index >= 0:
+        before, after = prompt[max(index - 1, 0):index], prompt[index + 1:index + 2]
+        # A cased letter only: scripts written without spaces can put a mention straight after a letter.
+        address = before and (before in "._-" or before.isdigit() or unicodedata.category(before) in {"Ll", "Lu"})
+        if after.strip() and not address:
+            yield index + 1
+        index = prompt.find("@", index + 1)
+
+
+def prompt_refusal(event, *, mentions_off):
+    """The message that refuses a prompt with content the gate cannot see, or None.
+
+    ``mentions_off``: Claude Code was told not to insert mentioned files. That setting covers files and directories
+    only, so a mention shaped like an MCP resource (``@server:...``) is refused with it too.
+    """
+    if event.get("attachments") not in (None, []):
+        return ATTACHMENT_MESSAGE
+    for name, value in event.items():
+        if name not in PROMPT_FIELDS and not (
+            value is None or value in ([], {}) or isinstance(value, (bool, int, float))
+            or isinstance(value, str) and _PLAIN_FLAG.fullmatch(value)
+        ):
+            return UNKNOWN_FIELD_MESSAGE
+    for position in _mentions(event["prompt"]):
+        if _RESOURCE_MENTION.match(event["prompt"], position):
+            return RESOURCE_MENTION_MESSAGE
+        if not mentions_off:
+            return FILE_MENTION_MESSAGE
+    return None
 
 
 def _integer(value, *, minimum=0):
@@ -197,6 +264,39 @@ def tool_deny(reason):
     }
 
 
+WITHHELD = "[withheld by themis-shield]"
+
+
+def withheld_output(tool):
+    """Fixed text in the tool's own output shape, or None when the shape is not known (a wrong one is ignored)."""
+    if tool == "Read":
+        return {"type": "text", "file": {
+            "filePath": WITHHELD, "content": WITHHELD, "numLines": 1, "startLine": 1, "totalLines": 1,
+        }}
+    if tool == "Glob":
+        return {"filenames": [], "numFiles": 0, "durationMs": 0, "truncated": False}
+    if tool == "Grep":
+        return {"mode": "content", "filenames": [], "numFiles": 0, "content": WITHHELD, "numLines": 1}
+    if tool == "Bash":
+        return {"stdout": WITHHELD, "stderr": "", "interrupted": False, "isImage": False}
+    return WITHHELD if isinstance(tool, str) and tool.startswith("mcp__") else None
+
+
+def tool_withheld(tool, reason):
+    """Keep a tool result from the model. ``decision: block`` alone does not: the model still gets the original.
+
+    ``updatedToolOutput`` replaces it, and ``continue: false`` ends the turn before the model is asked again, which is
+    all there is for a tool whose output shape is not known.
+    """
+    replacement = withheld_output(tool)
+    return {
+        "continue": False, "stopReason": reason, "decision": "block", "reason": reason,
+        **({} if replacement is None else {
+            "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": replacement},
+        }),
+    }
+
+
 def response_for(event, value, *, tool=None):
     """Reject missing fields, unknown fields and wrong-event success replies."""
     bounded(value)
@@ -233,10 +333,9 @@ def response_for(event, value, *, tool=None):
         else:
             raise ValueError("MALFORMED_PRE_REPLY")
     elif event == "PostToolUse":
-        if set(value) == {"decision", "reason"}:
-            if value["decision"] != "block":
+        if "decision" in value:
+            if value != tool_withheld(tool, text(value.get("reason"))) or value["continue"] is not False:
                 raise ValueError("MALFORMED_POST_REPLY")
-            text(value["reason"])
         else:
             if set(value) != {"hookSpecificOutput"}:
                 raise ValueError("MALFORMED_POST_REPLY")

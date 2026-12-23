@@ -30,8 +30,8 @@ from themis_shield.routing import Route, route_request
 from themis_shield.types import Decision, Label
 
 from .protocol import (
-    DEFAULT_TOOLS, EXECUTABLE_TOOLS, LOCAL_MESSAGE, OUTPUT_TOOLS,
-    bounded, prompt_block, session_id, tool_deny, tool_input, tool_output,
+    DEFAULT_TOOLS, EXECUTABLE_TOOLS, LOCAL_MESSAGE, OUTPUT_TOOLS, UNCHECKED_SESSION_MESSAGE,
+    bounded, prompt_block, session_id, tool_deny, tool_input, tool_output, tool_withheld,
 )
 
 
@@ -87,6 +87,7 @@ class Session:
     draft_number: int = 0
     local_only: bool = False
     stopped: bool = False
+    unchecked: bool = False  # a tool result the gate cannot replace arrived: the conversation may hold it as it was
     # v0.3: the known-miss sweep outcome of the latest _protect (None when the register is off).
     last_sweep: object = field(default=None, repr=False)
 
@@ -328,6 +329,8 @@ class HookService:
             if state.local_only or routing.route == Route.LOCAL_ONLY:
                 state.local_only = True
                 return prompt_block(LOCAL_MESSAGE)
+            if state.unchecked:
+                return prompt_block(UNCHECKED_SESSION_MESSAGE)
             clean_value, counts, decision, timings = self._protect(
                 identifier, state, {"prompt": prompt},
             )
@@ -398,7 +401,7 @@ class HookService:
             return {}
 
     def _active(self, state):
-        if state.local_only or not state.active_job:
+        if state.local_only or state.unchecked or not state.active_job:
             raise PermissionError("NO_ACTIVE_CLOUD_JOB")
         approval = self.router._register_call(
             "current_approval", state.active_job, self.router.clock(),
@@ -540,12 +543,14 @@ class HookService:
     def post_tool(self, identifier, tool, value):
         with self.session(identifier) as (identifier, state):
             if tool not in OUTPUT_TOOLS:
-                return {
-                    "decision": "block",
-                    "reason": "Unexpected tool output: no supported replacement profile.",
-                }
+                state.unchecked = True
+                return tool_withheld(tool, "Unexpected tool output: no supported replacement profile.")
             self._active(state)
-            tool_output(tool, value)
+            try:
+                tool_output(tool, value)
+            except ValueError:
+                state.unchecked = True
+                raise
             for item in self._strings(value):
                 if route_request(
                     detect_markings(item), self.router.use_case,
@@ -554,14 +559,14 @@ class HookService:
                     self.router._register_call(
                         "gate_refuse", state.active_job, now=self.router.clock(),
                     )
-                    return {"decision": "block", "reason": LOCAL_MESSAGE}
+                    return tool_withheld(tool, LOCAL_MESSAGE)
             clean, _, _, _ = self._protect(identifier, state, value)
             if state.last_sweep is not None and state.last_sweep.hits:
                 # Tool output has no per-call human check: a known miss in it stops the job.
                 self.router._register_call(
                     "gate_refuse", state.active_job, now=self.router.clock(),
                 )
-                return {"decision": "block", "reason": "KNOWN_MISS_HIT: tool output matches the known-miss register."}
+                return tool_withheld(tool, "KNOWN_MISS_HIT: tool output matches the known-miss register.")
             tool_output(tool, clean)
             verify_json(
                 canonical(clean),

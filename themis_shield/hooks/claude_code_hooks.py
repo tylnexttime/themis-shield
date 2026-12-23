@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import os
+
 from themis_shield.config import UseCasePolicy
 from themis_shield.detectors.markings import detect_markings
 from themis_shield.routing import Route, route_request
 
 from .client import HookClient
-from .protocol import LOCAL_MESSAGE, bounded, prompt_block, session_id, text
+from .protocol import LOCAL_MESSAGE, bounded, prompt_block, prompt_refusal, session_id, text
 
 
 _PROMPT_POLICY = UseCasePolicy("managed-hooks-synthetic", (), synthetic_only=True)
+MENTIONS_OFF = "CLAUDE_CODE_DISABLE_FILE_MENTIONS"
+
+
+def _mentions_off():
+    # The words Claude Code itself reads as "on". Anything else counts as not set.
+    return os.environ.get(MENTIONS_OFF, "").strip().casefold() in {"1", "true", "yes", "on"}
 
 
 def _event(payload):
@@ -31,6 +39,9 @@ def user_prompt_submit(payload, *, client=None):
     routing = route_request(detect_markings(prompt), _PROMPT_POLICY)
     if routing.route == Route.LOCAL_ONLY:
         return prompt_block(LOCAL_MESSAGE)
+    refusal = prompt_refusal(event, mentions_off=_mentions_off())
+    if refusal is not None:
+        return prompt_block(refusal)
     return (client or HookClient()).call("UserPromptSubmit", {
         "session_id": _session(event), "prompt": prompt,
     })

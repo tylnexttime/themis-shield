@@ -12,6 +12,7 @@ from typing import TextIO
 from themis_shield.cloud.openai_compat import canonical, strict_json
 from . import claude_code_hooks
 from .client import HookClient
+from .protocol import OUTPUT_TOOLS, UNCHECKED_OUTPUT_MESSAGE, tool_output, tool_withheld
 
 
 MAXIMUM_INPUT_CHARACTERS = 1024 * 1024
@@ -31,6 +32,23 @@ USAGE = (
     "Needs a running `themis serve` and a provisioned gate token; see "
     "examples/claude-code-managed-settings.example.json.\n"
 )
+
+
+def _unchecked_output(event, payload):
+    """The reply for a tool result the gate did not check, or None when only a failure exit is left.
+
+    After a failed PostToolUse hook the model gets the result as the tool wrote it, whatever ``onFailure`` says, so a
+    failure must answer with a replacement. A known tool whose result has another shape cannot be replaced.
+    """
+    if event != "PostToolUse" or type(payload) is not dict or not isinstance(payload.get("tool_name"), str):
+        return None
+    tool = payload["tool_name"]
+    if tool in OUTPUT_TOOLS:
+        try:
+            tool_output(tool, payload.get("tool_response"))
+        except Exception:
+            return None
+    return tool_withheld(tool, UNCHECKED_OUTPUT_MESSAGE)
 
 
 def main(
@@ -56,6 +74,19 @@ def main(
         diagnostic.write("themis: unknown hook event\n" + USAGE)
         diagnostic.flush()
         return 1
+    payload = None
+
+    def reply(response):
+        # Validate serialization before writing any part of a response.
+        encoded = canonical(response).decode("utf-8")
+        if response:
+            if stdout is None:
+                # UTF-8 bytes, not the locale code page of the text stream.
+                outgoing.buffer.write((encoded + "\n").encode("utf-8"))
+            else:
+                outgoing.write(encoded + "\n")
+            outgoing.flush()
+
     try:
         if len(arguments) != 1 or arguments[0] not in EVENT_FUNCTIONS:
             raise ValueError("UNKNOWN_EVENT")
@@ -82,17 +113,16 @@ def main(
         response = handler(payload, client=transport)
         if type(response) is not dict:
             raise ValueError("INVALID_HANDLER_REPLY")
-        # Validate serialization before writing any part of a response.
-        encoded = canonical(response).decode("utf-8")
-        if response:
-            if stdout is None:
-                # UTF-8 bytes, not the locale code page of the text stream.
-                outgoing.buffer.write((encoded + "\n").encode("utf-8"))
-            else:
-                outgoing.write(encoded + "\n")
-            outgoing.flush()
+        reply(response)
         return 0
     except Exception:
+        try:
+            unchecked = _unchecked_output(arguments[0], payload)
+            if unchecked is not None:
+                reply(unchecked)
+                return 0
+        except Exception:
+            pass
         try:
             diagnostic.write("themis: hook failed; no payload diagnostics emitted\n")
             diagnostic.flush()
