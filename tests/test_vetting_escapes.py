@@ -12,14 +12,15 @@ from xml.etree import ElementTree
 
 import pytest
 
-from themis_shield.formats.spelling import MAX_PASSES, read_escapes
+from themis_shield.formats.spelling import MAX_PASSES, read_escapes, readings
 from themis_shield.vault import InMemoryVault
 from themis_shield.vetting import ReleaseInfo, read_release, vet_release
 
 from router_fakes import NOW, Finders, harness
 
 RELEASE = ReleaseInfo("DA-0042", "synthetic-roster", "R-2026-11-01", "Summarise roster coverage", "cloud-deidentified")
-NAMES = ("Mara Lindahl", "张伟", "Łucja Wąsowska", "Renée Müller", "Siobhán O'Hara", "0491 570 156", "22/02/1978")
+NAMES = ("Mara Lindahl", "张伟", "Łucja Wąsowska", "Renée Müller", "Siobhán O'Hara", "0491 570 156", "22/02/1978",
+         "nguyễn.thảo", "tomáš.novák", 'Mereana "Merri" Tipene', "Tom & Mara Lindahl")
 
 
 class Reads(Finders):
@@ -70,6 +71,14 @@ CASES = {
     "yaml": ("a.yaml", 'name: "Ren\\xE9e M\\xFCller"\nother: "\\u5F20\\u4F1F"\n', lambda text: text),
     "a path as git prints it": ("a.log", 'new file: "Ren\\303\\251e M\\303\\274ller.docx"', lambda text: text),
     "an address": ("a.md", "[page](people/Mara%20Lindahl.html)", lambda text: text.replace("%20", " ")),
+    # the name is there after one layer; the next takes its first letter for a line break
+    "a Windows folder": ("a.json", json.dumps({"path": "C:\\Users\\nguyễn.thảo\\Documents"}), _json),
+    "a domain account": ("a.json", json.dumps({"by": "CORP\\tomáš.novák"}), _json),
+    "a domain account on a page": ("a.html", "<p>CORP\\tom&aacute;&#353;.nov&aacute;k</p>", _page),
+    # only the escapes of quotation marks and "&"
+    "a name with quotation marks": ("a.json", json.dumps({"name": 'Mereana "Merri" Tipene'}), _json),
+    "two names joined by &": ("a.html", "<p>Tom &amp; Mara Lindahl</p>", _page),
+    "codes with zeros in front": ("a.html", "<p>&#0000024352;&#x00004F1F;</p>", _page),
 }
 
 
@@ -79,7 +88,7 @@ def test_a_value_behind_an_escape_does_not_leave(tmp_path, case):
     documents, released = _vet(tmp_path, {name: text})
     assert documents[0]["decision"] == "RELEASE"
     left = released["0001"]
-    assert not [value for value in NAMES if value in read(left) or value in read_escapes(left).text]
+    assert not [value for value in NAMES if value in read(left) or any(value in item.text for item in readings(left))]
     assert "⟦" in read(left)                      # replaced where it stood, in a file that still opens
 
 
@@ -121,6 +130,17 @@ def test_a_marking_a_key_and_a_picture_behind_an_escape_count(tmp_path):
     assert documents[1]["decision"] == "BLOCK"
     assert "ASK:file-parts-not-read:embedded-picture" in documents[2]["reasons"]
     assert released == {}
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.json", json.dumps({"x": json.dumps({"password": "hunter2horse"})})),
+    ("a.log", '04:12 INFO body={\\"password\\": \\"hunter2horse\\"}'),
+    ("a.jsonl", json.dumps([json.dumps({"password": "hunter2horse"})]) + "\n"),
+    ("a.html", '<div data-login="{&quot;password&quot;: &quot;hunter2horse&quot;}"></div>'),
+])
+def test_a_password_in_a_message_inside_a_message_blocks(tmp_path, name, text):
+    documents, released = _vet(tmp_path, {name: text})
+    assert documents[0]["decision"] == "BLOCK" and released == {}
 
 
 def test_escapes_deeper_than_the_reader_follows_hold_the_file(tmp_path):

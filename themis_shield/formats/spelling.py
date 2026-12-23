@@ -3,8 +3,8 @@
 A JSON, XML or HTML file is checked and released in its own spelling, so that it stays a JSON, XML or HTML file. That
 spelling can hide a value: Python's json.dumps writes a Polish name as "\\u0141ucja" unless told otherwise, a web page
 has "Ren&eacute;e", and in "Call\\n0491 570 156" the number begins with the letter n. A program that opens the released
-file shows the value, so the detectors must see it too: ``read_escapes`` gives the text to look at, and where each part
-of it stands in the file.
+file shows the value, so the detectors must see it too: ``readings`` gives the texts to look at, and ``Spelling.to_source``
+where each part of one stands in the file.
 """
 
 from __future__ import annotations
@@ -24,9 +24,8 @@ _ESCAPE = re.compile(
     r"|\\u(?P<four>[0-9a-fA-F]{4})|\\u\{(?P<braces>[0-9a-fA-F]{1,6})\}|\\U(?P<eight>[0-9a-fA-F]{8})"
     r"|(?P<bytes>(?:\\x[0-9a-fA-F]{2})+|(?:\\[0-3][0-7]{2})+|(?:%[0-9a-fA-F]{2})+)"
     r"|\\(?P<one>[nrtbfv\"'/\\])"
-    r"|(?P<entity>&\#[0-9]{1,7};?|&\#[xX][0-9a-fA-F]{1,6};?|&[A-Za-z][A-Za-z0-9]{1,31}(?:;|(?![A-Za-z0-9=])))")
+    r"|(?P<entity>&\#0{0,24}[0-9]{1,7};?|&\#[xX]0{0,24}[0-9a-fA-F]{1,6};?|&[A-Za-z][A-Za-z0-9]{1,31}(?:;|(?![A-Za-z0-9=])))")
 _ONE = {"n": "\n", "r": "\r", "t": "\t", "b": " ", "f": " ", "v": " "}
-_SYNTAX = frozenset('"<>&\\')
 
 
 def _bytes_of(spelled: str) -> str | None:
@@ -63,11 +62,9 @@ def _read(match: re.Match[str]) -> str | None:
 
 @dataclass(frozen=True)
 class Spelling:
-    """``text``: the escapes written out. ``hides``: one of them can stand inside a value or against it, so the detectors
-    must read ``text`` as well (a quotation mark or an angle bracket cannot: a value ends there in either spelling)."""
+    """``text``: the escapes written out. ``too_deep``: there are more layers than are followed."""
 
     text: str
-    hides: bool = False
     too_deep: bool = False
     _passes: tuple = ()
 
@@ -94,28 +91,46 @@ def _before(begins: list[int], cuts: list[tuple[int, int, int]], at: int) -> tup
     return source_end + at - end, source_end + at - end
 
 
-def read_escapes(text: str) -> Spelling:
-    """The text with its escapes written out, layer by layer. Without one it is the text itself."""
-    hides = False
+def readings(text: str) -> tuple[Spelling, ...]:
+    """Every text a person can see behind the escapes, layer by layer; empty when there is none.
+
+    Every layer, because the next one can go too far: "C:\\\\Users\\\\nguy\\u1ec5n" in a JSON file is a folder after one
+    pass, and after a second pass the first letter of the name is taken for a line break. And the character codes of a page
+    alone, because a backslash is no escape there."""
+    whole = read_escapes(text)
+    found = [read_escapes(text, count) for count in range(1, len(whole._passes))] + [whole] * whole.changed
+    if "&" in text and "\\" in text:
+        found.append(read_escapes(text, codes_only=True))
+    texts: dict[str, Spelling] = {}
+    for item in found:
+        if item.changed:
+            texts.setdefault(item.text, item)
+    return tuple(texts.values())
+
+
+def read_escapes(text: str, most: int | None = None, *, codes_only: bool = False) -> Spelling:
+    """The text with its escapes written out, layer by layer (``most``: so many layers). Without one it is the text itself.
+    ``codes_only``: only "&eacute;" and "&#24352;"."""
     passes = []
     while "\\" in text or "&" in text or "%" in text:
         pieces, begins, cuts, cursor, length = [], [], [], 0, 0
         for match in _ESCAPE.finditer(text):
+            if codes_only and match.lastgroup != "entity":
+                continue
             plain = _read(match)
             if plain is None:
                 continue
             plain = clean_text(plain)              # as in every surface: what shows as nothing is not there (R5-02)
-            hides = hides or plain not in _SYNTAX or match.group()[-1].isalnum()
             pieces += (text[cursor:match.start()], plain)
             length += match.start() - cursor
             begins.append(length)
             length += len(plain)
             cuts.append((length, match.start(), match.end()))
             cursor = match.end()
-        if not cuts:
+        if not cuts or len(passes) == most:
             break
         if len(passes) == MAX_PASSES:
-            return Spelling(text, True, True, tuple(passes))
+            return Spelling(text, True, tuple(passes))
         passes.append((begins, cuts))
         text = "".join(pieces) + text[cursor:]
-    return Spelling(text, hides, False, tuple(passes))
+    return Spelling(text, False, tuple(passes))
