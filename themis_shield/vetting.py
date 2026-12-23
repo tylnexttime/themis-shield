@@ -892,7 +892,10 @@ def vet_release(
     excluded = {entry["sha256"] for entry in resolutions.values() if entry["resolution"] == "exclude"}
     # An excluded document whose content is nowhere here was changed or taken out. Changed, it may stand at any number
     # (a file added or removed moves them all): until the entry is corrected, nothing is released by itself.
-    excluded_lost = bool(excluded - set(hashes))
+    # Found elsewhere is not enough: it can be a copy (or, for files that could not be read, any other such file).
+    excluded_lost = any(
+        entry["resolution"] == "exclude" and not (0 < i <= len(hashes) and hashes[i - 1] == entry["sha256"])
+        for i, entry in resolutions.items())
     # The codebook handle is printed in the record, so it is never a piece of a content hash (DD-62): it comes from
     # the release's identifiers, which the record names anyway. The same release in the same codebook keeps its
     # placeholders (the clean package is deterministic for the same codebook).

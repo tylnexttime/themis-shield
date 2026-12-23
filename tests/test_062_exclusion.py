@@ -84,10 +84,11 @@ def test_an_excluded_document_stays_out_when_the_detectors_find_less_than_before
     ([("0.txt", OTHER), ("a.txt", CLEAN + " Edited.")], {1: _entry(CLEAN)}, [1, 2], []),      # edited and moved
     ([("a.txt", OTHER)], {7: _entry(CLEAN)}, [1], []),                                        # no such number any more
     ([("0.txt", OTHER), ("a.txt", CLEAN)], {1: _entry(CLEAN)}, [1, 2], []),                   # a file added before it
-    ([("b.txt", CLEAN), ("c.txt", OTHER)], {3: _entry(CLEAN)}, [1], ["doc-0002.txt"]),        # files before it removed
+    ([("b.txt", CLEAN), ("c.txt", OTHER)], {3: _entry(CLEAN)}, [1, 2], []),                   # files before it removed
+    ([("0.txt", OTHER), ("a-old.txt", CLEAN), ("a.txt", CLEAN + " Edited.")], {1: _entry(CLEAN)}, [1, 2, 3], []),
     ([("a.txt", CLEAN), ("b.txt", CLEAN)], {1: _entry(CLEAN)}, [2], []),                      # an identical copy
     ([("a.txt", CLEAN)], {1: {**_entry(CLEAN), "sha256": sha256_text(CLEAN).upper()}}, [1], []),
-], ids=["edited", "edited-and-moved", "no-such-number", "moved-down", "moved-up", "copy", "capitals"])
+], ids=["edited", "edited-and-moved", "no-such-number", "moved-down", "moved-up", "old-copy-left", "copy", "capitals"])
 def test_an_exclusion_that_does_not_match_exactly_holds_the_document(tmp_path, docs, entries, held, released):
     record, rows, written, _ = _vet(tmp_path, docs, entries)
     assert record["part3_run"]["unresolved_asks"] == held and record["status"] == "incomplete"
@@ -118,6 +119,16 @@ def test_while_an_excluded_document_cannot_be_found_nothing_is_released_by_itsel
     assert released == ["doc-0001.txt", "doc-0003.txt"] and record["status"] == "ready-for-review"
     record, _, released, _ = _vet(tmp_path, [("a.txt", CLEAN)], {7: _entry(OTHER, "release")}, out="release-entry")
     assert released == ["doc-0001.txt"] and not _check(record)["passed"]       # a stale "release" holds nothing: a check
+
+
+def test_an_exclusion_of_an_unreadable_file_is_not_met_by_another_unreadable_file(tmp_path):
+    """Files that could not be read all have the same hash. The excluded one can be read now and stands at another number."""
+    unreadable = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855:unreadable"
+    docs = [("0.txt", OTHER), ("a.pdf", CLEAN), ("z.pdf", None, ("ocr-unavailable",))]
+    record, _, released, target = _vet(tmp_path, docs, {1: {**_entry(CLEAN), "sha256": unreadable}})
+    assert released == [] and record["status"] == "incomplete"
+    with zipfile.ZipFile(target / "clean-package.zip") as archive:
+        assert "committee" not in archive.read("clean.md").decode("utf-8")
 
 
 def test_a_release_entry_never_applies_to_another_document(tmp_path):
