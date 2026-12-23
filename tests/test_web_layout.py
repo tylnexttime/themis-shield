@@ -735,6 +735,7 @@ def test_l11_no_fixed_approval_length_and_the_board_command_is_complete(browser)
     text = page.locator("#review-content").inner_text()
     assert "themis register approve JOB-2026-0004 --as-role review-board --reason BOARD_APPROVED" in text
     assert "--board-decision-id" in text
+    assert f"--package {SHOWN}" in text  # 0.7 security review, round 2, M4: the board names the text shown here
     assert page.errors == []
 
 

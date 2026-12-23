@@ -506,11 +506,18 @@ class TwoStageCommands:
                 expected_revision=expected_revision, **approval_kwargs,
             )
 
-    def approve(self, job_id, approver_role, decision_reason, now=None, *, approver_identity, **approval_kwargs):
+    def approve(
+        self, job_id, approver_role, decision_reason, now=None, *, approver_identity, manifest_hash=None,
+        **approval_kwargs,
+    ):
+        """Both stages of the package that is current. ``manifest_hash``, which every caller for a person gives: the
+        package that person read; any other one is refused, and nothing is recorded."""
         from .sqlite_store import utc
         now = utc(now)
         with self._transaction() as db:
             row = self._row(db, job_id)
+            if manifest_hash is not None and manifest_hash != row["manifest_hash"]:
+                raise PackageNotShown("the clean package is not the one this decision names")
             result = self._decide_stage(
                 db, row, 1, approver_role, approver_identity, decision_reason, now, **approval_kwargs,
             )

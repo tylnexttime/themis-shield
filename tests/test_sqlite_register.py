@@ -647,12 +647,14 @@ def test_cli_happy_path_safe_show_and_export(store, tmp_path, capsys):
     shown = capsys.readouterr().out
     assert "Summary" in shown and "Operator due" in shown
     assert ACTOR not in shown and "requester_identity" not in shown
+    package = next(line for line in shown.splitlines() if line.startswith("Package (")).split(": ")[1]
     assert main(common + [
         "approve", job.job_id, "--as-role", "operator",
-        "--identity", OPERATOR, "--reason", "ROUTINE_APPROVED",
+        "--identity", OPERATOR, "--reason", "ROUTINE_APPROVED", "--package", package,
     ]) == 0
     output = capsys.readouterr().out
     assert "Approved" in output and "explicitly re-run" in output
+    assert f"the summary (step 1) and the exact text (step 2). Package: {package}" in output
     assert main(common + ["report", "--unsuppressed-synthetic"]) == 0
     assert "approval_latency_business_hours" in capsys.readouterr().out
     export = tmp_path / "controlled.csv"
@@ -670,7 +672,7 @@ def test_cli_unsafe_reason_not_echoed(store, capsys):
     job = awaiting(store)
     assert main([
         "--db", str(store.path), "approve", job.job_id,
-        "--reason", "SYNTHETIC_UNSAFE@example.invalid",
+        "--reason", "SYNTHETIC_UNSAFE@example.invalid", "--package", store.get_details(job.job_id)["manifest_hash"],
     ]) == 2
     captured = capsys.readouterr()
     assert "SYNTHETIC_UNSAFE" not in captured.out + captured.err

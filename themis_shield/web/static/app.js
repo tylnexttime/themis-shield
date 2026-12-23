@@ -1326,8 +1326,9 @@ function decisionCard(id, job) {
     const callout = node("div", null, "callout held");
     callout.append(node("p", "Referred to the review board: only the board can approve or refuse this job now, on the "
       + "command line (replace BOARD-REFERENCE with the board's reference; to refuse, use themis register refuse with "
-      + "the reason REFUSED and the same options):"),
-      node("code", `themis register approve ${id} --as-role review-board --reason BOARD_APPROVED --board-decision-id BOARD-REFERENCE`, "command"),
+      + "the reason REFUSED and the same options, without --package). The command names the package of the text shown "
+      + "here: if the text changes, it is refused."),
+      node("code", `themis register approve ${id} --as-role review-board --reason BOARD_APPROVED --board-decision-id BOARD-REFERENCE --package ${review.manifest_hash}`, "command"),
       node("p", "From this page you can still stop the document at an open hold point, which refuses the job."));
     card.append(callout);
   }

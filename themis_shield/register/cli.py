@@ -12,7 +12,7 @@ import sys
 
 from ..timezone import business_timezone
 from .client import JobStatus
-from .models import REASONS
+from .models import REASONS, PackageNotShown
 from .sqlite_store import SqliteRegister
 
 
@@ -61,6 +61,11 @@ def parser():
         )
         if command == "approve":
             decision.add_argument("--duration-days", type=int)
+            decision.add_argument(
+                "--package", required=True, metavar="HASH",
+                help="The package you read, by its full hash: the Review screen gives it with the text, and `show` prints "
+                     "the current one. Any other package is refused.",
+            )
     commands.add_parser("expire")
     report = commands.add_parser("report")
     report.add_argument("--unsuppressed-synthetic", action="store_true")
@@ -68,6 +73,23 @@ def parser():
     export.add_argument("--output", type=Path, required=True)
     commands.add_parser("reason-codes")
     return result
+
+
+def _approved(before, after) -> str:
+    """What this command approved, by name: the steps it took and the package they are of."""
+    if before["status"] != after["status"] == JobStatus.ESCALATED_REVIEW.value:
+        return "Nothing was approved: this is a major job, so it was referred to the review board."
+    steps = [
+        words for stage, words in (("stage1", "the summary (step 1)"), ("stage2", "the exact text (step 2)"))
+        if after[stage] == "approved" != before[stage]
+    ]
+    text = f"Approved now: {' and '.join(steps) or 'nothing new'}. Package: {after['manifest_hash']}"
+    if after["status"] != JobStatus.APPROVED.value:
+        text += "\nNot approved in full: " + (
+            "the exact text is not finished yet." if after["package"] != "ready"
+            else "the requester has not confirmed this package yet."
+        )
+    return text
 
 
 def main(argv=None) -> int:
@@ -100,6 +122,8 @@ def main(argv=None) -> int:
                 ("Documents", row["source_document_count"]),
                 ("Words", row["source_word_count"]),
                 ("Marking", row["marking_class"]), ("Route", row["route"]),
+                ("Package (approve names it with --package)", row["manifest_hash"]),
+                ("Package state", row["package"]),
                 ("Sensitive path", row["sensitive_path"]),
                 ("Requested days", row["requested_duration_days"]),
                 ("Tier", row["tier"]), ("Approver role", row["approver_role"]),
@@ -121,13 +145,17 @@ def main(argv=None) -> int:
                     "board_decision_id": args.board_decision_id,
                     "decision_outcome": args.board_outcome,
                 }
+                before = store.get_details(args.job_id)
                 if args.command == "approve":
                     parameters["approved_duration_days"] = args.duration_days
+                    parameters["manifest_hash"] = args.package
                 getattr(store, args.command)(
                     args.job_id, args.as_role, args.reason, **parameters,
                 )
             row = store.get_details(args.job_id)
             print(f'SYNTHETIC: {row["job_id"]}: {row["status"]}')
+            if args.command == "approve":
+                print(_approved(before, row))
             if row["status"] == JobStatus.APPROVED.value:
                 print(f'Expiry: {display_time(row["expiry_utc"])}')
                 print("Approval does not send anything; requester must explicitly re-run.")
@@ -143,6 +171,16 @@ def main(argv=None) -> int:
             number = store.export_interim(args.output)
             print(f"SYNTHETIC: exported {number} safe rows; CSV is not approval authority.")
         return 0
+    except PackageNotShown:
+        # The same code, text and next step as the web page's refusal.
+        from ..web.reasons import catalogue, next_steps
+        code = "PACKAGE_NOT_SHOWN"
+        print(
+            f"Refused [{code}]: {catalogue()[code]} What to do: {next_steps()[code]} On the command line, name the "
+            "package of the text you read with --package.",
+            file=sys.stderr,
+        )
+        return 2
     except (ValueError, PermissionError, KeyError, OverflowError, OSError, sqlite3.Error):
         # Never echo exception arguments: they may contain caller input or paths.
         print(
