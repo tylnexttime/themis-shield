@@ -67,6 +67,10 @@ class PackageNotShown(PermissionError):
     """A decision names a clean package that is not the job's current one: it was taken on a text that changed."""
 
 
+class ApprovalUsed(PermissionError):
+    """The approval was already used for its one send."""
+
+
 def summary_guard(value: str) -> str:
     if (
         not isinstance(value, str)

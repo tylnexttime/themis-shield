@@ -25,6 +25,7 @@ from themis_shield import app_services as services
 from themis_shield import review as reviews
 from themis_shield.cloud.openai_compat import canonical, strict_json
 from themis_shield.register.models import PackageNotShown
+from themis_shield.register.models import ApprovalUsed
 from themis_shield.router import GateFailure
 from themis_shield.runtime.calibration import CalibrationStore, calibrate
 from themis_shield.runtime.resources import read_identity
@@ -198,6 +199,8 @@ def create_app(
             return error("NOT_FOUND_OR_EXPIRED", 404)
         except PackageNotShown:
             return error("PACKAGE_NOT_SHOWN", 409)
+        except ApprovalUsed:
+            return error("APPROVAL_USED", 409)
         except PermissionError:
             return error("OPERATION_REFUSED", 403)
         except ValueError:
@@ -577,6 +580,23 @@ def create_app(
     @app.post("/api/operator/{job_id}/escalate")
     async def escalate(job_id: str, request: Request):
         return await operator_action(job_id, request, "escalate")
+
+    @app.post("/api/operator/{job_id}/withdraw-approval")
+    async def withdraw_approval(job_id: str, request: Request):
+        # An approval that has not been used yet can be taken back; the job is then refused.
+        if not operator_enabled():
+            return error("OPERATOR_CONSOLE_DISABLED", 404)
+        try:
+            await body(request, set())
+        except Exception:
+            return error("INVALID_OPERATOR_ACTION", 400)
+
+        def withdraw():
+            router.register.withdraw_approval(
+                job_id, approver_identity=router.operator_identity, now=router.clock(),
+            )
+            return services.job_view(router.register.get_details(job_id))
+        return await operation(withdraw)
 
     # -- Operator review, point by point (review.py). Every route here is under /api/operator/, so the boundary
     # already refuses anything but the Operator credential (the client token and client session get 403).

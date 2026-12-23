@@ -40,6 +40,9 @@ FIXED = {
     "CONVERSATION_BUSY": "Another request is using this conversation.",
     "JOB_ALREADY_COMPLETED": "This job is complete; new work needs a new request.",
     "APPROVAL_NOT_ACTIVE": "This job is closed and has no active permission to send.",
+    "APPROVAL_USED": (
+        "The approval of this job was already used for one send. An approval is good for one send, whatever became of it."
+    ),
     "LOCAL_AUTHORITY_REQUIRED": "Authorised local processing is required.",
     "SPARK_NOT_CONFIGURED": "The DGX Spark target is not configured; there is no cloud fallback.",
     "LOCAL_OUTPUT_INCOMPLETE": "The local answer did not complete successfully.",
@@ -327,8 +330,8 @@ _FINDINGS = (
 )
 _RESTORE = "Ask again in a new conversation; if it keeps happening, choose \"Send using the local model\"."
 _CLOUD_RETRY = (
-    "Start the work again in a new conversation later; if it fails again, tell the maintainer, who can check the cloud "
-    "endpoint and the key."
+    "Start the work again in a new conversation later, as a new job with its own approval; if it fails again, tell the "
+    "maintainer, who can check the cloud endpoint and the key."
 )
 _MARKING = "Nothing is needed from you unless the marking shown is wrong; then correct it in the text and check again."
 
@@ -396,7 +399,14 @@ NEXT_STEPS = {
     ),
     "CONVERSATION_BUSY": "Wait for the answer to the message already being processed, then check and send yours again.",
     "JOB_ALREADY_COMPLETED": "Read the answer already given; for new work, start a new conversation.",
-    "APPROVAL_NOT_ACTIVE": "Start the work again in a new conversation; this job is closed and cannot be reopened.",
+    "APPROVAL_NOT_ACTIVE": (
+        "Start the work again in a new conversation; this job is closed and cannot be reopened. It is a new job, so it "
+        "needs a new approval."
+    ),
+    "APPROVAL_USED": (
+        "Start the work again in a new conversation, which makes a new job with its own approval; an approval that was "
+        "used cannot be withdrawn."
+    ),
     "LOCAL_AUTHORITY_REQUIRED": (
         "Ask the maintainer to switch on local answering ([gate] local_authorised) and restart the gate; until then "
         "nothing is answered by the local model."
@@ -509,7 +519,7 @@ NEXT_STEPS = {
     # Completion and peer-check codes.
     "FINISHED": "Nothing is needed from you: the job is finished.",
     "NO_OUTPUT": "Start the work again in a new conversation if you still need an answer.",
-    "STOPPED": "Nothing is needed from you: nothing of this job was sent; start a new conversation for new work.",
+    "STOPPED": "Start the work again in a new conversation if you still need the answer: this one was cut off.",
     "CHECKED": "Nothing is needed from you: the clean package was checked by a second person.",
     "REVIEW_REQUIRED": "Ask a second person to check the clean package again before it is used.",
     # Known miss and trip-wire.
@@ -639,6 +649,14 @@ NEXT_STEPS = {
     "STAGE1_REASSESS": "Operator: read the changed summary, then \"Approve the summary\" again (step 1) or refuse it.",
     "GATE_REFUSED": _NEW_CONVERSATION,
     "SEND_AUTHORISED": _STAGES,
+    "SEND_STOPPED": (
+        "Start the work again in a new conversation if you still need the whole answer; that is a new job with its own "
+        "approval."
+    ),
+    "APPROVAL_WITHDRAWN": (
+        "Requester: start the work again in a new conversation if you still need it; the Operator took this approval "
+        "back."
+    ),
     "ABANDONED_SYNTHETIC": "Start the work again in a new conversation; this one was withdrawn after 30 idle minutes.",
     # Escalation: both finders run.
     "ESCALATE:tier1-personal-finding": _ESCALATE,
@@ -698,7 +716,8 @@ NEXT_STEPS = {
     ),
     "CLOUD_HTTP": _CLOUD_RETRY,
     "CLOUD_TRANSPORT": (
-        "Check this computer's network connection, then start the work again in a new conversation."
+        "Check this computer's network connection, then start the work again in a new conversation. The approval is used "
+        "up even if nothing reached the cloud service: the new job needs its own."
     ),
     "CLOUD_PROTOCOL": _CLOUD_RETRY,
     "CLOUD_REFUSED": (

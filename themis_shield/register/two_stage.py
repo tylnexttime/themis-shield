@@ -11,8 +11,9 @@ from ..detectors.markings import MarkingClass, marking_policy
 from ..routing import Route
 from .client import JobStatus as S, is_major, operator_due_utc
 from .models import (
+    ApprovalUsed,
     PILOT_ROLE, JobIntake, PackageNotShown, canonical_json, identity, major_codes,
-    reason_code, validate_intake,
+    REASONS, reason_code, validate_intake,
 )
 
 
@@ -26,6 +27,11 @@ STAGE_REASONS = {
     "GATE_REFUSED": "Required processing or release control failed.",
     "SEND_AUTHORISED": "Both approvals and the immutable release were validated.",
     "ABANDONED_SYNTHETIC": "Inactive synthetic intake withdrawn after 30 minutes.",
+    "SEND_STOPPED": (
+        "The package was sent and its answer was cut off before the end. An approval is good for one send, and this one "
+        "is used up."
+    ),
+    "APPROVAL_WITHDRAWN": "The Operator withdrew the approval before it was used; nothing of the task is sent.",
 }
 PACKAGE_FIELDS = {
     "manifest_hash", "pii_counts_json", "sensitive_categories_present",
@@ -93,6 +99,20 @@ class TwoStageCommands:
                     f"CREATE TRIGGER IF NOT EXISTS stage_decisions_{action.lower()}_denied "
                     f"BEFORE {action} ON stage_decisions BEGIN "
                     "SELECT RAISE(ABORT,'immutable stage decision'); END"
+                )
+            # One row per approval that was used for a send. The primary key is the rule: an approval is used once.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS approval_uses (
+                    approval_id INTEGER PRIMARY KEY REFERENCES approvals(approval_id),
+                    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+                    occurred_utc TEXT NOT NULL
+                )
+            """)
+            for action in ("UPDATE", "DELETE"):
+                db.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS approval_uses_{action.lower()}_denied "
+                    f"BEFORE {action} ON approval_uses BEGIN "
+                    "SELECT RAISE(ABORT,'immutable register history'); END"
                 )
             db.execute(
                 "UPDATE jobs SET stage1=NULL,package=NULL,stage2=NULL,"
@@ -536,13 +556,72 @@ class TwoStageCommands:
             row = self._move(db, row, S.REFUSED, "gate", "GATE_REFUSED", now, event="REFUSED")
             return _base(self._intake(db, row))
 
+    # The coding assistant's hooks (integration_mode "managed-hooks") do not send through the gate: a released prompt
+    # stays the session's active job, and every tool call of that session asks for its approval again
+    # (hooks/service.py). Their approval is therefore marked as used but stays current until the session stops.
+    @staticmethod
+    def _one_send(row):
+        return row["integration_mode"] != "managed-hooks"
+
+    def _latest_approval_id(self, db, row):
+        found = db.execute(
+            "SELECT approval_id FROM approvals WHERE job_id=? ORDER BY approval_id DESC LIMIT 1", (row["job_id"],),
+        ).fetchone()
+        return None if found is None else found[0]
+
+    def _approval_spent(self, db, row):
+        return self._one_send(row) and db.execute(
+            "SELECT 1 FROM approval_uses WHERE approval_id=?", (self._latest_approval_id(db, row),),
+        ).fetchone() is not None
+
+    def approval_used(self, job_id):
+        """True once the job's latest approval was used for its one send, whatever became of that send."""
+        with self._transaction() as db:
+            return self._approval_spent(db, self._row(db, job_id))
+
+    def current_approval(self, job_id, now=None):
+        """The approval a send (or a handover) could use now: None once it was used."""
+        from .sqlite_store import utc
+        with self._transaction() as db:
+            row = self._row(db, job_id)
+            return None if self._approval_spent(db, row) else self._approval_for(db, row, utc(now))
+
+    def withdraw_approval(self, job_id, *, approver_identity, now=None):
+        """An Operator takes back an approval that has not been used: the job is refused, so nothing can be sent on it.
+        The register's lock decides between this and a send: whichever comes first, the other is refused."""
+        from .sqlite_store import utc, _base
+        now = utc(now)
+        with self._transaction() as db:
+            row = self._row(db, job_id)
+            actor = identity(approver_identity)
+            if actor == self._intake(db, row).requester_identity:
+                raise PermissionError("the requester withdraws the job, not the approval")
+            if S(row["status"]) != S.APPROVED:
+                raise PermissionError("this job has no approval to withdraw")
+            if self._approval_spent(db, row):
+                raise ApprovalUsed("the approval was already used")
+            self._update(db, job_id, {"decision_reason": REASONS["APPROVAL_WITHDRAWN"]})
+            row = self._move(
+                db, self._row(db, job_id), S.REFUSED, "operator", "APPROVAL_WITHDRAWN", now, actor, event="REFUSED",
+            )
+            return _base(self._intake(db, row))
+
     @contextmanager
     def release_guard(self, job_id, manifest_hash, *, now=None):
-        from .sqlite_store import utc
+        """One send of exactly the approved package. The approval is used up, and that is committed, before the body
+        runs, so before the first byte leaves: whatever happens to the send (a lost connection, a client that stops
+        reading, a crash), the same approval never authorises another."""
+        from .sqlite_store import stamp, utc
         now = utc(now)
         with self._transaction() as db:
             row = self._row(db, job_id)
             if row["manifest_hash"] != manifest_hash or not self._approval_for(db, row, now):
                 raise PermissionError("release no longer authorised")
+            if self._approval_spent(db, row):
+                raise ApprovalUsed("one approval authorises one send")
+            db.execute(
+                "INSERT OR IGNORE INTO approval_uses VALUES (?,?,?)",
+                (self._latest_approval_id(db, row), job_id, stamp(now)),
+            )
             self._stage_event(db, row, "SEND_AUTHORISED", now)
-            yield
+        yield

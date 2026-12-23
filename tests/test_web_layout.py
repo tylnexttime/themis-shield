@@ -821,6 +821,34 @@ def test_every_decision_on_a_text_names_the_package_the_page_shows(browser):
     assert page.errors == []
 
 
+def test_an_operator_can_withdraw_an_unused_approval_from_the_jobs_screen(browser):
+    """0.7 security review, finding 10: the button is there for the Operator's session (alone or beside the
+    requester's) on an Approved job only, asks first, and says so when the gate answers that the approval was used."""
+    from themis_shield.web.reasons import next_steps
+    approved = {**QUEUE_JOB, "job_id": "JOB-2026-0007", "status": "Approved", "stage1": "approved", "stage2": "approved"}
+    path = f"/api/operator/{approved['job_id']}/withdraw-approval"
+    requester = open_page(browser, FakeGate(status=status_body("client", roles=["client"]), jobs=[approved]))
+    requester.locator('[data-screen="jobs"]').click()
+    requester.locator("#jobs-list .row").first.wait_for()
+    assert requester.get_by_role("button", name="Withdraw the approval").count() == 0
+    for status in (status_body("operator"), status_body("client", roles=["client", "operator"])):
+        gate = FakeGate(status=status, jobs=[QUEUE_JOB, approved], next_steps=next_steps(),
+                        errors={("POST", path): (409, "APPROVAL_USED")})
+        page = open_page(browser, gate)
+        page.locator('[data-screen="jobs"]').click()
+        page.locator("#jobs-list .row").first.wait_for()
+        button = page.get_by_role("button", name="Withdraw the approval")
+        assert button.count() == 1
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        button.click()
+        assert ("POST", path) not in gate.calls
+        page.once("dialog", lambda dialog: dialog.accept())
+        button.click()
+        page.locator("#error .reason-code").get_by_text("Code APPROVAL_USED").wait_for()
+        assert "What to do: " + next_steps()["APPROVAL_USED"] in page.locator("#error").inner_text()
+        assert ("POST", path) in gate.calls and page.errors == []
+
+
 REAL_CONFIG = """
 stray_setting = "synthetic"
 

@@ -945,6 +945,16 @@ async function loadJobs() {
     controls.append(button("Details", () => action(() => openJob(id)), { disabled: !id }),
       button("Handover", () => action(async () => { $("handover-id").value = id; await showScreen("handover"); }),
         { disabled: !id || ["local", "LOCAL_ONLY"].includes(job.route) || isOperator() }));
+    // The gate decides (it refuses an approval that was used); the button is there for a browser that holds the
+    // Operator's session, beside the requester's or alone.
+    if (job.status === "Approved" && (state.status?.roles || [state.status?.role]).includes("operator")) {
+      controls.append(button("Withdraw the approval", () => action(async () => {
+        if (!window.confirm("Withdraw this approval? The job is refused and cannot be sent; the requester starts again.")) return;
+        await api(`/api/operator/${idPath(id)}/withdraw-approval`, { method: "POST", body: {} });
+        await loadJobs();
+        notice(`The approval of ${id} was withdrawn before it was used. The job is refused.`);
+      }), { kind: "danger" }));
+    }
     item.append(who, what, when, controls);
     list.append(item);
   }

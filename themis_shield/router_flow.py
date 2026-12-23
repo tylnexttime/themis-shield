@@ -119,6 +119,19 @@ def fail_job(router, job, code):
         pass
 
 
+def end_unfinished(router, job):
+    """A job whose package was sent always ends closed. When a client stops reading a streamed answer, no exception
+    reaches the router, so the job is closed here: completed, with the outcome that its answer was cut off."""
+    try:
+        if router.register.get_job(job.job_id).status == S.APPROVED:
+            router.register.complete(
+                job.job_id, decision_reason="SEND_STOPPED", now=router.clock(), completion_outcome_code="STOPPED",
+            )
+            refresh(router, job.job_id)
+    except Exception:
+        pass  # the approval is used up either way (release_guard); the next request for the job closes it
+
+
 def local_due(value):
     if not value:
         return "not available"
@@ -227,6 +240,20 @@ def handle(router, request, headers=None, *, source_document_count=1):
             marking=state.marking_class, confirmation_required=routing.mandatory_confirm,
             document_count=source_document_count,
         )
+        if job.status == S.APPROVED and router._register_call("approval_used", job.job_id):
+            # Sent once already, and the job could not be closed then (the register was busy, for one).
+            end_unfinished(router, job)
+            return router._response(
+                job, "blocked", "APPROVAL_USED",
+                "Not sent: the approval of this job was already used for one send. Start new work as a new request.",
+            )
+        if job.status == S.COMPLETED and router._register_call(
+            "get_details", job.job_id)["completion_outcome_code"] == "STOPPED":
+            return router._response(
+                job, "held", "SEND_STOPPED",
+                "This job was sent and its answer was cut off before the end. Its approval is used up: start new work as "
+                "a new request.",
+            )
         if job.status == S.COMPLETED:
             return router._response(
                 job, "held", "JOB_ALREADY_COMPLETED",
@@ -394,7 +421,10 @@ def handle(router, request, headers=None, *, source_document_count=1):
                 try:
                     owned_stream.close()
                 finally:
-                    owned_cleanup()
+                    try:
+                        end_unfinished(router, job)
+                    finally:
+                        owned_cleanup()
 
             response = RouterResponse(
                 job.job_id, "cloud-tokenised", "APPROVED_TOKENISED", 200,
