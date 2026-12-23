@@ -66,6 +66,10 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
 - **A long text built to be slow no longer stops the gate.** Five text scans and restoration took time that grew with the
   square of the text. They now give the same results in seconds.
 
+### Installation
+
+- The optional `marian` extra installs one fixed commit of Marian. Before, it took whatever was newest on that day.
+
 ### Known, and not in this release
 
 - A name found in a text can still leave in another written form, for example in a file name. See SECURITY.md, "Known limits".

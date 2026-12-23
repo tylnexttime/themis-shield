@@ -56,7 +56,7 @@ dev = [
 # Marian is not on PyPI (an unrelated package uses that name), so it is a
 # direct reference to its repository.
 marian = [
-    "marian @ git+https://github.com/tylnexttime/marian",
+    "marian @ git+https://github.com/tylnexttime/marian@a6fcc54c8ed5184b4d37bc2c5e89bba89d6b3831",
 ]
 
 [project.urls]
