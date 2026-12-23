@@ -483,8 +483,11 @@ class Demo:
     def approve(self, identifier, stage):
         print(f"Operator approval (synthetic rehearsal): "
               f"{identifier}, stage {stage}", flush=True)
+        # An approval names the package that was read: the gate refuses one that names none, or another.
+        review = self.api("GET", f"/api/operator/{identifier}/review")
         result = self.api("POST", f"/api/operator/{identifier}/approve", {
             "stage": stage, "reason": "ROUTINE_APPROVED",
+            "manifest_hash": review.get("manifest_hash"),
         })
         require(result.get(f"stage{stage}") == "approved",
                 "OPERATOR_STAGE_NOT_APPROVED")
