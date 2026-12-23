@@ -207,8 +207,8 @@ class _UrlContext:
     Left context only, advanced with every consumed raw character in order, so
     the answer never depends on how the text was split into chunks.
 
-    A URL starts at a scheme (``x://`` or a colon scheme), at a markdown target
-    (``](``) or at a reference definition (``]:``). It ends at whitespace; when it
+    A URL starts at a scheme (``x://`` or a colon scheme), at ``//`` or ``www.``,
+    at a markdown target (``](``) or at a reference definition (``]:``). It ends at whitespace; when it
     is written in ``<...>``, at whitespace after the closing ``>``; and always at
     a line break. A bracket, a quote or an escape does not end it: each can be
     part of a target, and the readers of the text do not agree on when. Also
@@ -217,8 +217,10 @@ class _UrlContext:
     its tag. Where the end is in doubt the answer is inside.
     """
 
-    __slots__ = ("_plain", "_angle", "_tagged", "_start", "_run", "_letter", "_lead", "_colon", "_target", "_last",
-                 "_name", "_named", "_equals", "_values")
+    __slots__ = (
+        "_plain", "_angle", "_tagged", "_start", "_run", "_letter", "_lead", "_slash_lead", "_colon", "_target", "_last",
+        "_name", "_named", "_equals", "_values",
+    )
 
     def __init__(self) -> None:
         self._plain = False     # in a URL that whitespace ends
@@ -228,7 +230,8 @@ class _UrlContext:
         self._run = ""          # trailing scheme-character run (lower case, last 16)
         self._letter = False    # that run contains a letter
         self._lead = ""         # the character before that run
-        self._colon = 0         # 1 after "scheme:", 2 after "scheme:/"
+        self._slash_lead = ""   # the character before the last run of slashes
+        self._colon = 0         # 1 after "scheme:", 2 after "scheme:/", 3 once that scheme has started a URL
         self._target = 0        # markdown target parenthesis depth
         self._last = ""
         self._name = ""         # trailing attribute-name word (lower case, last 8)
@@ -277,15 +280,16 @@ class _UrlContext:
         self._end(character, last, space)
         self._begin(character, last, space)
 
-        if character == "/" and self._colon == 2:
-            self._scheme()
-            self._colon = 0
-        elif character == "/" and self._colon == 1:
-            self._colon = 2
+        if character == "/" and self._colon:
+            if self._colon == 2:
+                self._scheme(self._lead)
+            self._colon = min(self._colon + 1, 3)
+        elif character == "/" and last == "/":
+            self._scheme(self._slash_lead)  # a host with the scheme left out
         elif character == ":" and self._letter:
             if self._run in _COLON_SCHEMES:
-                self._scheme()
-                self._colon = 0
+                self._scheme(self._lead)
+                self._colon = 3
             else:
                 self._colon = 1
         else:
@@ -295,8 +299,12 @@ class _UrlContext:
                 self._lead = last
             self._run = (self._run + lower)[-16:]
             self._letter = self._letter or lower.isalpha()
+            if self._run == "www.":
+                self._scheme(self._lead)  # link finders read a host here
         else:
             self._run, self._letter = "", False
+        if character == "/" and last != "/":
+            self._slash_lead = last
 
     def _end(self, character: str, last: str, space: bool) -> None:
         if space:
@@ -325,10 +333,10 @@ class _UrlContext:
         if last == "]" and character in "(:":
             self._start = 1
 
-    def _scheme(self) -> None:
-        if self._lead == "<":
+    def _scheme(self, lead: str) -> None:
+        if lead == "<":
             self._angle = True
-        elif self._values and self._lead in ("=", '"', "'"):
+        elif self._values and lead in ("=", '"', "'"):
             self._tagged = True  # the whole value is the URL: link finders do not start one after these characters
         else:
             self._plain = True
