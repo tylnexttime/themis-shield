@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import bisect
+from datetime import date, timedelta
 
 from .base import (STRUCTURAL_PARTS, Extraction, FormatError, Limits, StopStream, member_sha256, open_zip, parse_xml,
                    read_other_parts, stream_xml, sweep_read_parts, zip_xml)
@@ -524,6 +525,7 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
             result.add(f"defined name {dn.get('name')}", dn.text, "formula")
             result.add("defined name", dn.get("name"), "schema")
         counter = _CellCounter()
+        dates = _Dates(archive, workbook, result)
         used: set[int] = set()
         seen_parts: set[str] = set()
         streamed: set[str] = {"xl/sharedStrings.xml"}
@@ -540,7 +542,7 @@ def extract_xlsx(path: Path, limits: Limits) -> Extraction:
                 result.hold(label, "sheet-missing")
                 continue
             streamed.add(part)
-            _stream_sheet(archive, part, label, state, shared, used, counter, result, limits)
+            _stream_sheet(archive, part, label, state, shared, used, counter, result, limits, dates)
             for rid, target in _rels(archive, part).items():
                 if "comments" in target and target in archive.namelist():
                     _xlsx_comments(archive, target, label, result)
@@ -592,7 +594,7 @@ def _shared_strings(archive, limits: Limits) -> list[str]:
     return shared
 
 
-def _stream_sheet(archive, part, label, state, shared, used, counter, result, limits) -> None:
+def _stream_sheet(archive, part, label, state, shared, used, counter, result, limits, dates) -> None:
     """One worksheet, streamed row by row and cell by cell (DD-44): memory depends on the largest cell, not the sheet.
     What is outside the cells (headers and footers, validation lists, filters, hyperlinks: review 2, R2-11) is swept
     as it streams, into one surface for the part, as sweep_read_parts does for parts read whole."""
@@ -640,6 +642,7 @@ def _stream_sheet(archive, part, label, state, shared, used, counter, result, li
                 result.add(f"{label}!{element.get('r')} formula", formula.text, "formula")
             if value is None or not value.strip():
                 return
+            value = dates.shown(element, value)
             if number == 1:
                 header[col] = value
             if hidden_cols[0] is None:
@@ -695,6 +698,117 @@ def _col_index(col: str) -> int:
     for ch in col:
         n = n * 26 + (ord(ch) - 64)
     return n
+
+
+# Excel's own date and time formats (ECMA-376 part 1, 18.8.30). 14 and 22 follow the reader's region, 27 to 36 and 50 to
+# 58 are East Asian: the date is then given year first, which no one can misread.
+_BUILT_IN_DATES = {14: "yyyy-mm-dd", 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy", 18: "h:mm", 19: "h:mm:ss", 20: "h:mm",
+                   21: "h:mm:ss", 22: "yyyy-mm-dd h:mm", 45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss",
+                   **dict.fromkeys((*range(27, 37), *range(50, 59)), "yyyy-mm-dd h:mm")}
+# What in a number format is not a placeholder: quoted text, an escaped or repeated character, AM/PM, a colour, region
+# or condition in brackets ([h], [m] and [s] are placeholders: hours, minutes or seconds that go on past a day).
+_NOT_PLACEHOLDER = re.compile(r'"[^"]*"|\\.|[_*].|am/pm|a/p|\[(?!(?:h+|m+|s+)\])[^\]]*\]', re.IGNORECASE)
+_TIME = re.compile(r"\[?h+\]?[^dy;]*?m+(?:[^dy;]*?s+)?|\[?m+\]?:s+|\[?[hs]+\]?", re.IGNORECASE)
+_MAX_CELL_STYLES = 100_000                               # Excel itself allows about 65,000
+_YEAR_2100 = 73_051                                      # the day number of 1/1/2100
+
+
+class _Dates:
+    """Excel keeps a date as the number of days since 1900 (or 1904) and only the cell's style says that it is one. The
+    sheet shows 22/02/1978 where the file says 28543, which nothing recognises as a date of birth, so the date is given.
+
+    The number is not given beside it: with the date replaced by a placeholder, the number would still tell it. The
+    text loses nothing, it holds the day and the time to the second."""
+
+    def __init__(self, archive, workbook, result):
+        self.codes: dict[str, str] = {}                  # cell style index -> the number format of a date or a time
+        settings = workbook.find(S + "workbookPr")
+        self.from_1904 = settings is not None and settings.get("date1904") in ("1", "true", "on")
+        custom: dict[str, str] = {}
+        styles: list[str] = []
+
+        def on_start(element, stack):
+            tag = _local(element.tag)
+            if tag == "numFmt":
+                custom[element.get("numFmtId")] = element.get("formatCode", "")
+            elif tag == "xf" and len(stack) > 1 and _local(stack[-2].tag) == "cellXfs" and len(styles) <= _MAX_CELL_STYLES:
+                styles.append(element.get("numFmtId", "0"))
+
+        part = self._part(archive)
+        if part is None:
+            return
+        try:
+            stream_xml(archive, part, on_start, lambda _element, _stack: None)
+        except FormatError as error:
+            if str(error) not in ("bad-xml", "xml-declarations", "too-deep"):
+                raise
+            result.hold("cell styles (which numbers are dates)", "unknown-part")
+            return
+        finally:
+            archive.read_names.discard(part)             # looked at for its dates only: its text is still to be read
+        if len(styles) > _MAX_CELL_STYLES:
+            result.hold("cell styles (which numbers are dates)", "over-limit")
+        for index, number in enumerate(styles):
+            code = custom.get(number) or _BUILT_IN_DATES.get(_int(number), "")
+            code = _NOT_PLACEHOLDER.sub(" ", code)
+            if re.search(r"[dmyhs]", code, re.IGNORECASE):
+                self.codes[str(index)] = code.lower()
+
+    @staticmethod
+    def _part(archive) -> str | None:
+        """The style part by its relationship, wherever it is; "xl/styles.xml" is only the usual name."""
+        rels = zip_xml(archive, "xl/_rels/workbook.xml.rels")
+        targets = _rels(archive, "xl/workbook.xml")
+        for rel in rels.iter() if rels is not None else ():
+            if str(rel.get("Type", "")).endswith("/styles") and targets.get(rel.get("Id")) in archive.namelist():
+                return targets[rel.get("Id")]
+        return "xl/styles.xml" if "xl/styles.xml" in archive.namelist() else None
+
+    def shown(self, cell, value: str) -> str:
+        code = self.codes.get(cell.get("s", ""))
+        if code is None or cell.get("t", "n") != "n":
+            return value
+        text = _date_text(value, code, self.from_1904)
+        # From 2100 on it is hardly a date of anyone's, rather an identifier in a cell with a date's format: both.
+        return value if not text else f"{text} ({value})" if float(value) >= _YEAR_2100 else text
+
+
+def _date_text(value: str, code: str, from_1904: bool) -> str:
+    """A day number as the date, the time or both that ``code`` (a number format, lower case, placeholders only) shows;
+    "" when it is none. What the format leaves out of either is given all the same: it is in the file."""
+    try:
+        number = float(value)
+    except ValueError:
+        return ""
+    if not 0 <= number < 2_958_466:                      # the day after 31/12/9999; Excel shows ##### for these
+        return ""
+    days, seconds = divmod(round(number * 86_400), 86_400)
+    clock = f"{seconds // 3600:02}:{seconds // 60 % 60:02}" + (f":{seconds % 60:02}" if seconds % 60 else "")
+    if "[" in code:
+        minutes = (days * 86_400 + seconds) // 60
+        return f"{minutes // 60}:{minutes % 60:02}" + (f":{seconds % 60:02}" if seconds % 60 else "")
+    if from_1904:
+        first = date(1904, 1, 1)
+    elif days == 0:
+        return clock                                     # a time of day and no date
+    else:
+        first = date(1899, 12, 31) if days < 60 else date(1899, 12, 30)
+    try:
+        day = first + timedelta(days=days)
+    except OverflowError:
+        return ""
+    year, month, number_of_day = f"{day.year:04}", f"{day.month:02}", f"{day.day:02}"
+    if days == 60 and not from_1904:
+        month, number_of_day = "02", "29"                # Excel counts a 29 February 1900
+    rest = _TIME.sub(" ", code)
+    places = [rest.find(letter) for letter in "dmy"]
+    if -1 < places[0] < places[1] < places[2]:
+        text = f"{number_of_day}/{month}/{year}"
+    elif -1 < places[1] < places[0] < places[2]:
+        text = f"{month}/{number_of_day}/{year}"
+    else:
+        text = f"{year}-{month}-{number_of_day}"
+    return f"{text} {clock}" if seconds or _TIME.search(code) else text
 
 
 def _cell_value(c, shared: list[str], used: set[int] | None = None) -> str | None:
