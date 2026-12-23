@@ -18,18 +18,19 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   that may name a file, unless `CLAUDE_CODE_DISABLE_FILE_MENTIONS` is set, as the example does. It also refuses attachments
   and fields it does not know. Words such as `@dataclass` are refused too when the setting is missing.
 - **Claude Code: a refused or unchecked tool result still reached the model.** "Block" leaves the original in front of it.
-  Every such result is now replaced, whatever arrived and whatever went wrong, and the turn ends. A long file, which Claude
-  Code cuts, went through unchecked; its first part is now checked and delivered.
+  Whenever the hook runs, such a result is now replaced and the turn ends; SECURITY.md says when the hook cannot run. A long
+  file, which Claude Code cuts, went through unchecked; its first part is now checked and delivered.
 - **Claude Code: a file is read from its first line.** Read from the second line, a number went out without the column
-  heading that says it is personal. A denied read no longer tells whether a path exists.
+  heading that says it is personal. A denied read no longer tells whether a path outside the allowed folders exists.
 - **Data inside a tool definition is read.** Objects, lists and numbers in `enum` and `const`, and numeric bounds, were
   neither checked nor shown to the Operator; nor were numbers in a tool call's arguments. (Tools are off by default.)
 - **An original is not put back inside a web address,** in more ways of writing one: with brackets, quotes or escapes in it,
-  in a definition, over quoted lines, without `https:`, and in more attributes of an HTML tag. A program that shows pictures in
-  an answer could have sent it on.
-- **`themis vet`: a person's exclusion always holds.** A document someone had excluded was released when the gate would release
-  it by itself in the next run: its pictures had been decided, a detector found less, or the file was edited or had another
-  number. If an exclusion does not match exactly, the documents it may mean are held (`ASK:exclusion-not-applied`).
+  in a definition, over quoted lines, without `https:`, and in every attribute of an HTML tag except the few that hold plain
+  text, such as `alt` and `title`. A program that shows pictures in an answer could have sent it on.
+- **`themis vet`: an excluded document could be released.** That happened when the gate would release it by itself in the next
+  run: its pictures had been decided, a detector found less, or the file was edited or had another number. Now it stays out. If
+  the excluded content is not at the number the entry names, every document that no person released is held
+  (`ASK:exclusion-not-applied`) until the entry is corrected.
 
 ### Decisions
 
@@ -39,7 +40,7 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
   `themis register show` prints.
 - **One approval is one send.** It is used up before the first byte leaves. A stopped answer closes its job; the same request
   sent again is a new job with its own approval. An unused approval can be withdrawn (a button on Jobs). Approvals that were
-  sent on before the update count as used.
+  sent on before the update count as used. In Claude Code an approval still lasts for that prompt until the session stops.
 - **A handover package needs a current approval for exactly that package,** when it is built and when it is downloaded. Only the
   page checked this before. It can be built only before the job is sent.
 
@@ -47,7 +48,8 @@ Claude Code 2.1.348 or later. Scripts that approve jobs need a change (see "Deci
 
 - **The last check before sending is stricter:** it also compares without invisible characters, in one Unicode form and with
   escapes undone. A refusal says so (`KNOWN_VALUE_IN_TEXT`) and what to do.
-- **The cloud key never reaches the capture file.** A request whose text held the key was refused only after it was written there.
+- **The cloud key and the capture file.** A request whose text held the key was refused only after it was written there. It is now
+  refused first. This compares the key as it is written, not in other encodings.
 - **Expired originals are deleted** from the vault at start and every hour, and a Claude Code session's when it stops. Before,
   a restart left them in the encrypted file. A `themis vet` codebook is never deleted.
 - **A long text built to be slow no longer stops the gate.** Five text scans and restoration took time that grew with the

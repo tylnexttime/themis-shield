@@ -142,11 +142,14 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   personal-data decision then stands between it and the cloud.
 - **Restoration is lexical outside URLs.** A placeholder that the cloud reply
   writes inside a web address (a markdown link, image or definition, an address
-  in the text, or an attribute of an HTML tag that holds one) is left as the
+  in the text, or an attribute of an HTML tag, except the few that hold plain
+  text, such as `alt`, `title` and `value`) is left as the
   placeholder and counted as `withheld_in_url` in the `themis` report. Not
   covered: an address without `https://`, `//` or `www.`
-  (`example.com/?q=...`), addresses inside `<style>` or `<script>` blocks, and
-  an address a program builds from parts of the answer. Every
+  (`example.com/?q=...`), addresses inside `<style>` or `<script>` blocks, a
+  definition that stands before a `<base>` tag, what a form in the answer
+  would send, and an address a program builds from parts of the answer. So do
+  not show the raw HTML of an answer as a page. Every
   other placeholder it issued is put back wherever the reply writes it,
   without looking at the context. A placeholder in a command, in code, in a
   tool-call argument that is not a URL, or in any other non-URL context is
@@ -154,6 +157,9 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   the command or the tool call) or builds a request from it can send that
   value onwards. See "Restore safety" in
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **The gate shares this computer with other programs.** Start `themis serve`
+  before Claude Code, and do not run other local web servers while an Operator
+  session is open.
 - **The Operator credential is separate, not a second person.** Approval
   needs the Operator token (`operator-token`) or a browser session opened with
   a one-use code minted by it; the gate token that API clients, agents and
