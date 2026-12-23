@@ -448,7 +448,8 @@ class HookService:
             raise PermissionError("NONLOCAL_PATH")
         roots = [Path(root).resolve(strict=True) for root in self.policy.roots]
         # By its spelling first: asking the disk about a path outside the roots would tell the model what exists there.
-        if not any(path.is_relative_to(root) for root in roots):
+        # A root counts as it is configured (a short name, a mapped drive) and as it resolves.
+        if not any(path.is_relative_to(root) for root in (*self.policy.roots, *roots)):
             raise PermissionError("PATH_OUTSIDE_LOCAL_ROOT")
         if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
             raise PermissionError("LINKED_PATH")
@@ -550,7 +551,7 @@ class HookService:
         with self.session(identifier) as (identifier, state):
             if tool not in OUTPUT_TOOLS:
                 state.unchecked = True
-                return tool_withheld(tool, "Unexpected tool output: no supported replacement profile.")
+                return tool_withheld(tool, "Unexpected tool output: no supported replacement profile.", value)
             self._active(state)
             try:
                 tool_output(tool, value)

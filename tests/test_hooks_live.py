@@ -26,6 +26,7 @@ from themis_shield.hooks.__main__ import main
 from themis_shield.hooks.client import HookClient, budget
 from themis_shield.hooks.protocol import tool_output
 from themis_shield.hooks.service import HookPolicy
+from themis_shield.hooks.withheld import WITHHELD
 from themis_shield.web.app import create_app
 
 from router_fakes import harness
@@ -344,8 +345,10 @@ def test_mismatched_output_schema_is_not_returned_as_replacement(live, tool, val
     code, response, diagnostics = cli(
         live, "PostToolUse", tool_name=tool, tool_response=value,
     )
-    # A failure exit would leave the result with the model, so the turn is ended instead.
-    assert code == 0 and response["continue"] is False and "hookSpecificOutput" not in response
+    # A failure exit would leave the result with the model, and ending the turn alone would leave it in the
+    # conversation: it is replaced, in the shape of the tool, whatever shape arrived.
+    assert code == 0 and response["continue"] is False
+    assert tool_output(tool, response["hookSpecificOutput"]["updatedToolOutput"])
     assert "Mara Lindahl" not in diagnostics and "Mara Lindahl" not in json.dumps(response)
 
 
@@ -373,7 +376,7 @@ def test_each_defensive_output_profile_has_a_shape_test(live, tool, value):
     assert "Mara Lindahl" not in json.dumps(updated)
 
 
-def test_unexpected_tool_post_blocks_without_replacement(live):
+def test_unexpected_tool_post_blocks_with_a_blank_replacement(live):
     assert cli(live, "SessionStart")[0] == 0
     code, response, _ = cli(
         live, "PostToolUse", tool_name="WebFetch",
@@ -381,7 +384,8 @@ def test_unexpected_tool_post_blocks_without_replacement(live):
     )
     assert code == 0 and response["decision"] == "block"
     assert "Mara Lindahl" not in json.dumps(response)
-    assert "hookSpecificOutput" not in response
+    # Without a replacement the original would stay in the conversation and go out with the next prompt.
+    assert response["hookSpecificOutput"]["updatedToolOutput"] == {"text": WITHHELD}
 
 
 def test_stop_completes_active_job_and_is_idempotent(live):

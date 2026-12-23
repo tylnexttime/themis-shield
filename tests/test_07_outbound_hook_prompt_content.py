@@ -243,10 +243,11 @@ def test_a_tool_result_is_replaced_when_the_gate_does_not_answer(live, exchange,
 
 def test_a_result_of_a_tool_with_no_known_shape_stops_the_turn_and_closes_the_session(live):
     active(live)
-    code, response, _ = cli(live, "PostToolUse", tool_name="WebFetch", tool_response={"text": "Mara Lindahl"})
+    code, response, _ = cli(live, "PostToolUse", tool_name="WebFetch", tool_response={"t": "Mara Lindahl"})
     assert code == 0 and response["continue"] is False and response["decision"] == "block"
-    assert withheld_output("WebFetch") is None and "hookSpecificOutput" not in response
-    # The original may be in the conversation, and every later prompt would send it again.
+    assert withheld_output("WebFetch") is None
+    assert response["hookSpecificOutput"]["updatedToolOutput"] == {"t": protocol.WITHHELD}
+    # The tool should not have run at all, and whether the client took the replacement is not known here.
     code, response, _ = cli(live, "UserPromptSubmit", prompt="What is a retention schedule?")
     assert code == 0 and response["reason"] == UNCHECKED_SESSION_MESSAGE
     path = live.workspace / "clean.txt"

@@ -44,7 +44,7 @@
           {
             "type": "command",
             "command": "python -m themis_shield.hooks PostToolUse",
-            "timeout": 30,
+            "timeout": 90,
             "onFailure": "block"
           }
         ]

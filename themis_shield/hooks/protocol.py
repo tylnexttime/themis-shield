@@ -12,6 +12,7 @@ import re
 import unicodedata
 
 from themis_shield.cloud.openai_compat import canonical
+from .withheld import UNCHECKED_OUTPUT_MESSAGE, WITHHELD, tool_withheld, withheld_output  # noqa: F401  (this module's API)
 
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -40,10 +41,6 @@ ATTACHMENT_MESSAGE = (
 UNKNOWN_FIELD_MESSAGE = (
     "Prompt blocked: this version of Claude Code sends something with the prompt that the gate does not know and cannot "
     "check. Ask the maintainer to install the Claude Code version the gate was tested with, or to update the gate."
-)
-UNCHECKED_OUTPUT_MESSAGE = (
-    "The gate did not check this tool result, so this turn stops. Check that the gate is running (themis serve, "
-    "port 8742), then start a new Claude Code session."
 )
 PARTIAL_READ_MESSAGE = (
     "The gate reads a file from its first line: a value can be personal because of a heading or a sentence before it. "
@@ -147,9 +144,11 @@ def tool_output(tool, value):
         if set(value) != {"type", "file"} or value["type"] != "text":
             raise ValueError("UNSUPPORTED_READ_OUTPUT")
         file = value["file"]
-        if type(file) is not dict or set(file) != {
+        # Of the documented optional fields, truncatedByTokenCap says that a long file was cut to its first page. The
+        # other one, notText, says that the text is not what the file holds: it stays unsupported.
+        if type(file) is not dict or set(file) - {"truncatedByTokenCap"} != {
             "filePath", "content", "numLines", "startLine", "totalLines",
-        }:
+        } or type(file.get("truncatedByTokenCap", False)) is not bool:
             raise ValueError("UNSUPPORTED_READ_OUTPUT")
         text(file["filePath"])
         text(file["content"])
@@ -268,39 +267,6 @@ def tool_deny(reason):
     }
 
 
-WITHHELD = "[withheld by themis-shield]"
-
-
-def withheld_output(tool):
-    """Fixed text in the tool's own output shape, or None when the shape is not known (a wrong one is ignored)."""
-    if tool == "Read":
-        return {"type": "text", "file": {
-            "filePath": WITHHELD, "content": WITHHELD, "numLines": 1, "startLine": 1, "totalLines": 1,
-        }}
-    if tool == "Glob":
-        return {"filenames": [], "numFiles": 0, "durationMs": 0, "truncated": False}
-    if tool == "Grep":
-        return {"mode": "content", "filenames": [], "numFiles": 0, "content": WITHHELD, "numLines": 1}
-    if tool == "Bash":
-        return {"stdout": WITHHELD, "stderr": "", "interrupted": False, "isImage": False}
-    return WITHHELD if isinstance(tool, str) and tool.startswith("mcp__") else None
-
-
-def tool_withheld(tool, reason):
-    """Keep a tool result from the model. ``decision: block`` alone does not: the model still gets the original.
-
-    ``updatedToolOutput`` replaces it, and ``continue: false`` ends the turn before the model is asked again, which is
-    all there is for a tool whose output shape is not known.
-    """
-    replacement = withheld_output(tool)
-    return {
-        "continue": False, "stopReason": reason, "decision": "block", "reason": reason,
-        **({} if replacement is None else {
-            "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": replacement},
-        }),
-    }
-
-
 def response_for(event, value, *, tool=None):
     """Reject missing fields, unknown fields and wrong-event success replies."""
     bounded(value)
@@ -338,7 +304,13 @@ def response_for(event, value, *, tool=None):
             raise ValueError("MALFORMED_PRE_REPLY")
     elif event == "PostToolUse":
         if "decision" in value:
-            if value != tool_withheld(tool, text(value.get("reason"))) or value["continue"] is not False:
+            output = value.get("hookSpecificOutput")
+            replacement = output.get("updatedToolOutput") if type(output) is dict else None
+            # Exactly the fixed replacement of a listed tool; for another one, a replacement that is already blank.
+            if (
+                replacement is None or value.get("continue") is not False
+                or value != tool_withheld(tool, text(value.get("reason")), replacement)
+            ):
                 raise ValueError("MALFORMED_POST_REPLY")
         else:
             if set(value) != {"hookSpecificOutput"}:

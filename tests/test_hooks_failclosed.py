@@ -73,12 +73,20 @@ with patch.object(hooks, "detect_markings",
 
 
 @pytest.mark.parametrize(
-    "event", ["PreToolUse", "PostToolUse", "MessageDisplay", "SessionStart", "Stop"]
+    "event", ["PreToolUse", "MessageDisplay", "SessionStart", "Stop"]
 )
 def test_unimplemented_events_fail_instead_of_succeeding(event):
     result = _cli(event, "{}")
     assert result.returncode != 0
     assert result.stdout == ""
+
+
+def test_a_post_tool_event_with_nothing_in_it_is_answered_not_failed():
+    # After a failure exit the model gets the tool result as it was, so this event always has an answer.
+    result = _cli("PostToolUse", "{}")
+    reply = json.loads(result.stdout)
+    assert result.returncode == 0 and reply["continue"] is False
+    assert "updatedToolOutput" in reply["hookSpecificOutput"]
 
 
 @pytest.mark.parametrize("prompt", ["PROTECTED", "SECRET", "TOP SECRET", "AUSTEO"])

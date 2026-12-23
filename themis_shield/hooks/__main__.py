@@ -2,17 +2,23 @@
 
 Allow means no stdout. Every failure returns non-zero, including lifecycle and
 display failures; Claude's documented event semantics determine their effect.
+PostToolUse is the exception: a failure there leaves the tool result with the
+model, so whatever goes wrong is answered with a replacement and the end of the
+turn. For that reason only the standard library is imported before the input is
+read; everything else is loaded inside the guarded part of ``main``.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import sys
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
-from themis_shield.cloud.openai_compat import canonical, strict_json
-from . import claude_code_hooks
-from .client import HookClient
-from .protocol import OUTPUT_TOOLS, UNCHECKED_OUTPUT_MESSAGE, tool_output, tool_withheld
+from .withheld import UNCHECKED_OUTPUT_MESSAGE, tool_withheld
+
+if TYPE_CHECKING:
+    from .client import HookClient
 
 
 MAXIMUM_INPUT_CHARACTERS = 1024 * 1024
@@ -24,6 +30,7 @@ EVENT_FUNCTIONS = {
     "SessionStart": "session_start",
     "Stop": "stop",
 }
+_TOOL_NAME = re.compile(r'(?<!\\)"tool_name"\s*:\s*"([A-Za-z0-9_.-]{1,256})"')
 
 
 USAGE = (
@@ -34,22 +41,29 @@ USAGE = (
 )
 
 
-def _unchecked_output(event, payload):
-    """The reply for a tool result the gate did not check, or None when only a failure exit is left.
+def _unchecked_reply(raw, payload, more):
+    """The answer to a PostToolUse input that was not checked, whatever arrived and whatever went wrong.
 
-    After a failed PostToolUse hook the model gets the result as the tool wrote it, whatever ``onFailure`` says, so a
-    failure must answer with a replacement. For a known tool whose result has another shape no replacement fits, and
-    ending the turn is all that is left.
+    An input that was refused is read again without the limits, only to give the replacement the shape of the result.
+    If it cannot be read at all, the tool's name is the first ``tool_name`` that is a key (inside a string its quotation
+    marks would be escaped), and with no name it is taken for Read, the only tool the gate lets run.
     """
-    if event != "PostToolUse" or type(payload) is not dict or not isinstance(payload.get("tool_name"), str):
-        return None
-    tool = payload["tool_name"]
-    if tool in OUTPUT_TOOLS:
+    if type(payload) is not dict:
         try:
-            tool_output(tool, payload.get("tool_response"))
+            payload = json.loads(raw + more())
         except Exception:
-            tool = None
-    return tool_withheld(tool, UNCHECKED_OUTPUT_MESSAGE)
+            payload = None
+    if type(payload) is dict:
+        tool, result = payload.get("tool_name"), payload.get("tool_response")
+    else:
+        found = _TOOL_NAME.search(raw)
+        tool, result = found.group(1) if found else None, None
+    if not isinstance(tool, str):
+        tool = "Read"
+    try:
+        return json.dumps(tool_withheld(tool, UNCHECKED_OUTPUT_MESSAGE, result))
+    except Exception:  # a result nested too deep to copy
+        return json.dumps(tool_withheld(tool, UNCHECKED_OUTPUT_MESSAGE))
 
 
 def main(
@@ -75,36 +89,38 @@ def main(
         diagnostic.write("themis: unknown hook event\n" + USAGE)
         diagnostic.flush()
         return 1
-    payload = None
+    event, raw, payload = arguments[0], "", None
 
-    def reply(response):
-        # Validate serialization before writing any part of a response.
-        encoded = canonical(response).decode("utf-8")
-        if response:
-            if stdout is None:
-                # UTF-8 bytes, not the locale code page of the text stream.
-                outgoing.buffer.write((encoded + "\n").encode("utf-8"))
-            else:
-                outgoing.write(encoded + "\n")
-            outgoing.flush()
+    def more():
+        return incoming.read() if stdin is not None else incoming.buffer.read().decode("utf-8", errors="replace")
+
+    def write(encoded):
+        if stdout is None:
+            # UTF-8 bytes, not the locale code page of the text stream.
+            outgoing.buffer.write((encoded + "\n").encode("utf-8"))
+        else:
+            outgoing.write(encoded + "\n")
+        outgoing.flush()
 
     try:
-        if len(arguments) != 1 or arguments[0] not in EVENT_FUNCTIONS:
-            raise ValueError("UNKNOWN_EVENT")
         if stdin is None:
             # Claude Code sends UTF-8; the text stream would use the locale code page
             # (cp1252 on Windows) and the rules would scan mojibake. Strict decode: a
             # decode error is refused like any other malformed input. A character is at
             # most 4 bytes, so this many bytes always holds one character over the limit.
-            raw = incoming.buffer.read(MAXIMUM_INPUT_CHARACTERS * 4 + 4).decode("utf-8")
+            received = incoming.buffer.read(MAXIMUM_INPUT_CHARACTERS * 4 + 4)
+            raw = received.decode("utf-8", errors="replace")  # for _unchecked_reply, if the next line fails
+            raw = received.decode("utf-8")
         else:
             raw = incoming.read(MAXIMUM_INPUT_CHARACTERS + 1)
         if len(raw) > MAXIMUM_INPUT_CHARACTERS:
             raise ValueError("HOOK_INPUT_BOUND")
+        from themis_shield.cloud.openai_compat import canonical, strict_json
+        from . import claude_code_hooks
+        from .client import HookClient
         payload = strict_json(raw)
         if type(payload) is not dict:
             raise ValueError("HOOK_OBJECT_REQUIRED")
-        event = arguments[0]
         if payload.get("hook_event_name", event) != event:
             raise ValueError("EVENT_MISMATCH")
         transport = client or (
@@ -114,16 +130,18 @@ def main(
         response = handler(payload, client=transport)
         if type(response) is not dict:
             raise ValueError("INVALID_HANDLER_REPLY")
-        reply(response)
+        # Validate serialization before writing any part of a response.
+        encoded = canonical(response).decode("utf-8")
+        if response:
+            write(encoded)
         return 0
-    except Exception:
-        try:
-            unchecked = _unchecked_output(arguments[0], payload)
-            if unchecked is not None:
-                reply(unchecked)
-                return 0
-        except Exception:
-            pass
+    except BaseException as failure:
+        if event == "PostToolUse":
+            # Also for an interrupt or an exit: a failure code would leave the result with the model.
+            write(_unchecked_reply(raw, payload, more))
+            return 0
+        if not isinstance(failure, Exception):
+            raise
         try:
             diagnostic.write("themis: hook failed; no payload diagnostics emitted\n")
             diagnostic.flush()

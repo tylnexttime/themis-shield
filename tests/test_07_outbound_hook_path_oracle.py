@@ -5,6 +5,7 @@ Invented names.
 """
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +55,26 @@ def test_the_file_system_is_not_asked_about_a_path_outside_the_roots(tmp_path, m
     with pytest.raises(PermissionError, match="PATH_OUTSIDE_LOCAL_ROOT"):
         service._path(outside)
     assert not any("elsewhere" in item for item in asked)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="short file names are a Windows feature")
+def test_a_root_given_by_its_short_name_takes_paths_in_both_spellings(live):
+    from dataclasses import replace
+    import ctypes
+    folder = live.workspace / "a long folder name here"
+    folder.mkdir()
+    (folder / "note.txt").write_text("Harmless synthetic text.", encoding="utf-8")
+    buffer = ctypes.create_unicode_buffer(600)
+    ctypes.windll.kernel32.GetShortPathNameW(str(folder), buffer, 600)
+    short = Path(buffer.value)
+    if short == folder:
+        pytest.skip("this drive makes no short names")
+    active(live)
+    service = live.app.state.hooks
+    service.policy = replace(service.policy, roots=(short,))
+    for path in (short / "note.txt", folder / "note.txt"):
+        code, response, _ = cli(live, "PreToolUse", tool_name="Read", tool_input={"file_path": str(path)})
+        assert code == 0 and response["hookSpecificOutput"]["permissionDecision"] == "allow", path
 
 
 def test_a_file_in_an_allowed_folder_is_still_allowed_whatever_its_case(live):
