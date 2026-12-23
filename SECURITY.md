@@ -158,8 +158,8 @@ Behaviour that is known and documented, so that nobody relies on the opposite. S
   value onwards. See "Restore safety" in
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - **The gate shares this computer with other programs.** Start `themis serve`
-  before Claude Code, and do not run other local web servers while an Operator
-  session is open.
+  before Claude Code and before any program that uses the gate's API, and do
+  not run other local web servers while an Operator session is open.
 - **The Operator credential is separate, not a second person.** Approval
   needs the Operator token (`operator-token`) or a browser session opened with
   a one-use code minted by it; the gate token that API clients, agents and
